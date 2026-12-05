@@ -220,7 +220,15 @@ approval. No second round was run: both fixes add checks and change no decision.
 
 ## Deviations
 
-None. Steps 1-4 were implemented as written, one commit per step.
+Steps 1-4 were implemented as written, one commit per step. One change after the diff review:
+
+- Steps 2 and 3, wording: "spec-kit workspaces" was too broad. Spec-kit intake scans only the
+  text it selects as `raw_text`: `spec.md` when present, otherwise `plan.md`, otherwise
+  `tasks.md` (`apps/backend/plan/ingest/speckit.py:360-372`). The guide now says "the `spec.md`
+  of a spec-kit workspace (its `plan.md` or `tasks.md` only when there is no `spec.md`)" and the
+  skill says "a spec-kit workspace's `spec.md`". The same correction applies to the "Facts"
+  paragraph above. In the step checks, the grep term `spec-kit workspaces` becomes
+  `spec-kit workspace`; the expected counts stay `3` (guide) and `2` (skill).
 
 ## Evidence
 
@@ -242,4 +250,15 @@ Implementation on `origin/dev` at `6fdf1d6d`, 2026-12-05, all commands from the 
 
 ## Review triage
 
-None yet.
+Diff review, Codex CLI (`codex exec --sandbox read-only`, reviewer contract), 2026-12-05, on
+`6ff9d2ee`. Verdict: NOT READY, one confirmed finding.
+
+- CONFIRMED, fixed (`guides/agent-handoff.md:88`, `.claude/skills/handover-to-pfactory/SKILL.md:143`):
+  the notes implied the whole spec-kit workspace is scanned. The reviewer reproduced a clean
+  `spec.md` with the placeholder in `plan.md`: verdict `pass`. Verified against
+  `speckit.py:360-372` and `service.py:1943`; wording narrowed, see Deviations.
+- UNVERIFIED by the reviewer: the full pytest runs (its sandbox has no writable temporary
+  directory) and the pull request body. The pytest runs were repeated in the worktree after the
+  fix; the body check belongs to the pull request step.
+- CONFIRMED claims: the new test and both spellings, ruff, grep counts and placement, the
+  changelog entry, the changed paths, flag forces `hard`.
