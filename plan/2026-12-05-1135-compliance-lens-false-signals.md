@@ -1,0 +1,202 @@
+---
+status: draft
+issue: 1135
+spec: spec/2026-12-05-1135-compliance-lens-false-signals.md
+coders:
+  1: claude   # wave rule: Fable-only team, the implementer member takes every step
+  2: claude   # wave rule: Fable-only team, the implementer member takes every step
+  3: claude   # wave rule: Fable-only team, the implementer member takes every step
+tiers:
+  1: "standard — new regression tests for a review gate, about 60 lines in one test file"
+  2: "standard — two regex edits in a compliance gate, 8 lines, guarded by the step 1 tests"
+  3: "light — run the existing checks, no edits"
+reviewers:
+  - codex (plan)   # read-only review of this draft before approval
+  - codex (diff)   # read-only review of the diff against this plan, other provider than the coder
+files:
+  - apps/backend/plan/review/lenses/compliance.py   # lines 69-76 only
+  - tests/test_compliance_lens.py                   # new tests appended after line 175
+  - plan/2026-12-05-1135-compliance-lens-false-signals.md   # Deviations, Evidence, Review triage
+dependencies: []
+---
+
+# Plan: compliance lens must not read "error message" or "regex matching" as personal data
+
+## Approved decisions (from the spec)
+
+- **Problem.** In `apps/backend/plan/review/lenses/compliance.py`, `_CONTACT_RE` matches any
+  "message/messages/messaging" and `_PROFILING_RE` matches any "match/matching/matches/matched".
+  A word-frequency CLI plan saying "prints an error message" or "regex matching" is therefore
+  treated as processing personal data and gets blocking age and jurisdiction findings
+  (PFactory#1135, found by Factory#3882 session 288).
+- **Fix.** Change only the two patterns at lines 69-76. Remove the bare `messag(?:es?|ing)` and
+  the bare `match(?:ing|es|ed)?` alternatives and replace them with forms that name users or an
+  algorithm. Keep every other alternative.
+- **One edit fixes every symptom.** The two constants are used only in this file: rules at lines
+  277 and 291, `detect_data_classes` at 349-350, `processes_personal_data` at 365, `is_social`
+  at 500. Outside callers go through functions:
+  `apps/backend/plan/review/readiness/checks.py:971-974` (`jurisdictions-declared` calls
+  `processes_personal_data`) and `apps/backend/plan/emit/compliance_block.py:77`
+  (`detect_data_classes`). Do not edit either file.
+- **Do not touch** `_PERSONAL_RE`, `_LOCATION_RE`, `_STORE_RE`, any `*_OK_RE` escape pattern, or
+  the clause-classifier table (around lines 423-439).
+- **Known limits, accepted.** "pattern matching algorithm" and "patterns and their matches"
+  still trip profiling. A plan whose only signal is "users can send messages" no longer trips
+  contact. `accounts?`, `profiles?`, `geo\w*`, `chat`, `connect with` stay broad. None is fixed
+  here.
+- **Existing tests stay unchanged and green**, including `SOCIAL_SPEC`
+  (`tests/test_compliance_lens.py` lines 31-37) and `test_social_spec_raises_every_expected_finding`.
+
+## Steps
+
+1. `tests/test_compliance_lens.py`: add the tests below after
+   `test_processes_personal_data_detection` (ends at line 175), before the
+   `test_declared_jurisdictions_...` test at line 178. No import change is needed:
+   `compliance_module`, `processes_personal_data`, `_plan`, `_run`, `_titles` and `pytest` are
+   already in the file.
+
+   ```python
+   # ── technical "message"/"match" wording is not a personal-data signal (#1135) ──
+
+   _WORDFREQ_PHRASES = [
+       "prints an error message",
+       "the output matches the spec",
+       "regex matching",
+       "pattern matching",
+   ]
+
+
+   @pytest.mark.parametrize("phrase", _WORDFREQ_PHRASES)
+   def test_technical_message_and_match_wording_is_not_personal_data(phrase: str) -> None:
+       plan = _plan(title="wordfreq CLI", description=f"The tool {phrase}.", criteria=[])
+       assert not processes_personal_data(plan)
+       assert compliance_module.detect_data_classes(compliance_module.scan_text(plan)) == []
+
+
+   def test_word_frequency_cli_plan_gets_no_compliance_finding() -> None:
+       """The Factory#3882 session-288 plan: a stdlib CLI with no personal data."""
+       plan = _plan(
+           title="wordfreq: deterministic word-frequency CLI",
+           description=(
+               "A stdlib-only CLI that reads a text file and prints the top N words by "
+               "frequency. Tokenisation uses regex matching; pattern matching is "
+               "case-insensitive."
+           ),
+           criteria=[
+               "The output matches the spec for the sample fixture",
+               "A missing file prints an error message and exits 2",
+           ],
+       )
+       score = _run(plan)
+       assert score.findings == []
+       assert score.score == 1.0
+       assert not score.blocking
+
+
+   @pytest.mark.parametrize(
+       ("phrase", "data_class"),
+       [
+           ("direct messages", "user-contact"),
+           ("in-app messaging", "user-contact"),
+           ("private messages", "user-contact"),
+           ("messages between users", "user-contact"),
+           ("users can message each other", "user-contact"),
+           ("matching algorithm", "profiling"),
+           ("matched with other people", "profiling"),
+           ("matchmaking", "profiling"),
+       ],
+   )
+   def test_user_qualified_message_and_match_wording_still_signals(
+       phrase: str, data_class: str
+   ) -> None:
+       plan = _plan(title="x", description=f"The app has {phrase}.", criteria=[])
+       assert processes_personal_data(plan)
+       assert data_class in compliance_module.detect_data_classes(
+           compliance_module.scan_text(plan)
+       )
+   ```
+
+   → verify by
+   `apps/backend/.venv/bin/python -m pytest tests/test_compliance_lens.py -q`: before step 2
+   exactly 5 tests fail (the 4 parametrized technical phrases and the word-frequency plan); the 8
+   positive cases and all existing tests pass. Record the failing output as the red evidence.
+   Deps: none
+   Traps: run pytest from the worktree root (`tests/pytest.ini` sets the import path). The
+   worktree has no `apps/backend/.venv`: symlink it with
+   `ln -sfn /mnt/code/Source-home/GitHub/PFactory/apps/backend/.venv apps/backend/.venv` and do
+   not `git add` the link. Keep the `_plan` title free of signal words: the default title is
+   "MyFriends mobile app", which is harmless, but the default description is `SOCIAL_SPEC`, so
+   always pass `description=`. Do not commit this step alone: the pre-commit hook runs the whole
+   test suite with `-x` and would stop on the red tests; commit steps 1 and 2 together.
+
+2. `apps/backend/plan/review/lenses/compliance.py:69-76`: replace the two patterns with exactly:
+
+   ```python
+   _PROFILING_RE = re.compile(
+       r"(?i)\b(matchmaking|matching\s+algorithms?|"
+       r"match(?:ing|es|ed)?\s+(?:with\s+)?(?:other\s+)?(?:users|people|friends|members)|"
+       r"(?:their|your)\s+matches|recommend\w*|suggest(?:ed|ions?)?\s+"
+       r"(?:people|friends|users)|personali[sz]\w+|ranking\s+algorithm)\b"
+   )
+   _CONTACT_RE = re.compile(
+       r"(?i)\b(chat|direct\s+messages?|dms?|(?:in[\s-]app|private)\s+messag(?:es?|ing)|"
+       r"messag(?:es?|ing)\s+(?:to\s+)?(?:each\s+other|other\s+users|friends)|"
+       r"messages\s+between\s+(?:users|people|friends|members)|messaging\s+(?:apps?|features?)|"
+       r"user[\s-]to[\s-]user|connect\s+with|friend\s+requests?|contact\s+(?:other\s+)?users)\b"
+   )
+   ```
+
+   → verify by
+   `apps/backend/.venv/bin/python -m pytest tests/test_compliance_lens.py tests/test_compliance_contract.py -q`:
+   all pass (83 existing plus 13 new = 96).
+   Deps: 1
+   Traps: both patterns are wrapped in `\b(...)\b`, so an alternative ending in a word stem
+   cannot match its inflected form (the #800 note at lines 82-91); keep `algorithms?`, `apps?`,
+   `features?` as written. Lines are limited to 100 characters by ruff. Touch nothing below line
+   76. Other teams edit this repo in the same wave: if `git diff origin/dev` shows any change
+   outside lines 69-76 of this file, revert it.
+
+3. No file: run the full checks → verify by
+   `apps/backend/.venv/bin/python -m pytest tests/test_compliance_lens.py tests/test_compliance_contract.py tests/test_readiness_gate.py -q`
+   (skip the third file if it does not exist; any `tests/test_readiness*.py` that exists must
+   pass), then `apps/backend/.venv/bin/ruff check apps/backend/plan/review/lenses/compliance.py tests/test_compliance_lens.py`
+   and `ruff format --check` on the same two files, then commit steps 1 and 2 in one commit
+   `fix(review): require user context for message and match compliance signals (#1135)` and let
+   the pre-commit hook run in full.
+   Deps: 1, 2
+   Traps: never skip hooks (`--no-verify` is forbidden). The hook finds the main checkout's venv
+   by itself through `scripts/resolve_backend_venv.sh`. Never use `git stash` or
+   `git worktree prune`; never edit the main clone at `/mnt/code/Source-home/GitHub/PFactory`.
+   Commit trailers must be the two lines given for this wave (`Co-Authored-By: Claude Fable 5.2`
+   and `Claude-Session:`). Do not merge the PR.
+
+## Post-merge
+
+1. None for the owner. The fix reaches the cluster with the next PFactory release; re-running
+   Factory#3882 session 288 after that release should show no compliance finding.
+
+## Tests
+
+- `apps/backend/.venv/bin/python -m pytest tests/test_compliance_lens.py tests/test_compliance_contract.py -q`
+  → 96 passed (83 before the change).
+- The pre-commit hook's full suite (`-m "not slow and not integration"`) → passes.
+
+## Rollback
+
+Revert the single fix commit. No data, schema, contract or deployment change is involved.
+
+## Draft review
+
+Pending.
+
+## Deviations
+
+None yet.
+
+## Evidence
+
+None yet.
+
+## Review triage
+
+None yet.
