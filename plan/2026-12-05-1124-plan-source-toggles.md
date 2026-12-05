@@ -10,7 +10,7 @@ coders:        # this wave is Claude-only (owner's instruction for the 2026-12-0
   5: claude    # light documentation, after 2 and 3
 tiers:
   1: "standard — local new logic in the enrich stage with a regression test file"
-  2: "heavy — new write endpoint: project-role authorization, audit row, shared project store"
+  2: "heavy — new write endpoint: project-role authorization, audit row, shared project store, a move inside project_authz.py"
   3: "heavy — MCP write behind key scopes and the role ceiling"
   4: "standard — one panel gains a fetch and a switch, with a vitest file"
   5: "light — openapi.yaml and one guide table, checked by scripts/validate-catalog.py"
@@ -25,9 +25,11 @@ files:
   - apps/web-server/server/routes/project_plan_sources.py      # new
   - apps/web-server/server/services/project_paths.py
   - apps/web-server/server/services/audit_service.py
+  - apps/web-server/server/routes/project_authz.py             # pure extraction of the repo matcher
   - apps/web-server/server/main.py
   - apps/web-server/server/mcp_stdio/router.py
   - apps/web-server/tests/test_project_authz_routes.py
+  - apps/web-server/tests/test_project_plan_sources_store.py   # new
   - tests/test_plan_source_overrides.py                        # new
   - tests/test_mcp_plan_tools_use_http.py
   - tests/test_mcp_stdio_proxy.py
@@ -62,14 +64,23 @@ wave, so find the quoted text if a line moved.
 - **Storage:** a `plan_sources` key on the project record in `projects.json`:
   `{"infra:aws": {"enabled": false}}`. Only `enabled: false` is stored; enabling deletes the key.
   No database change. `Project.settings_json` is not used.
+- **One owner of the key:** only the new `update_project` helper changes `plan_sources`.
+  `save_projects` keeps the on-disk `plan_sources` of every project it writes, so the nine existing
+  read-then-save writers cannot undo a toggle.
 - **No settings editing.** The write body is exactly `{"enabled": bool}`. Any other key is a 422.
   Reason: source credentials are deployment-wide, so a project-chosen `base_url`, `space_id` or
   wiki `root` would point a deployment credential where the project admin chooses.
 - **No toggles for templates or finding providers.** They have no registry-driven runtime consumer.
 - **Enforcement by lookup:** `plan.service.plan_source_resolver` (module attribute, default `None`)
-  is set by the web server. `_enrich` skips disabled sources and removes their earlier findings.
-  No resolver, no project id or no override: behaviour as today. A raising resolver: no enrichment
-  for that run, one warning without the project id.
+  is set by the web server and takes `(project_id, repo, provider)`. With a project id it uses that
+  project; otherwise every registered project the repo matches (the rule
+  `require_repo_project_role` uses); a source is off when any matching project has it off.
+  `_enrich` skips disabled sources and removes their earlier findings. No resolver, no matching
+  project or no override: behaviour as today. A raising resolver: no enrichment for that run, one
+  warning without the project id. `session.project_id` is not stamped at intake (it drives
+  per-session authorization).
+- **Audit failure:** as everywhere in this repository, a failed audit insert does not fail the
+  request (`log_audit_event` swallows and logs it). The toggle still succeeds.
 - **REST:** `GET /api/projects/{project_id}/plan-sources` (viewer) and
   `PUT /api/projects/{project_id}/plan-sources/{entry_id}` (admin). `GET /api/plan/meta/registry`
   is unchanged.
@@ -77,8 +88,8 @@ wave, so find the quoted text if a line moved.
   (MCP), resource type `project`, resource id the project id, details `{"entry_id", "enabled"}`.
 - **MCP:** tools `plan_sources_list` and `plan_source_set`; proxy read on `mcp:read`, proxy write on
   `project:write` plus the project `admin` role. `scope_role_ceiling` caps `project:write` at
-  `member`, so a minted key writes only if it also holds `task:merge`; the legacy admin token
-  always can. No new scope.
+  `member`, so a minted key writes only if it also holds `task:merge`; the legacy admin token can
+  where `LEGACY_SHARED_TOKEN_FULL_ACCESS` still accepts it. No new scope.
 - **UI:** `RegistryPanel` takes an optional `projectId`; the switch shows only when the server says
   `can_edit`. Templates and Providers tabs unchanged.
 - **Not built:** a factory-cli command (this repo has none), a `project_id` parameter on the meta
@@ -103,20 +114,22 @@ For a toggleable entry `enabled = deployment_enabled and project_enabled`. For a
    `apps/backend/plan/registry/loader.py`, new `tests/test_plan_source_overrides.py`.
 
    - `service.py`, right after `logger = logging.getLogger(__name__)` (line 376; `Callable` is
-     already imported on line 22):
+     already imported on line 22; `PlanSession` is defined above, line 108):
 
      ```python
      # Set by the web server (routes/project_plan_sources.py):
-     # project id -> {entry_id: {"enabled": bool}} (#1124).
-     plan_source_resolver: Callable[[str], dict] | None = None
+     # (project_id, repo, provider) -> {entry_id: {"enabled": bool}} (#1124).
+     plan_source_resolver: Callable[[str | None, str | None, str], dict] | None = None
 
 
-     def _disabled_plan_sources(project_id: str | None) -> frozenset[str] | None:
-         """Registry ids the project switched off; None when the lookup failed."""
-         if not project_id or plan_source_resolver is None:
+     def _disabled_plan_sources(session: PlanSession) -> frozenset[str] | None:
+         """Registry ids the session's project switched off; None when the lookup failed."""
+         if plan_source_resolver is None or not (session.project_id or session.repo):
              return frozenset()
          try:
-             overrides = plan_source_resolver(project_id) or {}
+             overrides = (
+                 plan_source_resolver(session.project_id, session.repo, session.provider) or {}
+             )
          except Exception:  # noqa: BLE001 - a switched-off source must not run on a failed read
              logger.warning("plan-source overrides unreadable; enrichment skipped for this run")
              return None
@@ -126,7 +139,7 @@ For a toggleable entry `enabled = deployment_enabled and project_enabled`. For a
      ```
 
    - `service.py:1927`: `plan = self._enrich(plan_type_apply(detected))` becomes
-     `plan = self._enrich(plan_type_apply(detected), _disabled_plan_sources(session.project_id))`.
+     `plan = self._enrich(plan_type_apply(detected), _disabled_plan_sources(session))`.
    - `service.py:2148` `_enrich`: signature
      `def _enrich(self, plan: NormalizedPlan, disabled: frozenset[str] | None = frozenset()) -> NormalizedPlan:`.
      First statement after the docstring: `if disabled is None: return plan`.
@@ -142,34 +155,52 @@ For a toggleable entry `enabled = deployment_enabled and project_enabled`. For a
      `("git_markdown", "backstage", "confluence", "gitbook", "notion")`, so the registry has
      `knowledge:best-practices`, which `_enrich` already runs.
    - `tests/test_plan_source_overrides.py` (model it on `tests/test_knowledge_wiring.py:131`, which
-     calls `PlanService._enrich(None, plan)` with env set by `monkeypatch.setenv`). Use the
-     `best-practices` connector with the EKS plan from that file (copy `_eks_plan`), and a fake
-     adapter registered for the test or an `infra` item pre-seeded on `plan.enrichment`:
-     - `_enrich(None, plan, frozenset({"knowledge:best-practices"}))` yields no `best-practices`
-       knowledge item; with `frozenset()` it yields at least one.
-     - a plan whose `enrichment.infra` already holds `{"adapter": "aws", ...}` loses it when
-       `infra:aws` is disabled, and keeps it otherwise (with `PFACTORY_ENRICH_ADAPTERS` empty).
-     - `_enrich(None, plan, None)` returns the plan unchanged.
+     calls `PlanService._enrich(None, plan)` with env set by `monkeypatch.setenv`). Both source
+     kinds are tested with the deployment flag ON and with a call recorder, so the test fails if
+     the invocation filter is missing:
+     - Fake adapter: `monkeypatch.setitem(plan.enrich.base._REGISTRY, "fakeinfra", FakeAdapter)`
+       where `FakeAdapter(**kw).to_enrichment()` appends to a `calls` list and returns
+       `{"adapter": "fakeinfra", "available": True}`; `PFACTORY_ENRICH_ADAPTERS=fakeinfra` (not a
+       cloud adapter name, so the cloud-relevance gate at line 2182 does not drop it).
+     - Fake connector: `monkeypatch.setitem(plan.enrich.knowledge.base._REGISTRY, "fakewiki", FakeConnector)`
+       where `to_enrichment(text, limit=8)` appends to `calls` and returns
+       `[{"connector": "fakewiki", "title": "t"}]`; `PFACTORY_ENRICH_CONNECTORS=fakewiki`.
+     - The plan under test is pre-seeded with earlier findings of both:
+       `enrichment.infra = [{"adapter": "fakeinfra", "stale": True}]` and
+       `enrichment.knowledge = [{"connector": "fakewiki", "stale": True}]`.
+     - Disabled (`frozenset({"infra:fakeinfra", "knowledge:fakewiki"})`): `calls` is empty and the
+       result has no `fakeinfra` infra item and no `fakewiki` knowledge item (the stale ones are
+       gone).
+     - The other project (`frozenset()`, and also the one-argument call): both fakes were called
+       once and the result holds their fresh items, not the stale ones.
+     - Only one disabled (`frozenset({"infra:fakeinfra"})`): the connector still runs.
+     - `_enrich(None, plan, None)` returns the plan unchanged and calls nothing.
      - `_disabled_plan_sources`: with `monkeypatch.setattr(plan.service, "plan_source_resolver", fn)`
-       where `fn` returns `{"infra:aws": {"enabled": False}, "infra:gcp": {"enabled": True}}` for
-       `"p1"` and `{}` for `"p2"`: result `{"infra:aws"}` for `p1`, empty for `p2`, empty for
-       `None`; a raising `fn` gives `None`; resolver `None` gives empty.
+       where `fn(project_id, repo, provider)` records its arguments and returns
+       `{"infra:aws": {"enabled": False}, "infra:gcp": {"enabled": True}}` for project `"p1"` and
+       `{}` otherwise. Sessions are `SimpleNamespace(project_id=..., repo=..., provider="github")`:
+       `p1` gives `{"infra:aws"}`; `p2` gives empty; a session with only `repo="o/r"` calls `fn`
+       with `(None, "o/r", "github")`; a session with neither does not call `fn` and gives empty;
+       a raising `fn` gives `None`; resolver `None` gives empty.
      - `load_registry().get("knowledge:best-practices")` is not `None`.
 
    → verify by `apps/backend/.venv/bin/pytest tests/test_plan_source_overrides.py tests/test_knowledge_wiring.py tests/test_registry_and_bases.py tests/test_registry_skill_entries.py -q`
    Deps: none
    Traps: `tests/test_knowledge_wiring.py` calls `_enrich(None, plan)` with one argument and
-   `self=None`: keep the default and do not touch `self` in `_enrich`. `_disabled_plan_sources`
-   must read the module global at call time (no `from plan.service import plan_source_resolver` in
+   `self=None`: keep the default and do not touch `self` in `_enrich`. The fake registries are
+   module dicts named `_REGISTRY` in `plan/enrich/base.py` and `plan/enrich/knowledge/base.py`;
+   `_enrich` instantiates with `get_adapter(name)` and `get_connector(name, **kw)`.
+   `_disabled_plan_sources` must read the module global at call time (no `from plan.service import plan_source_resolver` in
    tests or callers), or `monkeypatch.setattr` has no effect. Do not log the project id: `plan/`
    has no log sanitizer. If a registry test counts entries, raise its number by one and say so
    under Deviations. The worktree has no venv: the pre-commit hook uses the main clone's; to run
    pytest by hand, symlink it as the ground rules say. Never skip hooks.
 
-2. **REST endpoints, store helper, audit.** New
+2. **REST endpoints, store helper, repo matcher, audit.** New
    `apps/web-server/server/routes/project_plan_sources.py`; `services/project_paths.py`;
-   `services/audit_service.py`; `main.py`; tests in
-   `apps/web-server/tests/test_project_authz_routes.py`.
+   `routes/project_authz.py`; `services/audit_service.py`; `main.py`; tests in
+   `apps/web-server/tests/test_project_authz_routes.py` and new
+   `apps/web-server/tests/test_project_plan_sources_store.py`.
 
    - `project_paths.py`, after `save_projects` (line 50): a locked read-modify-write helper.
 
@@ -187,6 +218,47 @@ For a toggleable entry `enabled = deployment_enabled and project_enabled`. For a
      ```
 
      (`Callable` from `collections.abc`, next to the existing `Iterator` import.)
+
+     And `save_projects` (line 46) keeps the key for every whole-registry writer:
+
+     ```python
+     def save_projects(projects: dict[str, dict[str, Any]]) -> None:
+         """Save projects to disk."""
+         projects_file = get_projects_file()
+         with locked_projects_file(projects_file):
+             # plan_sources belongs to update_project: a writer that read the registry
+             # before a toggle must not write the old value back (#1124).
+             try:
+                 on_disk = load_projects()
+             except (OSError, ValueError):
+                 on_disk = {}
+             for project_id, record in projects.items():
+                 current = (on_disk.get(project_id) or {}).get("plan_sources")
+                 if current is None:
+                     record.pop("plan_sources", None)
+                 else:
+                     record["plan_sources"] = current
+             write_project_registry(projects_file, projects)
+     ```
+   - `project_authz.py:252-302` `require_repo_project_role`: move the nested `matches_project`
+     and the `matches = [...]` line (302) into a module-level pure function placed just above it,
+     unchanged in logic:
+
+     ```python
+     def projects_matching_repo(
+         projects: dict[str, dict[str, Any]], repo: str | None, provider: str = "github"
+     ) -> list[str]:
+         """Ids of the registered projects whose repository is ``repo`` on ``provider``."""
+         target = canonical_repo_ref(repo, provider) if repo else None
+         if target is None:
+             return []
+         ...  # the body of matches_project, with `target`, `repo`, `provider` from the arguments
+         return [pid for pid, project in projects.items() if matches_project(project)]
+     ```
+
+     `require_repo_project_role` keeps its own `target is None → 404` check and its registry
+     `try/except`, then does `matches = projects_matching_repo(projects, repo, provider)`.
+     Nothing after line 302 changes.
    - `audit_service.py`: next to `ACTION_PLAN_SESSION_DELETE` (line 70) add
      `ACTION_PLAN_SOURCE_UPDATE = "plan_source.update"`; next to `ACTION_MCP_PROJECT_CREATE`
      (line 85) add `ACTION_MCP_PLAN_SOURCE_UPDATE = "mcp.plan_source.update"`.
@@ -225,9 +297,15 @@ For a toggleable entry `enabled = deployment_enabled and project_enabled`. For a
      - At module end, register the resolver:
 
        ```python
-       def _resolve_plan_sources(project_id: str) -> dict:
-           sources = (project_paths.load_projects().get(project_id) or {}).get("plan_sources")
-           return sources if isinstance(sources, dict) else {}
+       def _resolve_plan_sources(project_id: str | None, repo: str | None, provider: str) -> dict:
+           projects = project_paths.load_projects()
+           ids = [project_id] if project_id else projects_matching_repo(projects, repo, provider)
+           merged: dict = {}
+           for pid in ids:
+               sources = (projects.get(pid) or {}).get("plan_sources")
+               if isinstance(sources, dict):
+                   merged.update(sources)  # only {"enabled": False} is ever stored
+           return merged
 
 
        import plan.service as _plan_service  # noqa: E402
@@ -257,23 +335,48 @@ For a toggleable entry `enabled = deployment_enabled and project_enabled`. For a
      - PUT as `member-a`: 403. PUT `infra:nope`: 404. PUT `provider:aws`: 422.
        PUT with `{"enabled": false, "config": {"base_url": "x"}}` and with
        `{"enabled": false, "token": "x"}`: 422 and the record is unchanged. PUT `{"enabled": "no"}`: 422.
-     - Audit: after the admin PUT, one `AuditLog` row with action `plan_source.update`,
-       `resource_id == "proj-a"` and the details above (query through the fixture's session
-       factory; if the fixture does not expose it, monkeypatch
-       `project_plan_sources_routes.log_audit_event` with a recorder and assert its kwargs).
-     - Resolver: `plan.service.plan_source_resolver("proj-a")` returns the stored override after
-       the PUT and `{}` for an unknown id.
-     - One real-file test without `matrix_env`: point `project_paths.get_projects_file` at
-       `tmp_path / "projects.json"` holding `{"p": {"name": "p", "path": "/x"}}`; call
-       `project_paths.update_project("p", fn)`; the file has the change; an unknown id returns
-       `None` and leaves the file byte-identical.
+     - Audit: after the admin PUT, the committed row is read back from the database, not from a
+       recorder: open a session with the fixture's own override
+       (`client.app.dependency_overrides[get_db]` is an async generator function; drive it with
+       `asyncio.run`) and `select(AuditLog)` where action is `plan_source.update`: exactly one row,
+       `resource_type == "project"`, `resource_id == "proj-a"`, user `admin-a`, details holding
+       `entry_id` and `enabled`. The refused calls (403, 404, 422) leave no such row.
+     - Resolver: after the PUT, `plan.service.plan_source_resolver("proj-a", None, "github")`
+       returns the stored override; called with `(None, <proj-a's repo as the fixture registers
+       it>, "github")` it returns the same; an unknown project id and an unregistered repo give
+       `{}`. Read how `_seed_workspace_and_projects` registers the repo and use that value.
+     - `projects_matching_repo`: for the fixture's registry it returns `["proj-a"]` for proj-a's
+       repo and `[]` for `None` and for an unregistered repo. The existing repo-authorization tests
+       in this file (`test_plan_intake_hides_foreign_and_unknown_repo_equally`,
+       `test_from_issue_accepts_gitlab_repo_on_configured_host`, the clone and emit tests) must pass
+       unchanged: they are the regression check for the extraction.
+     - `test_project_plan_sources_store.py`, real file, no `matrix_env`: point
+       `project_paths.get_projects_file` (monkeypatch) at `tmp_path / "projects.json"` holding
+       `{"p": {"name": "p", "path": "/x"}}`.
+       - `update_project("p", fn)` writes the change; an unknown id returns `None` and leaves the
+         file byte-identical.
+       - Interleaving, disable: `stale = load_projects()`; then `update_project` stores
+         `plan_sources = {"infra:aws": {"enabled": False}}`; then `stale["p"]["name"] = "renamed"`
+         and `save_projects(stale)`. On disk: the name is `renamed` and `plan_sources` is still the
+         disable.
+       - Interleaving, enable: start with the disable on disk; `stale = load_projects()`;
+         `update_project` pops the key; `save_projects(stale)`. On disk: no `plan_sources`.
+       - `save_projects` with a project that is new (not on disk) and with no file on disk still
+         writes.
 
-   → verify by `apps/backend/.venv/bin/pytest apps/web-server/tests/test_project_authz_routes.py -q`
+   → verify by `apps/backend/.venv/bin/pytest apps/web-server/tests/test_project_authz_routes.py apps/web-server/tests/test_project_plan_sources_store.py apps/web-server/tests/test_project_repo.py apps/web-server/tests/test_ensure_tracked_project.py -q`
    (it includes `test_every_non_public_route_and_websocket_wires_project_authorization`, which
    fails if either new route lacks its guard)
    Deps: 1
    Traps: do not add the routes to `routes/projects.py` (other teams edit it) and do not add them
-   to `PUBLIC_SYSTEM_ALLOWLIST`: they must pass the inventory test by their guard. Never return or
+   to `PUBLIC_SYSTEM_ALLOWLIST`: they must pass the inventory test by their guard. The matcher
+   extraction is a move, not a rewrite: `project_authz.py` is the authorization core, so change
+   no condition in it and do not stamp `session.project_id` anywhere. `session.repo` may be bare
+   (`owner/repo`) or provider-qualified (`gitlab:group/project`, `plan/repo_ref.py:80`);
+   `canonical_repo_ref` already handles both, so pass it through untouched. `matrix_env` replaces
+   `projects_routes.save_projects`, so the `save_projects` change is only exercised by the
+   real-file test. `save_projects` mutates the records it is given (it always did serialize
+   them); callers do not reuse them after saving. Never return or
    accept `config` values from a request: `extra="forbid"` is the control that keeps settings and
    secrets out. `log_audit_event` swallows its own errors; the caller still commits. `entry_id`
    holds a colon; it is one path segment, no converter needed. The resolver runs in a worker
@@ -316,7 +419,9 @@ For a toggleable entry `enabled = deployment_enabled and project_enabled`. For a
      ```
 
      `can_edit` is `False` on the proxy read on purpose: it describes the browser user, and an MCP
-     caller learns its right from the write. A `pydantic.ValidationError` from `PlanSourceUpdate`
+     caller learns its right from the write. The audit row here is written by
+     `log_audit_event_bg` in its own session after the store write, fire-and-forget like every
+     other MCP write. A `pydantic.ValidationError` from `PlanSourceUpdate`
      must become a 422: wrap it the way `proxy_plan_ingest_text` (line 690-705) wraps
      `IngestTextBody(**body)`.
    - `plan_control.py`, after `tools.append(plan_categories)` (line 248), two tools in the style of
@@ -332,11 +437,31 @@ For a toggleable entry `enabled = deployment_enabled and project_enabled`. For a
        admin-level scope such as `task:merge`).
    - `tests/test_mcp_plan_tools_use_http.py:105-123`: add both tools to the
      `test_every_tool_goes_over_http` table with their method and path.
-   - `tests/test_mcp_stdio_proxy.py`: following the proxy tests already there (they build a small
-     app with the proxy router and override the key dependency): the write with a key whose scopes
-     are only `project:write` is refused (403); with `_LegacyAdminKey` it returns the row and the
-     audit helper is called with `mcp.plan_source.update`; the read with `mcp:read` returns
-     `entries`; a body with `config` is a 422.
+   - `tests/test_mcp_stdio_proxy.py`, existing inventory tests (both pick routes by the substring
+     `"/plan"`, which the new paths contain):
+     - `test_every_plan_tool_has_a_proxy_route` (line 441): add
+       `("GET", "/api/mcp-stdio/projects/{project_id}/plan-sources")` and
+       `("PUT", "/api/mcp-stdio/projects/{project_id}/plan-sources/{entry_id}")` to the set.
+     - `test_plan_writes_need_plan_write_and_reads_need_mcp_read` (line 458): the PUT path is
+       gated by `project:write`, not `plan:write`. Make the expectation a mapping: the seven
+       existing writes → `plan:write`, the new PUT path → `project:write`, everything else →
+       `mcp:read`.
+   - `tests/test_mcp_stdio_proxy.py`, behaviour of the two routes, through the real scope
+     dependency and the real project-role check (seed users, an org and a project registry the way
+     `apps/web-server/tests/test_project_authz_routes.py::matrix_env` does; that fixture already
+     has minted-key principals with `api_key_id`, `org_id` and `scopes`). If that is simpler to do
+     in `test_project_authz_routes.py`, put these cases there with the proxy router mounted:
+     - a minted key of an org admin with scopes `project:write` + `task:merge`: PUT returns the
+       row and the override is stored;
+     - the same user with only `project:write`: 403 (ceiling `member`), nothing stored;
+     - a key with only `mcp:read`: the PUT is refused by the scope dependency; the GET returns
+       `entries` with `can_edit` false;
+     - a key of another org: 404 or 403 exactly as the other proxies answer, nothing stored;
+     - a body with `config` is a 422, nothing stored;
+     - audit: `log_audit_event_bg` (monkeypatched on the proxy module, the convention at
+       line 300-330 of this file) is called once for the successful PUT with action
+       `mcp.plan_source.update`, `resource_type="project"`, the project id, and details holding
+       `entry_id`, `enabled` and `mcp_key_id`; it is not called for a refused PUT.
 
    → verify by `apps/backend/.venv/bin/pytest tests/test_mcp_plan_tools_use_http.py tests/test_mcp_stdio_proxy.py apps/web-server/tests/test_project_authz_routes.py -q`
    (`test_mcp_stdio_and_remote_tool_tables_enforce_project_authorization` checks that each proxy
@@ -346,7 +471,8 @@ For a toggleable entry `enabled = deployment_enabled and project_enabled`. For a
    (`tools_pkg/http_client.py:168`), so the tool paths are the REST paths and the proxy paths have
    no `/api` prefix inside the router. AuthMiddleware skips `/api/mcp-stdio/`, so the proxy must
    call `_authorize_key` itself; calling the REST handler functions would skip the role check.
-   Do not use `_Read` for the write. Do not add a scope to `ALL_SCOPES`. The remote MCP table
+   Do not use `_Read` for the write. Do not add a scope to `ALL_SCOPES`. A `_LegacyAdminKey`
+   success case alone does not prove the role path: the minted-key cases above are the check. The remote MCP table
    (`mcp_remote_tools`) is not part of this change. Check that `http_client.request` passes `PUT`
    through (it takes the method as a string; `plan_approve` already sends `json=`).
 
@@ -371,7 +497,8 @@ For a toggleable entry `enabled = deployment_enabled and project_enabled`. For a
      `getRegistry(opts)` as now; add `projectId` to the dependency list. In each row, when
      `projectId` is set and `entry.toggleable`:
      - `entry.deployment_enabled === false`: replace the enabled badge with a muted badge
-       `t('projectSections.planSources.deploymentOff')`; no switch.
+       `t('projectSections.planSources.deploymentOff')`; when `canEdit`, also the `Switch`
+       described next, unchecked and `disabled`.
      - otherwise, when `canEdit`: a `Switch` from `../ui/switch` (used the same way in
        `components/project-settings/GitHubIntegrationSection.tsx:85`) with
        `checked={entry.project_enabled !== false}`,
@@ -392,8 +519,9 @@ For a toggleable entry `enabled = deployment_enabled and project_enabled`. For a
      `/plan/meta/registry` and renders no switch; with `projectId` and `can_edit: true` a
      toggleable entry has a switch, clicking it sends `PUT …/projects/p1/plan-sources/infra%3Aaws`
      with `{"enabled":false}` and the switch ends unchecked; with `can_edit: false` there is no
-     switch; a `deployment_enabled: false` entry shows the "off for this deployment" text and no
-     switch; a non-toggleable entry has no switch.
+     switch; a `deployment_enabled: false` entry shows the "off for this deployment" text and, for
+     an admin, a switch that is present, unchecked and disabled (clicking it sends nothing); a
+     non-toggleable entry has no switch.
    - `app-shell.test.tsx:228`: the fetch stub matches `/meta/registry`; the panel now requests
      `/projects/<id>/plan-sources` on that page. Make the same stub branch also match
      `/plan-sources` on an `/api/` URL and add `can_edit: false` to its JSON.
@@ -415,7 +543,10 @@ For a toggleable entry `enabled = deployment_enabled and project_enabled`. For a
    - `guides/agent-handoff.md:18-24`: add `plan_sources_list` and `plan_source_set` rows to the
      MCP tools table.
 
-   → verify by `python3 scripts/validate-catalog.py`
+   → verify by `python3 scripts/validate-catalog.py` (the file still parses as OpenAPI 3.x) and,
+   because that script checks no content,
+   `grep -c "plan-sources" openapi.yaml` → 2 and
+   `grep -c "plan_sources_list\|plan_source_set" guides/agent-handoff.md` → 2
    Deps: 2, 3
    Traps: none
 
@@ -431,7 +562,7 @@ For a toggleable entry `enabled = deployment_enabled and project_enabled`. For a
 
 ## Tests
 
-- `apps/backend/.venv/bin/pytest tests/test_plan_source_overrides.py tests/test_knowledge_wiring.py tests/test_mcp_plan_tools_use_http.py tests/test_mcp_stdio_proxy.py apps/web-server/tests/test_project_authz_routes.py -q` → all pass.
+- `apps/backend/.venv/bin/pytest tests/test_plan_source_overrides.py tests/test_knowledge_wiring.py tests/test_mcp_plan_tools_use_http.py tests/test_mcp_stdio_proxy.py apps/web-server/tests/test_project_authz_routes.py apps/web-server/tests/test_project_plan_sources_store.py -q` → all pass.
 - `apps/backend/.venv/bin/pytest tests/ apps/web-server/tests/ -m "not slow" -q` (the CI lane) → no new failure.
 - `cd apps/frontend-web && npm test && npm run typecheck && npm run lint` → pass.
 
