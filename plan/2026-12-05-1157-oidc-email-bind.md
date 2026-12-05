@@ -383,3 +383,4 @@ round limit is two, so the plan is approved with these outcomes and no third rev
 - codex-plan r2 F4 no positive refresh check for a linked account => fixed (plan step 1)
 - codex-diff r1: 1 finding, NOT READY
 - codex-diff r1 F1 [high] provisioning commits the bind before the refresh-session insert, so a failed callback still clears the password => fixed (flush instead of commit; see Deviations)
+- codex-diff r2: 0 findings, READY (r1 F1 confirmed fixed at 5fbf4717)
