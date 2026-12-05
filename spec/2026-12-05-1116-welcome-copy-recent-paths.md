@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1116
 intent: intent/2026-12-05-1116-welcome-copy-recent-paths.md
 ---
