@@ -229,4 +229,7 @@ Local run on 2026-12-05 under Node 26 (`nix shell nixpkgs#nodejs_26`), at commit
 
 ## Review triage
 
-None yet.
+Codex diff review (read-only): NOT READY on one blocker, all step claims CONFIRMED.
+- Docker P0 acceptance failed (`tests/docker/test_p0_supply_chain.py:83,137`): CVEs in the base, files this diff does not touch. dev fixed them in #1164 after this branch forked; resolved by merging origin/dev, not by a change here.
+- Intent and spec appear in the diff outside the plan's `files:`: committed before plan approval, nonblocking.
+
