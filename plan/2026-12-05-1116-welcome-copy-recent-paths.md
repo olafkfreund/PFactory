@@ -216,7 +216,16 @@ None yet.
 
 ## Evidence
 
-None yet.
+Local run on 2026-12-05 under Node 26 (`nix shell nixpkgs#nodejs_26`), at commit `ee1b0367`:
+
+- Step 1 (`5ee7c1d9`): the old-copy `git grep` printed nothing; the exact-value check printed `OK`.
+- Step 2 (`7a27a1fc`) and step 3 (`ee1b0367`): `npm -w apps/frontend-web run test --
+  src/components/__tests__/WelcomeScreen.test.tsx src/pages/__tests__/ProjectsPage.test.tsx`
+  exit 0, 2 files and 4 tests passed; `git grep "project\.path"` on the two components printed
+  nothing. No `ResizeObserver` stub was needed.
+- Step 4: `npm -w apps/frontend-web run typecheck` exit 0; `npm -w apps/frontend-web run test`
+  exit 0, 46 files, 544 passed and 6 skipped; `npm -w apps/frontend-web run lint` exit 0, 2981
+  warnings against the limit of 3004, 0 errors.
 
 ## Review triage
 
