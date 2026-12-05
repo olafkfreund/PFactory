@@ -1,5 +1,5 @@
 # PFactory runtime base: install Wolfi packages before building the application.
-FROM cgr.dev/chainguard/python:latest-dev@sha256:b73b9e61fa9e0c6ec59c68ee2db1a08a4a61b969dbe03a39c309033749ef7f78 AS runtime
+FROM cgr.dev/chainguard/python:latest-dev@sha256:b00f13b4fa2adacf63ae845c9189b0d124577fb3e00fc90cbe0190bb6bd9f5c3 AS runtime
 LABEL org.opencontainers.image.source="https://github.com/olafkfreund/PFactory"
 
 USER root
