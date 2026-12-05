@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 1115
 intent: intent/2026-12-05-1115-ingest-approved-followups.md
 ---
@@ -25,8 +25,10 @@ Facts checked in the code (base `origin/dev` 6fdf1d6d):
 - New module constant in `apps/backend/plan/service.py`: `_ARTIFACT_CLAIM_TTL = 60` (seconds).
   `ingest_approved` takes the claim with this TTL in place of `_emit_lease_ttl()`.
 - New store method `renew_emit_lease(session_id, owner, ttl_seconds) -> bool`: one UPDATE that sets
-  `emit_lease_until = now + ttl` where `session_id` and `emit_lease_owner` match. It returns False when
-  the row is gone or another owner holds it. It is added to the store Protocol in `service.py`, to
+  `emit_lease_until = now + ttl` where `session_id` and `emit_lease_owner` match and the lease is still
+  live (`emit_lease_until >= now`). It returns False when the row is gone, another owner holds it, or
+  the lease has expired. An expired claim is never revived: a renewal that is still in flight when
+  the request cleans up cannot make a dead claim live again and block resubmits for another TTL. It is added to the store Protocol in `service.py`, to
   `PlanSessionStore` and to `tests/fake_session_store.py`.
 - While the claim is held, a daemon thread calls `renew_emit_lease` every `_ARTIFACT_CLAIM_TTL / 3`
   seconds. It stops when the request ends (a `threading.Event` set in `finally`, before the claim row
@@ -61,6 +63,9 @@ every 20 s and loses the claim only after three renewals in a row fail.
   passed to `_durable_admit`), not in the awaiting coroutine. A cancelled caller (client disconnect)
   therefore does not delete the ticket while the review is still running; the worker deletes it when
   it ends.
+- If the request ends before the worker starts (the caller is cancelled or the grant fails while
+  waiting for a slot), `ingest_approved_async` deletes the ticket itself, so a granted slot is not
+  held by a review that will never run.
 - New `JobStateStore.delete(job_id) -> bool` (`apps/web-server/server/jobstore/store.py`).
 - For an `operation`, `_durable_admit` writes neither `emitted` on success nor `failed` on an
   exception. A `failed` upsert after the worker's delete would create the row again. The session's
@@ -85,14 +90,15 @@ every 20 s and loses the claim only after three renewals in a row fail.
 - Durable admission on the real `JobStateStore` (SQLite file, schema as in
   `tests/test_jobstore_state.py:45-73`): after `ingest_approved_async`, the ticket row is gone,
   `running_count() == 0`, and the same holds for a dedupe call and for a failed review. A cancelled
-  caller leaves the ticket `running` until the worker ends, then it is gone. Replaces the
+  caller leaves the ticket `running` until the worker ends, then it is gone; a caller cancelled during
+  the grant leaves no ticket and the slot is free at once. Replaces the
   fake-JobStore test.
 - Renewal in the service: with a small `_ARTIFACT_CLAIM_TTL` and a slow review, the fake store records
   at least one `renew_emit_lease` call for the claim, with the claim owner and the TTL, and none after
   the request ends.
 - Renewal in the store (real `PlanSessionStore` on SQLite): a renewed lease still blocks another owner
-  after the original deadline has passed, and another owner can take it once the renewed deadline
-  has passed.
+  after the original deadline has passed, another owner can take it once the renewed deadline has
+  passed, and a renewal of an expired lease returns False.
 
 ### 5. Router mapping (`apps/web-server/server/mcp_stdio/router.py:760-763`)
 
