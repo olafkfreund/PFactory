@@ -284,6 +284,22 @@ passed in the two compliance files and 172 with `tests/test_readiness_*.py`; `ru
   requirements files, the pinned ruff and mypy, the type stubs). No code or test differs from
   the plan.
 
+- Review follow-up on steps 1 and 2. `A direct messaging service` still returns `False` from
+  `processes_personal_data` and `[]` from `detect_data_classes`. Step 2 prescribes the exact
+  regex, so extending it and adding a positive case to step 1 need the owner's approval.
+  Red baseline: `PYTHONPATH=apps/backend apps/backend/.venv/bin/python -` with a neutral
+  `NormalizedPlan` containing that description and no criteria. One assertion expecting
+  `(True, ['user-contact'])` failed with `(False, [])` (exit 1).
+- Review follow-up on session 288. Re-gate retains stored lens findings and keeps the prior hard
+  jurisdiction failure. Clarifying that the owner must rerun the full compliance review requires
+  updating `## Post-merge`. `PYTHONPATH=apps/backend apps/backend/.venv/bin/python -` with a
+  synthetic CLI plan containing `error message` and a stored review generated under the old
+  contact signal reproduced both readiness statuses. A fresh review gave `not_applicable` and
+  `pass`. Refreshing the stored review gave `fail` and `fail` (one assertion passed, exit 0).
+- Step 3 follow-up checks. `apps/backend/.venv/bin/python -m pytest tests/test_compliance_lens.py tests/test_compliance_contract.py tests/test_readiness_*.py -q`
+  → 172 passed (exit 0). `apps/backend/.venv/bin/ruff check apps/backend/plan/review/lenses/compliance.py tests/test_compliance_lens.py tests/test_compliance_contract.py tests/test_readiness_jurisdictions.py`
+  → one existing `I001` at `tests/test_compliance_lens.py:14` (exit 1).
+
 ## Evidence
 
 Implementer run, 2026-12-05, in the team worktree on `fix/1135-compliance-lens-false-signals`:
