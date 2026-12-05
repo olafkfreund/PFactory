@@ -140,4 +140,9 @@ See `guides/agent-handoff.md`.
 - The plan is the reviewed artifact: waivers and the approval are bound to the
   plan's content hash, and the emitted contract is HMAC signed, so the work that
   ships is provably the work that was approved.
+- Untrusted intake (GitHub issue and discussion bodies, spec-kit workspaces, approved
+  intent/spec/plan artifacts) is scanned for prompt-injection payloads; a match forces the
+  hard tier and human review. A literal `<system>` matches even in a code span, so write
+  the Nix placeholder as `packages.${system}.x`, not `packages.<system>.x`. Text sent
+  through `plan_ingest` is trusted and is not scanned.
 - Pair with `/pfactory-watch` to poll a long-running session through its gates.
