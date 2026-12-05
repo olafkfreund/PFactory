@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 1124
 intent: intent/2026-12-05-1124-plan-source-toggles.md
 ---
@@ -36,7 +36,14 @@ project record:
 ```
 
 Only `enabled: false` is stored. Enabling deletes the entry's key. No migration. The write reads,
-changes and writes inside `locked_projects_file`, so two writes cannot lose one another.
+changes and writes inside `locked_projects_file` (a new `update_project` helper), so two toggles
+cannot lose one another.
+
+The existing writers (`routes/projects.py`, `routes/context.py`, `services/auto_fix_service.py`)
+read the registry, change it and call `save_projects` with the whole snapshot, without holding the
+lock in between. One of them could write an old `plan_sources` back and silently undo a disable.
+So `save_projects` keeps the on-disk `plan_sources` of every project it writes: that key is owned
+by `update_project` alone.
 
 ### REST (new file `apps/web-server/server/routes/project_plan_sources.py`, prefix `/api/projects`)
 
@@ -68,12 +75,19 @@ points (REST, GitHub intake, the stage poller, resumed jobs). So the override is
 is used, not passed in by each caller:
 
 - `plan/service.py` gets a module attribute `plan_source_resolver` (`None` by default) and a helper
-  `_disabled_plan_sources(project_id)`. The web server sets the resolver when
-  `routes/project_plan_sources.py` is imported; it reads the project's `plan_sources` from
-  `projects.json` (a synchronous file read, safe in the worker thread `process` runs in).
+  `_disabled_plan_sources(session)`. The web server sets the resolver when
+  `routes/project_plan_sources.py` is imported; it reads `plan_sources` from `projects.json` (a
+  synchronous file read, safe in the worker thread `process` runs in).
+- Many sessions carry no `project_id`, only the target `repo` (text, file and issue intake). The
+  resolver therefore takes `(project_id, repo, provider)`: with a project id it uses that project;
+  otherwise it uses every registered project the repo matches, by the same rule
+  `require_repo_project_role` uses (its nested matcher moves to a module-level pure function,
+  `projects_matching_repo`). If several projects match, a source is off when any of them has it
+  off. A session with neither, or a repo no project registers, has no project to hold a switch and
+  runs deployment defaults.
 - `_detect_and_plan_type` passes the disabled ids to `_enrich`, which drops disabled adapters and
   connectors from its two lists and also removes findings an earlier run stored for them.
-- No resolver, no project id or no override: behaviour is exactly as today.
+- No resolver, no matching project or no override: behaviour is exactly as today.
 - If the resolver raises, enrichment is skipped for that run and a warning is logged. A source the
   project switched off must not run because a file read failed.
 
@@ -88,8 +102,9 @@ and two proxy routes in `apps/web-server/server/mcp_stdio/router.py`: the read o
 `_authorize_key(key, project_id, db)`, the write on `project:write` with
 `_authorize_key(key, project_id, db, "admin")` and an `mcp.plan_source.update` audit row.
 `scope_role_ceiling` caps `project:write` at `member`, so a minted key can write only when it also
-holds a scope with an `admin` ceiling (`task:merge` today). The legacy admin token can always
-write. No new scope is added.
+holds a scope with an `admin` ceiling (`task:merge` today). The legacy admin token can write where
+the deployment still accepts it as a full-access key (`LEGACY_SHARED_TOKEN_FULL_ACCESS`). No new
+scope is added.
 
 ### UI
 
@@ -119,6 +134,11 @@ tabs are unchanged. New strings go under `projectSections.planSources` in en, fr
   existing access checker and passes the route inventory test without an exception.
 - **Passing overrides into `process()` from each caller.** Four call sites today, and a resumed job
   on another replica has no caller to pass them.
+- **Stamping the authorized project id on every session at intake.** `session.project_id` also
+  drives per-session authorization in `routes/plan_pipeline.py`, so stamping it changes who can
+  read existing kinds of session. Matching by repo at lookup time changes no access rule.
+- **Taking the lock in each of the nine existing registry writers.** Larger and in files other
+  teams edit; keeping the key in `save_projects` covers all of them in one place.
 - **A new `project:admin` key scope.** It changes key minting and its UI; out of scope.
 - **A factory-cli command.** This repository has no `shared/factory-cli`; the MCP tools are the
   CLI surface here.
@@ -130,6 +150,9 @@ tabs are unchanged. New strings go under `projectSections.planSources` in en, fr
   setting, not new.
 - Adding `knowledge:best-practices` to the registry adds one entry to `/api/plan/meta/registry`;
   a test that counts entries would need its number changed.
+- The audit insert follows the repository rule that an audit failure never fails the business
+  request (`audit_service.log_audit_event`): a toggle can succeed without its row if the audit
+  table is unavailable. The failure is logged by the audit service.
 - A resolver failure skips enrichment for the run, so the plan has fewer findings until the file is
   readable again. The warning carries no project id: `plan/` has no log sanitizer and the id is
   caller-supplied.
@@ -144,11 +167,14 @@ tabs are unchanged. New strings go under `projectSections.planSources` in en, fr
   admin 200 and the override is in `projects.json`; member 403; unknown entry 404; non-toggleable
   entry 422; extra body key (`config`, `token`) 422; one `plan_source.update` audit row; enabling
   removes the key; the route inventory test still passes.
-- pytest, backend: `_enrich` skips a disabled adapter and connector and removes their earlier
-  findings; another project still gets them; a raising resolver yields no enrichment;
+- pytest, web server: a whole-registry `save_projects` that read before a toggle does not undo it;
+  the resolver finds a project by repo when the session has no project id.
+- pytest, backend: `_enrich` does not call a disabled adapter or connector that the deployment has
+  on, and removes their earlier findings; another project still gets both; a raising resolver yields no enrichment;
   `tests/test_knowledge_wiring.py` passes unchanged.
 - pytest, MCP: both tools make the expected HTTP call; the proxy write refuses a `project:write`
-  key without an admin ceiling and accepts the legacy admin key.
+  key without an admin ceiling and accepts a key with `project:write` and `task:merge` held by a
+  project admin.
 - vitest: `RegistryPanel` with `projectId` shows the switch only when `can_edit`, sends the PUT,
   and disables the switch for a deployment-off entry; the app-shell plan-sources test passes.
 - `npm run typecheck` and `npm run lint` in `apps/frontend-web`.
