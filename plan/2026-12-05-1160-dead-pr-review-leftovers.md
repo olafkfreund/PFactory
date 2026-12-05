@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1160
 spec: spec/2026-12-05-1160-dead-pr-review-leftovers.md
 coders:
