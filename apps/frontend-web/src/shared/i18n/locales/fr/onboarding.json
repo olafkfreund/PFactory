@@ -6,7 +6,7 @@
   },
   "welcome": {
     "title": "Bienvenue sur PFactory",
-    "subtitle": "Construisez des logiciels de manière autonome avec des agents IA",
+    "subtitle": "Planifiez des logiciels avec des agents IA, puis transmettez le plan approuvé à AIFactory",
     "getStarted": "Commencer",
     "skip": "Passer la configuration",
     "features": {
