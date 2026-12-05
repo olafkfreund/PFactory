@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1124
 intent: intent/2026-12-05-1124-plan-source-toggles.md
 ---
