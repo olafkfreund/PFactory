@@ -61,8 +61,26 @@ below are under `apps/frontend-web/src` unless they start with another folder.
    with the D1 sentence for that locale. Six one-line edits.
    → verify by
    `git grep -i "autonomously\|de manière autonome\|forma autônoma" -- 'apps/frontend-web/src/shared/i18n/locales/*/welcome.json' 'apps/frontend-web/src/shared/i18n/locales/*/onboarding.json'`
-   printing nothing, and `for f in apps/frontend-web/src/shared/i18n/locales/*/{welcome,onboarding}.json; do python3 -m json.tool "$f" >/dev/null || echo BAD $f; done`
-   printing nothing.
+   printing nothing, and this exact-value check printing `OK` (it also proves all six files parse):
+
+   ```sh
+   python3 -I - <<'PY'
+   import json
+   want = {
+       "en": "Plan software with AI agents, then hand the approved plan to AIFactory",
+       "fr": "Planifiez des logiciels avec des agents IA, puis transmettez le plan approuvé à AIFactory",
+       "pt-BR": "Planeje software com agentes de IA e depois entregue o plano aprovado ao AIFactory",
+   }
+   base = "apps/frontend-web/src/shared/i18n/locales"
+   for loc, text in want.items():
+       for name, key in (("welcome", "hero"), ("onboarding", "welcome")):
+           got = json.load(open(f"{base}/{loc}/{name}.json", encoding="utf-8"))[key]["subtitle"]
+           assert got == text, (loc, name, got)
+   print("OK")
+   PY
+   ```
+
+   Run it again in step 4 before opening the PR.
    Deps: none
    Traps:
    - `onboarding.json` line 9 ends with a comma (more keys follow); `welcome.json` line 4 does not.
@@ -106,8 +124,11 @@ below are under `apps/frontend-web/src` unless they start with another folder.
      If the test throws `ResizeObserver is not defined`, stub it in this test file the way
      `components/task-detail/AgentConsole.test.tsx` does. Do not edit `setup.ts`.
    - `__tests__/project-routing.test.tsx:59` mocks `WelcomeScreen` whole; it needs no change.
-   - The worktree has no `node_modules`. Run `npm ci --include=dev` at the worktree root first (as
-     CI does); do not symlink or edit the main clone's.
+   - The worktree has no `node_modules`, and the default shell has Node 22.23 while `package.json`
+     requires Node 24 or newer and CI uses `.nvmrc` (26). Run every `npm` command in this plan
+     under Node 26, for example `nix shell nixpkgs#nodejs_26 -c npm ci --include=dev` at the
+     worktree root, then `nix shell nixpkgs#nodejs_26 -c npm -w apps/frontend-web run test -- ...`.
+     Do not symlink or edit the main clone's `node_modules`.
    - The shell may export `NODE_ENV=production`; `vitest.config.ts` already pins test mode. Do not
      work around it elsewhere.
 
@@ -135,7 +156,7 @@ below are under `apps/frontend-web/src` unless they start with another folder.
 
 4. Run the whole frontend gate, commit, push, open the PR to `dev`, update the issue.
    → verify by `npm -w apps/frontend-web run typecheck && npm -w apps/frontend-web run test && npm -w apps/frontend-web run lint`
-   exiting 0, and the PR's `frontend (typecheck)`, `frontend (vitest)` and
+   exiting 0 under Node 26 (step 2's trap), the step 1 exact-value check printing `OK`, and the PR's `frontend (typecheck)`, `frontend (vitest)` and
    `frontend (eslint, blocking)` checks passing.
    Deps: 1, 2, 3
    Traps:
@@ -171,7 +192,23 @@ Revert the PR on `dev`. No data, API or deployment state is involved.
 
 ## Draft review
 
-Pending.
+Codex plan review (`codex exec --sandbox read-only`, 2026-12-05), one round. Verdict on the first
+draft: NOT READY, two findings, both confirmed and fixed in this plan before approval. No second
+round was run.
+
+- **F1, confirmed, blocker.** Step 1's check passed with five of the six subtitles wrong: the
+  old-copy grep and a JSON parse do not prove the new values, the component test checks only the
+  English welcome key, and `OnboardingWizard.test.tsx:25` mocks its subtitle. Fixed: step 1 now has
+  an exact-value check of both keys in all three locales, run again in step 4.
+- **F2, confirmed, not blocking.** The install trap left out Node: the shell has 22.23,
+  `package.json:27` requires 24 or newer, CI uses `.nvmrc` (26). Fixed: step 2's trap now says to
+  run every `npm` command under Node 26, with the command.
+- **Confirmed by the reviewer, no change needed.** Both components read the two keys and all three
+  locales register both namespaces; the old sentence has exactly six matches; the two deletions
+  cover every `project.path` in the two components; the slug line and the test fixture are as the
+  plan says; the three frontend scripts and CI jobs exist.
+- **Unverified by the reviewer.** Frontend test results, CI results and production behaviour: the
+  implementation does not exist yet and the worktree has no `node_modules`.
 
 ## Deviations
 
