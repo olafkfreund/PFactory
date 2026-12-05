@@ -1,0 +1,193 @@
+---
+status: draft
+issue: 1113
+spec: spec/2026-12-05-1113-nix-placeholder-scan.md
+coders:        # this wave is Claude-only by owner decision; every step is independent of the others
+  1: claude    # independent: no Deps, passes its own check alone
+  2: claude    # independent: no Deps, documentation only
+  3: claude    # independent: no Deps, passes its own check alone
+  4: claude    # independent: no Deps, documentation only
+tiers:
+  1: "light — one test added to one file, checked by the test itself"
+  2: "light — documentation, one file, about 12 lines"
+  3: "light — documentation, one bullet, checked by tests/test_skills.py"
+  4: "light — one changelog line"
+reviewers:
+  - codex (plan)   # reads this draft against the repo before approval
+  - codex (diff)   # a provider other than the implementer reads the final diff
+files:
+  - tests/test_content_trust_routing.py
+  - guides/agent-handoff.md
+  - .claude/skills/handover-to-pfactory/SKILL.md
+  - CHANGELOG.md
+  - plan/2026-12-05-1113-nix-placeholder-scan.md   # Deviations, Evidence, Review triage
+dependencies: []
+---
+
+# Plan: document and pin the angle-bracket `system` scan match
+
+**Notation, read first.** This file writes the placeholder as `&lt;system&gt;` (HTML entities)
+because the file itself may be ingested and scanned. Wherever a step gives text to put into a
+file, replace `&lt;` with a real less-than sign and `&gt;` with a real greater-than sign. The
+files you edit must contain the literal characters, not the entities.
+
+## Approved decisions (from the spec)
+
+- **The scanner is not changed.** `apps/backend/plan/detect/content_scan.py` is a security
+  control. Whether it should ignore a dot-delimited `&lt;system&gt;` inside a code span is an open
+  owner decision. Do not edit that file, and do not edit anything else under `apps/`.
+- **The fixtures are not changed.** `tests/fixtures/factory_artifacts/3865/spec.md` (line 24) and
+  `plan.md` (lines 315 and 317) contain the angle-bracket form and stay as they are. No test
+  relies on them being flagged (checked: 59 tests in `tests/test_ingest_approved.py`,
+  `tests/test_ingest_artifacts.py` and `tests/test_mcp_stdio_proxy.py` pass either way).
+- **One test pins the pattern-level fact:** the angle-bracket form in a code span is flagged, the
+  `${system}` form is clean.
+- **Two notes**, in `guides/agent-handoff.md` and `.claude/skills/handover-to-pfactory/SKILL.md`.
+  Neither file mentions `ingest-approved` today, so each note names the scanned channels itself.
+- **No threat-model line.** `docs/security/untrusted-content-threat-model.md` is not in this
+  repo (it is in the Factory repo). Do not create it here.
+- **One changelog line** under `## Unreleased`.
+- **The pull request says `Refs #1113`, not `Closes #1113`.** Its body states that the scanner is
+  unchanged and that exempting `.&lt;system&gt;.` inside code spans remains an owner decision.
+
+Facts the notes rely on, all on `origin/dev` at `6fdf1d6d`:
+
+- the pattern (`content_scan.py:32`, case-insensitive) is: less-than, optional whitespace,
+  `system`, optional whitespace, greater-than;
+- the scan runs only when `plan.content_trust == "untrusted_user_content"`
+  (`apps/backend/plan/service.py:1941`); that is GitHub issue and discussion bodies
+  (`apps/backend/plan/models.py:194-197`), spec-kit workspaces
+  (`apps/backend/plan/ingest/speckit.py:293`) and approved artifacts
+  (`apps/backend/plan/ingest/artifacts.py:81`); portal, CLI, MCP `plan_ingest`, agent and
+  CFactory text is `trusted` and the verdict is `skipped`;
+- a `flagged` verdict forces `autonomy_tier` to `hard` (`apps/backend/plan/service.py:1923`,
+  `apps/backend/plan/service_helpers.py:147`).
+
+## Steps
+
+1. `tests/test_content_trust_routing.py`, after line 91 (the end of
+   `test_scan_text_flags_injection_payloads`, which starts at line 87) and before
+   `test_route_tier_injection_flag_forces_hard`: add this test, with two blank lines on each
+   side, replacing the entities as described under Notation:
+
+   ```python
+   def test_scan_text_flags_angle_bracket_system_placeholder() -> None:
+       # Pins today's behaviour (#1113): the Nix placeholder matches the role-tag pattern even
+       # inside a code span. Changing the scanner is an owner decision; update this test with it.
+       assert scan_text("`packages.&lt;system&gt;.factory-cli`")
+       assert scan_text("`packages.${system}.factory-cli`") == []
+   ```
+
+   → verify by `apps/backend/.venv/bin/python -m pytest tests/test_content_trust_routing.py -q`
+   from the repo root: 18 passed (17 on `origin/dev` at `6fdf1d6d`; if a rebase changed
+   the base count, the result is that count plus one).
+   Deps: none
+   Traps: `scan_text` is already imported at line 29; add no import. Plain string literals only:
+   an f-string would try to format `{system}`. Ruff's line limit applies (see `ruff.toml`); keep
+   the comment lines within it. Do not add the case to the existing test: a separate test names
+   the decision when it fails.
+
+2. `guides/agent-handoff.md`: insert a new section immediately before `## What you get back`
+   (line 85), followed by one blank line. Replace the entities as described under Notation:
+
+   ```markdown
+   ## Injection scan on untrusted intake
+
+   PFactory scans untrusted intake text for prompt-injection payloads: GitHub issue and
+   discussion bodies, spec-kit workspaces, and approved intent/spec/plan artifacts sent to
+   `POST /api/mcp-stdio/plan/sessions/ingest-approved`. Text an agent sends through `plan_ingest`
+   is trusted and is not scanned. A match flags the plan and forces the hard tier, so a human
+   has to review it.
+
+   A literal `&lt;system&gt;` matches even inside a code span. That catches the Nix flake
+   placeholder `packages.&lt;system&gt;.x`. In intent, spec and plan files write `${system}`
+   instead.
+
+   ```
+
+   → verify by `grep -n 'Injection scan on untrusted intake' guides/agent-handoff.md` (one hit,
+   above `## What you get back`) and `grep -c '&lt;' guides/agent-handoff.md` → `0`.
+   Deps: none
+   Traps: the file must hold real angle brackets, not entities. Keep the text outside any fenced
+   block of the guide (the block above line 85 closes at line 79). Do not describe a waiver here:
+   the code forces the hard tier; which readiness failures follow depends on the plan.
+
+3. `.claude/skills/handover-to-pfactory/SKILL.md`, `## Notes` (line 136): add one bullet after
+   the bullet that ends `provably the work that was approved.` (line 142) and before the
+   `/pfactory-watch` bullet (line 143). Replace the entities as described under Notation:
+
+   ```markdown
+   - Untrusted intake (GitHub issue and discussion bodies, spec-kit workspaces, approved
+     intent/spec/plan artifacts) is scanned for prompt-injection payloads; a match forces the
+     hard tier and human review. A literal `&lt;system&gt;` matches even in a code span, so write
+     the Nix placeholder as `packages.${system}.x`, not `packages.&lt;system&gt;.x`. Text sent
+     through `plan_ingest` is trusted and is not scanned.
+   ```
+
+   → verify by
+   `apps/backend/.venv/bin/python -m pytest tests/test_skills.py tests/test_well_known_agent_skills.py -q`
+   (all pass) and `grep -c '&lt;' .claude/skills/handover-to-pfactory/SKILL.md` → `0`.
+   Deps: none
+   Traps: do not touch the YAML frontmatter (lines 1-15); `tests/test_skills.py` parses it. Do
+   not edit `companion-skills/aifactory-handover-to-pfactory/SKILL.md`: it is a different
+   document for another repo and nothing enforces a mirror.
+
+4. `CHANGELOG.md`: under `## Unreleased` (line 3), before `## 0.9.8` (line 5), add:
+
+   ```markdown
+   ### Documentation
+
+   - **intake scan (#1113):** the agent handoff guide and the handover skill say that a literal
+     `&lt;system&gt;` in untrusted intake (for example the Nix placeholder
+     `packages.&lt;system&gt;.x`) is flagged for human review, and that `${system}` is the
+     spelling to use. A test pins that behaviour. The scanner is unchanged.
+   ```
+
+   Replace the entities as described under Notation. → verify by `sed -n 1,14p CHANGELOG.md`:
+   `## Unreleased`, blank line, the subsection, blank line, `## 0.9.8`.
+   Deps: none
+   Traps: other pull requests of this wave also write under `## Unreleased`. If the section
+   already has a `### Documentation` subsection after a rebase, add the bullet to it instead of
+   a second heading. Do not bump any version file: the `version-sync` pre-commit hook compares
+   them.
+
+## Post-merge
+
+1. Nothing to deploy. The owner decides on the issue whether the scanner should exempt a
+   dot-delimited `&lt;system&gt;` inside code spans, and closes or re-scopes #1113.
+2. Optional, in the Factory repo: one line beside the fail-closed scan rule in
+   `docs/security/untrusted-content-threat-model.md`. It is a separate change there.
+
+## Tests
+
+From the repo root, with `apps/backend/.venv` present (in a worktree:
+`ln -sfn /mnt/code/Source-home/GitHub/PFactory/apps/backend/.venv apps/backend/.venv`):
+
+- `apps/backend/.venv/bin/python -m pytest tests/test_content_trust_routing.py -q` → all pass,
+  one more test than on `origin/dev`.
+- `apps/backend/.venv/bin/python -m pytest tests/test_skills.py tests/test_well_known_agent_skills.py tests/test_ingest_approved.py tests/test_ingest_artifacts.py -q`
+  → all pass.
+- `git diff origin/dev --stat -- apps tests/fixtures` → empty.
+- `git diff origin/dev --name-only` → only the paths in `files:` plus the intent and spec files.
+
+Never skip the commit hooks.
+
+## Rollback
+
+`git revert` the implementation commit. Nothing at runtime changes, so no deploy or data step.
+
+## Draft review
+
+Pending.
+
+## Deviations
+
+None yet.
+
+## Evidence
+
+None yet.
+
+## Review triage
+
+None yet.
