@@ -5,17 +5,17 @@ spec: spec/2026-12-05-1115-ingest-approved-followups.md
 coders:        # this wave is Fable-only: every step goes to a Claude Code worker
   1: claude    # independent: store method with its own test
   2: claude    # heavy and long: claim, renewal thread and wait loop in one hot function
-  3: claude    # needs step 2 merged in the same file; own check on the real JobStateStore
+  3: claude    # heavy and long: admission ticket lifetime, own check on the real JobStateStore
   4: claude    # independent: router only, own route tests
   5: claude    # independent: parser only, own test
   6: claude    # independent: tests only
   7: claude    # last: changelog and the full check
 tiers:
-  1: "standard — one new SQL UPDATE and its fake, with a regression test"
+  1: "standard — one new SQL UPDATE and its fake, with a regression test on the real store"
   2: "heavy — concurrency: claim lease, renewal thread, cross-replica wait"
   3: "heavy — admission cap rows: a wrong end state leaks or frees a slot"
   4: "standard — status mapping on one route, with route tests"
-  5: "light — six lines in one parser loop, one new test"
+  5: "standard — new fence-tracking helper used by two parser loops, with a regression test"
   6: "standard — two new service-path tests, no product code"
   7: "light — changelog entry and the full test run"
 reviewers:
@@ -23,7 +23,7 @@ reviewers:
   - codex (diff)   # diff review by a provider other than the implementer
 files:
   - apps/backend/plan/service.py                          # ingest-approved block, store Protocol, _durable_admit operation branch
-  - apps/backend/plan/ingest/artifacts.py                 # step loop
+  - apps/backend/plan/ingest/artifacts.py                 # fence helper, _section, step loop
   - apps/web-server/server/jobstore/plan_session_store.py # renew_emit_lease
   - apps/web-server/server/jobstore/store.py              # JobStateStore.delete
   - apps/web-server/server/mcp_stdio/router.py            # ingest-approved error mapping
@@ -31,8 +31,7 @@ files:
   - tests/test_ingest_approved.py
   - tests/test_ingest_artifacts.py
   - tests/test_mcp_stdio_proxy.py
-  - tests/test_jobstore_state.py
-  - tests/test_plan_session_store.py                      # only if it exists; else the store test goes in tests/test_jobstore_state.py
+  - tests/test_jobstore_state.py                          # JobStateStore.delete and the PlanSessionStore renewal test
   - CHANGELOG.md
   - plan/2026-12-05-1115-ingest-approved-followups.md
 dependencies: []
@@ -61,14 +60,21 @@ from that commit; re-locate by the quoted names after a rebase.
   `find()` once, return the session as a dedupe if found, else raise. `find()` raises
   `EmitInProgressError("cannot confirm whether an artifact session exists")` when the list is
   incomplete (was bare `PlanServiceError`).
-- **Job row.** The `artifact-review:<uuid>` row is deleted when the request ends: on success, on
-  dedupe and on `Exception`. Not on `asyncio.CancelledError`. New `JobStateStore.delete(job_id) -> bool`.
-  `_durable_admit` stops writing `service_status="emitted"` after an `operation`; its `failed` write on
-  an exception stays. A failed delete is logged and ignored.
+- **Job row.** The `artifact-review:<uuid>` row is an admission ticket. It is deleted when the worker
+  thread that runs the review ends (success, dedupe or any exception), from inside that thread, so a
+  cancelled caller does not delete it while the review still runs. New
+  `JobStateStore.delete(job_id) -> bool`. For an `operation`, `_durable_admit` writes neither `emitted`
+  nor `failed`: a `failed` upsert after the delete would create the row again. A failed delete is
+  logged and ignored; the lease reclaim then ends the row.
+- **Not fixed here.** When the caller is cancelled, `_durable_admit` stops the heartbeat while the
+  worker runs on, so after the job lease TTL the slot can be reclaimed during a running review.
+  `process_async` behaves the same today. File a follow-up issue; do not change it in this PR.
 - **Router.** `ArtifactIngestError` → 422 (unchanged). `EmitInProgressError` → 409 with header
   `Retry-After: 5`. `PlanInputError` → 422. Any other `PlanServiceError` → 409 without `Retry-After`.
-- **Parser.** A line inside a ``` or `~~~` fence under `## Steps` is appended to the current step and
-  never starts a new one.
+- **Parser.** One helper marks lines that are a fence or inside one. A fence opens with three or more
+  backticks or tildes and closes only on a line of the same character, at least as long, with nothing
+  after it. `_section` and the step loop both use it. A marked line under `## Steps` is appended to
+  the current step and never starts a new one.
 - **Out of scope.** The emit lease of live emits (`_emit_lock`, `service.py:2536-2585`), the
   issue-intake claim (`service.py:1120-1157`), the schema, the cluster.
 
@@ -78,10 +84,10 @@ from that commit; re-locate by the quoted names after a rebase.
    - Store: `def renew_emit_lease(self, session_id, owner, ttl_seconds) -> bool` running an `update(PlanSessionRow).where(session_id == …, emit_lease_owner == owner).values(emit_lease_until=until).returning(PlanSessionRow.session_id)`, with `until` from `self._now_and_until(ttl)` (the pattern of `_acquire_coro`, lines 189-201).
    - Protocol: one line next to `acquire_emit_lease`.
    - Fake: record the call in a new list `self.renew_calls: list[tuple[str, str, int]]`, return `self.lease.get(session_id) == owner`.
-   - Test: in the existing SQLite test file for `PlanSessionStore` (find it with `grep -rln "PlanSessionStore(" tests`; if none, add to `tests/test_jobstore_state.py` using its `sqlite_url` fixture and `PlanSessionRow.metadata.create_all`): insert a row, acquire as owner A with TTL 1, `renew_emit_lease(id, "A", 60)` is True, `acquire_emit_lease(id, "B", 60)` is False, `renew_emit_lease(id, "B", 60)` is False, renew on a missing row is False.
-   → verify by `pytest <that test file> -k renew`
+   - Test in `tests/test_jobstore_state.py` on a real `PlanSessionStore` (SQLite file under `tmp_path`; create `PlanSessionRow.__table__` and `PlanSessionCounter.__table__` as `tests/test_plan_session_org_scope.py:263-273` does; close the store at the end). Insert a row with `upsert(..., expected_version=0)`. `acquire_emit_lease(id, "A", 1)` is True. `renew_emit_lease(id, "A", 60)` is True. Sleep 2.1 s (the original deadline has passed; SQLite compares whole seconds). `acquire_emit_lease(id, "B", 60)` is False: without a working renewal it would be True. `renew_emit_lease(id, "B", 60)` is False. Then `renew_emit_lease(id, "A", 1)` is True, sleep 2.1 s, `acquire_emit_lease(id, "B", 60)` is True and `renew_emit_lease(id, "A", 60)` is False. Renew on a missing row is False.
+   → verify by `pytest tests/test_jobstore_state.py -k renew`
    Deps: none
-   Traps: the two fakes in `tests/test_issue_stage_machine.py:1413,1466` do not get the method (issue intake never renews; the Protocol is structural). Do not change `acquire_emit_lease`.
+   Traps: the two fakes in `tests/test_issue_stage_machine.py:1413,1466` do not get the method (issue intake never renews; the Protocol is structural). Do not change `acquire_emit_lease`. The test sleeps about 4 s in total; that is the price of checking a real deadline, do not shorten it below the 1 s resolution of SQLite `datetime('now')`. `tests/postgres/` and `tests/test_plan_session_org_scope.py` are not in `files:`; do not edit them.
 
 2. `apps/backend/plan/service.py`: claim lease, renewal and wait loop in `ingest_approved` (lines 1185-1290) and `_artifact_claim_lock` (lines 541-548); tests in `tests/test_ingest_approved.py`.
    - Next to `_EMIT_LEASE_TTL_DEFAULT` (line 523) add `_ARTIFACT_CLAIM_TTL = 60` and `_ARTIFACT_BUSY = "artifact intake in progress; retry"`. `_artifact_claim_lock` raises `EmitInProgressError(_ARTIFACT_BUSY)`.
@@ -89,19 +95,20 @@ from that commit; re-locate by the quoted names after a rebase.
    - `find()` (lines 1213-1226): raise `EmitInProgressError` in place of `PlanServiceError` for the incomplete list, same text.
    - Wait loop (lines 1236-1254) becomes: `store.upsert(claim_id, payload="{}", seq=0, tenant_id=tenant_id, expected_version=0)`; `if store.acquire_emit_lease(claim_id, owner, _ARTIFACT_CLAIM_TTL): claimed = True; break`; on the last attempt `if existing := find(): return self.get(existing.session_id), False` then `raise EmitInProgressError(_ARTIFACT_BUSY)`; else `time.sleep(0.025)`.
    - Between the loop and the `try:` at line 1255: `stop_renew = _start_claim_renewal(store, claim_id, owner) if claimed else None`. In the `finally:` at line 1287, before `delete_if_lease_owner`: `if stop_renew is not None: stop_renew.set()`.
-   - Tests: (a) rename `test_crash_before_review_save_is_not_deduped` (line 146) and rewrite it: inside the patched review, deep-copy `store.rows` and `store.lease`, then raise; after `pytest.raises`, put both copies back (the state a killed process leaves: session `reviewing`, claim leased, nothing cleaned up). Assert `_ingest(PlanService(session_store=store))` raises `EmitInProgressError`; then `store.lease.clear()` (the lease expired) and assert the next `_ingest` returns `created` with a review. (b) new renewal test: `monkeypatch.setattr("plan.service._ARTIFACT_CLAIM_TTL", 0.06)`, a review that waits on an Event until `store.renew_calls` is non-empty (bounded wait of 5 s); assert a renew call for a `__artifact_claim__:` id, and after the request ends wait 0.1 s and assert the call count no longer grows. (c) new test: with `FakeSessionStore` and a claim row leased by another owner (`store.upsert` + `store.acquire_emit_lease` by hand is not possible without the id, so hold the claim with a slow review in a second `PlanService` on the same store, as `test_concurrent_waiter_never_sees_unreviewed_session` at line 173 does), count calls to the waiter's `_list_sessions` and assert at most 2 and the message `in progress; retry`.
+   - Tests: (a) rename `test_crash_before_review_save_is_not_deduped` (line 146) and rewrite it: inside the patched review, deep-copy `store.rows` and `store.lease`, then raise; after `pytest.raises`, put both copies back (the state a killed process leaves: the session row as saved before the review, status `ingested` because `_review_existing_epic(save=False)` keeps `reviewing` in memory, claim leased, nothing cleaned up). Assert that restored state first (one session payload with status `ingested`, one lease on a `__artifact_claim__:` id). Assert `_ingest(PlanService(session_store=store))` raises `EmitInProgressError`; then `store.lease.clear()` (the lease expired) and assert the next `_ingest` returns `created` with a review. (b) new renewal test: `monkeypatch.setattr("plan.service._ARTIFACT_CLAIM_TTL", 0.06)`, a review that waits on an Event until `store.renew_calls` is non-empty (bounded wait of 5 s); assert a renew call whose id starts with `__artifact_claim__:`, whose owner equals `store.lease[<that id>]` read during the review, and whose TTL is the patched value; after the request ends wait 0.1 s and assert the call count no longer grows. This test shows the service calls the store; that a renewal really moves the deadline is proven on the real store in step 1. (c) new test: with `FakeSessionStore` and a claim row leased by another owner (`store.upsert` + `store.acquire_emit_lease` by hand is not possible without the id, so hold the claim with a slow review in a second `PlanService` on the same store, as `test_concurrent_waiter_never_sees_unreviewed_session` at line 173 does), count calls to the waiter's `_list_sessions` and assert at most 2 and the message `in progress; retry`.
    → verify by `pytest tests/test_ingest_approved.py`
    Deps: 1
    Traps: other teams edit `service.py` in this wave: touch only the lines named here. `time` is imported inside the function (line 1234); keep that import where the loop is. `acquire_emit_lease` on the fake records every call in `lease_calls`; no existing test asserts its length for artifact claims, but run the whole file. The fake has no clock: `store.lease.clear()` is how a test expires a lease. Do not join the renewal thread in `finally` (a hung store call must not hold the request).
 
-3. `apps/web-server/server/jobstore/store.py` (after `_get_async`, line 345) and `apps/backend/plan/service.py` `ingest_approved_async` (lines 1292-1312) and `_durable_admit` (lines 1853-1857): delete the admission ticket.
+3. `apps/web-server/server/jobstore/store.py` (after `_get_async`, line 345) and `apps/backend/plan/service.py` `ingest_approved_async` (lines 1292-1312) and `_durable_admit` (lines 1853-1878): delete the admission ticket from the worker thread.
    - `JobStateStore.delete(job_id) -> bool`: `sa_delete(JobState).where(JobState.job_id == job_id)` in `session.begin()`, return `_rowcount(...) > 0`. Add `delete as sa_delete` to the `sqlalchemy` import at line 43.
-   - `_durable_admit`: remove the line `await asyncio.to_thread(store.upsert, session_id, service_status="emitted")`; return the operation result directly. Fix the docstring sentence if it mentions the write.
-   - `ingest_approved_async`: wrap the `_durable_admit` call: on `Exception`, delete the row and re-raise; on normal return, delete the row and return. The delete is `await asyncio.to_thread(store.delete, job_id)` inside `try/except Exception` with `logger.warning`. Do not catch `BaseException`: on `CancelledError` the row stays and the lease reclaim ends it.
-   - Tests: replace `test_async_artifact_review_uses_durable_admission` (`tests/test_ingest_approved.py:219-245`) with a test on the real store: inside the test `pytest.importorskip("sqlalchemy")`, insert `apps/web-server` on `sys.path` as `tests/test_jobstore_state.py:25-27` does, create the schema on a `tmp_path` SQLite file as its `make_store` fixture does (lines 56-73), build `JobStateStore(database_url=url, max_concurrent=1)`, wrap `try_start` to record job ids, run `ingest_approved_async` twice with the same triple. Assert: first call `created`, second not; both recorded ids start with `artifact-review:`; `store.get(id) is None` for both; `store.running_count() == 0`. Add a third case: the review raises `RuntimeError` → the ticket row is gone too. Add one unit test for `JobStateStore.delete` in `tests/test_jobstore_state.py` (True for an existing row, False for a missing one).
+   - `_durable_admit`: remove the line `await asyncio.to_thread(store.upsert, session_id, service_status="emitted")`; return the operation result directly. In the `except Exception` block (lines 1860-1876) do the `failed` upsert only when `operation is None`; always re-raise. Add one sentence to the docstring: an `operation` owns its row's end state.
+   - `ingest_approved_async`: replace the lambda with a local sync function that runs in the worker thread: `try: return self.ingest_approved(artifacts, **kwargs)` / `finally:` `store.delete(job_id)` inside `try/except Exception` with `logger.warning` (the delete must never mask the result or the original error). Pass it as `operation=`.
+   - Tests: replace `test_async_artifact_review_uses_durable_admission` (`tests/test_ingest_approved.py:219-245`) with a test on the real store: inside the test `pytest.importorskip("sqlalchemy")`, insert `apps/web-server` on `sys.path` as `tests/test_jobstore_state.py:25-27` does, create the schema on a `tmp_path` SQLite file as its `make_store` fixture does (lines 56-73), build `JobStateStore(database_url=url, max_concurrent=1)`, wrap `try_start` to record job ids, run `ingest_approved_async` twice with the same triple. Assert: first call `created`, second not; both recorded ids start with `artifact-review:`; `store.get(id) is None` for both; `store.running_count() == 0`. Add a third case: the review raises `RuntimeError` → the ticket row is gone too (not `failed`). Add a cancellation test with `max_concurrent=1`: a review that blocks on a `threading.Event`; start `ingest_approved_async` as a task, wait until the review has started, cancel the task and await it (`CancelledError`); assert `store.get(id)["lifecycle_state"] == "running"` while the worker is held; release the Event, poll up to 5 s until `store.get(id) is None`; assert `running_count() == 0`. Add one unit test for `JobStateStore.delete` in `tests/test_jobstore_state.py` (True for an existing row, False for a missing one).
    → verify by `pytest tests/test_ingest_approved.py tests/test_jobstore_state.py`
    Deps: 2 (same function block in `service.py`)
-   Traps: do not put `importorskip` or the `server.jobstore` import at module level of `tests/test_ingest_approved.py`: it would skip or break the whole file in a venv without SQLAlchemy, and `tests/test_mcp_stdio_proxy.py` imports helpers from this file. The cap counts `lifecycle_state == "running"` only (`store.py:628`); the ticket is `running` from `try_start` until the delete. `_durable_admit`'s `except Exception` upserts `failed`, which would re-create a row deleted earlier: that is why the delete lives in `ingest_approved_async`, after `_durable_admit` has returned or raised. `process_async` also calls `_durable_admit` (line 1787) without `operation`: leave that branch alone. `PlanService(job_store=...)` mirrors the session row into the same store through `_save` → `_mirror`; a SQLite file store handles that, an in-memory URL does not.
+   Follow-up: after this step, open an issue for the heartbeat that stops when the caller of `_durable_admit` is cancelled (text under "Not fixed here"), and link it in the PR.
+   Traps: do not put `importorskip` or the `server.jobstore` import at module level of `tests/test_ingest_approved.py`: it would skip or break the whole file in a venv without SQLAlchemy, and `tests/test_mcp_stdio_proxy.py` imports helpers from this file. The cap counts `lifecycle_state == "running"` only (`store.py:628`); the ticket is `running` from `try_start` until the delete. `JobStateStore.upsert` creates a missing row, so a `failed` upsert after the worker's delete would bring the ticket back: that is why the `failed` write is skipped for an `operation`. `process_async` also calls `_durable_admit` (line 1787) without `operation`: that branch, its `failed` write and the heartbeat handling stay exactly as they are. `store.delete` is the sync API and runs its own loop: call it from the worker thread, never from the event loop. In the cancellation test, do not wait longer than the job lease TTL and do not assert on the slot after a lease lapse: that is the known defect listed under "Not fixed here". `PlanService(job_store=...)` mirrors the session row into the same store through `_save` → `_mirror`; a SQLite file store handles that, an in-memory URL does not.
 
 4. `apps/web-server/server/mcp_stdio/router.py:760-763` and the import at line 47: split the error mapping.
    - Import `PlanInputError` from `plan.service`.
@@ -111,19 +118,21 @@ from that commit; re-locate by the quoted names after a rebase.
    Deps: none
    Traps: `EmitInProgressError` and `PlanInputError` are both `PlanServiceError` subclasses: the base class must be the last `except`. `client_error(exc)` builds the detail; never put `str(exc)` in a response (Gate 5 `raw-exception-in-response`). Change only this route; the other proxy routes delegate to `routes/plan_pipeline.py`.
 
-5. `apps/backend/plan/ingest/artifacts.py:63-68`: track fences in the step loop.
-   - Add `fenced = False` before the loop. For each line: `fence = bool(re.match(r"^\s*(```|~~~)", line))`; a new step starts only when `not fenced and not fence and re.match(r"^\d+[.)]\s+", line)`; otherwise append to the current step if there is one; then `if fence: fenced = not fenced`.
-   - Test in `tests/test_ingest_artifacts.py` (after line 77): plan text `"## Steps\n1. Build\n```text\n1. not a step\n2) nor this\n```\n2. Test\n"` → `len(epic.children) == 2`, `"1. not a step" in epic.children[0].body`, `epic.children[1].title == "Test"`.
+5. `apps/backend/plan/ingest/artifacts.py`: one fence helper used by `_section` (lines 20-35) and the step loop (lines 63-68).
+   - Add `_fenced(lines: list[str]) -> list[bool]`: True for a fence line and for every line inside a fence. State is the opening run (`""` when outside). A line matches `^\s*(`{3,}|~{3,})(.*)$`. Outside a fence a match opens one (remember the run). Inside, the fence closes only when the line matches, the run's character equals the opening character, the run is at least as long as the opening run, and the rest of the line is blank.
+   - `_section`: build `unfenced` from the helper (blank every marked line, keep line lengths and newlines exactly as today so the offsets into `text` still hold).
+   - Step loop: `lines = steps_text.splitlines()`; for each line with its mark: a new step starts only when the line is not marked and matches `^\d+[.)]\s+`; otherwise append to the current step if there is one.
+   - Test in `tests/test_ingest_artifacts.py` (after line 77), two cases: (a) plan text `"## Steps\n1. Build\n```text\n1. not a step\n2) nor this\n```\n2. Test\n"`; (b) the same with a four-backtick block that contains a `~~~` line before the numbered lines: `"## Steps\n1. Build\n````md\n~~~\n1. not a step\n## Not a heading\n````\n2. Test\n"`. Both → `len(epic.children) == 2`, `"1. not a step" in epic.children[0].body`, `epic.children[1].title == "Test"`.
    → verify by `pytest tests/test_ingest_artifacts.py`
    Deps: none
-   Traps: the existing test `test_steps_keep_preamble_wrapping_and_code_headings` (line 63) must still pass: fence lines themselves stay in the step body.
+   Traps: the existing test `test_steps_keep_preamble_wrapping_and_code_headings` (line 63) must still pass: fence lines themselves stay in the step body. `_section` slices the original `text` with offsets found in the blanked copy: the copy must stay the same length, character for character. Today `_section` leaves the closing fence line unblanked; blanking it too is fine (a fence line is never a `## ` heading).
 
 6. `tests/test_ingest_approved.py`: two service-path tests, no product code.
-   - Readback mismatch → unknown. Follow `test_lost_response_retry_uses_same_downstream_task` (lines 292-343) up to the user approval, with `PFACTORY_EMIT_FALLBACK=1`. Transport fake: `post` returns `{"taskId": "task-1"}`, `get` returns a task whose title differs from the contract's. Check `plan/emit/contract_emit.py:262-330` for how `get` is passed and what `_verify_readback` (lines 85-115) compares; if the service does not hand `http.get` through, use the seam `emit_contract` does offer. Assert `contract_result["outcome"] == "unknown"`, `contract_emit_record["outcome"] == "unknown"` and `aifactory_task_id is None` (the branch at `service.py:3400-3402`).
-   - Hard readiness failure blocks emit. `_ready_artifacts()`, approve as a user (lines 306-312), then make the readiness gate fail: `monkeypatch.setattr(type(session.review.readiness), "unwaived_hard_failures", lambda _self, _plan: [SimpleNamespace(check_id="X1")])`. Assert live `emit_contract` raises `PlanServiceError` matching `unwaived hard readiness failures` and the transport saw no call (`service.py:3296-3311`). Rename the existing `test_hard_failure_blocks_approval` only if its name is now misleading; keep its assertions.
+   - Readback mismatch → unknown. Follow `test_lost_response_retry_uses_same_downstream_task` (lines 292-343) up to the user approval, with `PFACTORY_EMIT_FALLBACK=1` and `PFACTORY_AIFACTORY_HANDSHAKE=1` (without the handshake flag the service never reads back and records success). Transport fake: `post` returns `{"taskId": "task-1"}`, `get` returns a task whose title differs from the contract's. Check `plan/emit/contract_emit.py:262-330` for how `get` is passed and what `_verify_readback` (lines 85-115) compares; if the service does not hand `http.get` through, use the seam `emit_contract` does offer. Assert the fake saw at least one `get` call, `contract_result["outcome"] == "unknown"`, `contract_emit_record["outcome"] == "unknown"` and `aifactory_task_id is None` (the branch at `service.py:3400-3402`).
+   - Hard readiness failure blocks emit. `_ready_artifacts()`, approve as a user (lines 306-312), then make the readiness gate fail: `monkeypatch.setattr(type(session.review.readiness), "unwaived_hard_failures", lambda _self, _plan: [SimpleNamespace(check_id="X1")])`. Assert live `emit_contract(..., dry_run=False, http=<fake>, key="test-signing-key")` raises `PlanServiceError` matching `unwaived hard readiness failures` and the transport saw no call (`service.py:3296-3311`). Rename the existing `test_hard_failure_blocks_approval` only if its name is now misleading; keep its assertions.
    → verify by `pytest tests/test_ingest_approved.py`
    Deps: none (touches the same test file as steps 2 and 3: add at the end of the file)
-   Traps: the approval gate (`service.py:3242-3275`) runs before the readiness gate; the test must hold a valid user approval or it proves the wrong gate again. `refresh_readiness` (line 3302) runs before `unwaived_hard_failures`: patch the method, not the stored results. If the read-back retries sleep between attempts, patch the sleep so the test stays under a second. `UserApprovalRequiredError` is a `PlanServiceError`: use `match=` so the test cannot pass on the approval gate.
+   Traps: the approval gate (`service.py:3242-3275`) runs before the readiness gate; the test must hold a valid user approval or it proves the wrong gate again. `refresh_readiness` (line 3302) runs before `unwaived_hard_failures`: patch the method, not the stored results. If the read-back retries sleep between attempts, patch the sleep so the test stays under a second. `UserApprovalRequiredError` is a `PlanServiceError`: use `match=` so the test cannot pass on the approval gate. The signing key is checked before readiness (`service.py:3243-3251`): pass `key=` explicitly in both tests.
 
 7. `CHANGELOG.md` under `## Unreleased` (line 3): one `### Bug Fixes` entry, `- **ingest-approved (#1115):** …` naming the 60 s renewed claim, the single 409 message with `Retry-After: 5`, the deleted `artifact-review:*` job rows, the narrowed router mapping and the fenced-step parser fix. Then run the full check.
    → verify by `pytest tests/test_ingest_approved.py tests/test_mcp_stdio_proxy.py tests/test_ingest_artifacts.py tests/test_jobstore_state.py tests/test_issue_stage_machine.py tests/test_emit_resumable.py` and a commit that passes the pre-commit hooks
@@ -132,9 +141,13 @@ from that commit; re-locate by the quoted names after a rebase.
 
 ## Post-merge
 
-1. None on `dev`. After the next PFactory release is deployed (owner step, not this PR): submit the
-   same approved triple twice at once and check that the second answer is 409 with `Retry-After: 5`,
-   and that `select count(*) from job_states where job_id like 'artifact-review:%'` returns 0.
+1. None on `dev`. After the next PFactory release is deployed (owner step, not this PR), with an
+   admission cap of at least 2: submit an approved triple whose review takes longer than 2 s, and
+   submit it again while the first is reviewing. The second answer is 409 with `Retry-After: 5` (if
+   the first finished within the 1 s wait, the second is a dedupe with `created: false`; repeat with
+   a slower review). When both have ended,
+   `select count(*) from job_states where job_id like 'artifact-review:%' and created_at > <test start>`
+   returns 0. Ticket rows written before this release stay; this PR does not clean them up.
 
 ## Tests
 
@@ -146,9 +159,10 @@ Run from the worktree with the main clone's venv:
   tests/test_jobstore_state.py tests/test_issue_stage_machine.py tests/test_emit_resumable.py
 ```
 
-Expected: all pass, none newly skipped. New tests: renew (store), crash as expired lease, renewal
-thread, at most two session lists per waiter, real-JobStore admission (success, dedupe, failure),
-`JobStateStore.delete`, router mapping (three cases), fenced step, readback unknown, readiness gate.
+Expected: all pass, none newly skipped. New tests: renewal on the real session store, crash as an
+expired lease, renewal thread, at most two session lists per waiter, real-JobStore admission
+(success, dedupe, failure, cancelled caller), `JobStateStore.delete`, router mapping (three cases),
+fenced step (plain and mixed fences), readback unknown, readiness gate.
 
 ## Rollback
 
@@ -157,7 +171,29 @@ lease written with the 60 s TTL expires on its own.
 
 ## Draft review
 
-Pending.
+Codex plan review, read-only, `codex exec --sandbox read-only`, 2026-12-05.
+
+Round 1: NOT READY. Five findings, all confirmed and fixed in this draft; the spec was revised and
+re-approved for the two that came from it.
+
+- F1 (high) cancellation: the ticket was kept on cancel but nothing ended it cleanly. Fixed: the
+  delete moved into the worker thread, `_durable_admit` writes no end state for an `operation`, a
+  cap-one cancellation test was added. The stopped heartbeat after a cancelled caller is shared with
+  `process_async` and is listed under "Not fixed here" with a follow-up issue.
+- F2 (high) lease tests could pass without a real extension. Fixed: step 1 tests the real
+  `PlanSessionStore` across the original and the renewed deadline, in `tests/test_jobstore_state.py`,
+  which is in the final run. The fake-based test in step 2 now only claims what it shows.
+- F3 (medium) mixed fences (`~~~` inside a four-backtick block) still made steps. Fixed: one helper
+  tracks the opening fence, used by `_section` and the step loop; mixed-fence test case added.
+- F4 (medium) the readback test lacked `PFACTORY_AIFACTORY_HANDSHAKE=1`. Fixed: flag set, `get` call
+  asserted, signing key passed explicitly in both step 6 tests.
+- F5 (medium) the post-release check could fail on a correct build. Fixed: slow review, cap ≥ 2,
+  count limited to rows created by the check.
+- Refuted claim of the draft: the crash snapshot holds a persisted `ingested` session, not
+  `reviewing`. Wording fixed in step 2 and in the spec.
+- Unverified by the reviewer: full test run and hooks (read-only sandbox), Postgres behaviour.
+
+Round 2: pending.
 
 ## Deviations
 
