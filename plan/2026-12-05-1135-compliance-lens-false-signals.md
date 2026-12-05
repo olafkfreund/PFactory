@@ -16,7 +16,7 @@ reviewers:
 files:
   - apps/backend/plan/review/lenses/compliance.py   # lines 69-76 only
   - tests/test_compliance_lens.py                   # new tests after line 175
-  - tests/test_readiness_jurisdictions.py           # one new test after line 78
+  - tests/test_readiness_jurisdictions.py           # one new test after line 79
   - tests/test_compliance_contract.py               # one new test after line 89
   - plan/2026-12-05-1135-compliance-lens-false-signals.md   # Deviations, Evidence, Review triage
 dependencies: []
@@ -46,6 +46,11 @@ dependencies: []
   still trip profiling. A plan whose only signal is "users can send messages" no longer trips
   contact. `accounts?`, `profiles?`, `geo\w*`, `chat`, `connect with` stay broad. None is fixed
   here.
+- **Known limit, accepted: matches across fields.** `scan_text` joins title, description and
+  criteria with newlines and `\s+` matches a newline, so a field ending in "message" followed by
+  a field starting with "Friends" still reads as "message friends". The patterns behaved this
+  way before this change, and replacing `\s+` would stop matching phrases wrapped across lines
+  in real prose. Not fixed here.
 - **Existing tests stay unchanged and green**, including `SOCIAL_SPEC`
   (`tests/test_compliance_lens.py` lines 31-37) and `test_social_spec_raises_every_expected_finding`.
 
@@ -117,7 +122,10 @@ dependencies: []
    ```
 
    `tests/test_readiness_jurisdictions.py`: add after `test_not_applicable_without_personal_data`
-   (ends at line 78). It proves the readiness hard failure from the issue is gone:
+   (lines 71-79; its last line is `assert r.status == "not_applicable"` at line 79). Insert the
+   new test after that assertion, before `test_hard_failure_blocks_and_a_waiver_clears_it`, so
+   the existing test keeps its assertion. It proves the readiness hard failure from the issue is
+   gone:
 
    ```python
    def test_not_applicable_for_technical_message_and_match_wording() -> None:
@@ -234,7 +242,35 @@ Revert the single fix commit. No data, schema, contract or deployment change is 
 
 ## Draft review
 
-Pending.
+Codex plan review, `codex exec --sandbox read-only`, 2026-12-05, two rounds (the limit). Review
+output is advice only; it approved nothing.
+
+Round 1: NOT READY, 4 findings and 1 refuted claim, all confirmed against the code and fixed in
+this plan:
+
+- Red count was wrong (5 stated, 6 real): `matchmaking` is a new signal and fails before step 2.
+  Fixed: step 1 now states 8 red tests and names them.
+- The test snippet failed `ruff format --check`, and `ruff check` reports an existing `I001`.
+  Fixed: the assertion is on one line; step 3 names the existing `I001` and leaves it alone.
+- The word-frequency test did not assert the readiness result or the emitted `data_classes`.
+  Fixed: one test added in each of `tests/test_readiness_jurisdictions.py` and
+  `tests/test_compliance_contract.py`.
+- "Revert anything outside lines 69-76 in `git diff origin/dev`" could undo other work. Fixed:
+  the check is now the working-tree diff of the one file.
+- Refuted claim: `tests/pytest.ini` does not set the import path; `tests/conftest.py` does. Fixed.
+
+Round 2: NOT READY, 2 findings; the five round-1 items were confirmed fixed.
+
+- Confirmed, fixed: the readiness insertion point "after line 78" would have split the existing
+  test from its assertion at line 79. Step 1 now says after line 79 and names the assertion.
+- Confirmed, accepted as a limit: a phrase can match across two plan fields because `scan_text`
+  joins them with newlines ("Print an error message" + "Friends is the sample file"). This
+  behaviour predates the change; it is recorded under the approved decisions as a known limit.
+
+Not verified by Codex: the full test suite and the commit hook (its sandbox is read-only). The
+planner ran the plan's snippets in a scratch copy of the tree: 8 red before step 2, then 97
+passed in the two compliance files and 172 with `tests/test_readiness_*.py`; `ruff format
+--check` clean on the four files; `ruff check` reports only the existing `I001`.
 
 ## Deviations
 
