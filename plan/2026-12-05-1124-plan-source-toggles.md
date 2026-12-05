@@ -66,15 +66,18 @@ wave, so find the quoted text if a line moved.
   No database change. `Project.settings_json` is not used.
 - **One owner of the key:** only the new `update_project` helper changes `plan_sources`.
   `save_projects` keeps the on-disk `plan_sources` of every project it writes, so the nine existing
-  read-then-save writers cannot undo a toggle.
+  read-then-save writers cannot undo a toggle. When the registry cannot be read, `save_projects`
+  raises and writes nothing.
 - **No settings editing.** The write body is exactly `{"enabled": bool}`. Any other key is a 422.
   Reason: source credentials are deployment-wide, so a project-chosen `base_url`, `space_id` or
   wiki `root` would point a deployment credential where the project admin chooses.
 - **No toggles for templates or finding providers.** They have no registry-driven runtime consumer.
 - **Enforcement by lookup:** `plan.service.plan_source_resolver` (module attribute, default `None`)
-  is set by the web server and takes `(project_id, repo, provider)`. With a project id it uses that
-  project; otherwise every registered project the repo matches (the rule
-  `require_repo_project_role` uses); a source is off when any matching project has it off.
+  is set by the web server and takes `(project_id, repo, provider, org_id)`. With a project id it
+  uses that project; otherwise the registered projects the repo matches (the rule
+  `require_repo_project_role` uses) whose `org_id` equals the session's `org_id`, so a project of
+  another organization that registers the same repository has no effect; a source is off when any
+  of those projects has it off.
   `_enrich` skips disabled sources and removes their earlier findings. No resolver, no matching
   project or no override: behaviour as today. A raising resolver: no enrichment for that run, one
   warning without the project id. `session.project_id` is not stamped at intake (it drives
@@ -118,8 +121,8 @@ For a toggleable entry `enabled = deployment_enabled and project_enabled`. For a
 
      ```python
      # Set by the web server (routes/project_plan_sources.py):
-     # (project_id, repo, provider) -> {entry_id: {"enabled": bool}} (#1124).
-     plan_source_resolver: Callable[[str | None, str | None, str], dict] | None = None
+     # (project_id, repo, provider, org_id) -> {entry_id: {"enabled": bool}} (#1124).
+     plan_source_resolver: Callable[[str | None, str | None, str, str | None], dict] | None = None
 
 
      def _disabled_plan_sources(session: PlanSession) -> frozenset[str] | None:
@@ -128,7 +131,10 @@ For a toggleable entry `enabled = deployment_enabled and project_enabled`. For a
              return frozenset()
          try:
              overrides = (
-                 plan_source_resolver(session.project_id, session.repo, session.provider) or {}
+                 plan_source_resolver(
+                     session.project_id, session.repo, session.provider, session.org_id
+                 )
+                 or {}
              )
          except Exception:  # noqa: BLE001 - a switched-off source must not run on a failed read
              logger.warning("plan-source overrides unreadable; enrichment skipped for this run")
@@ -176,12 +182,22 @@ For a toggleable entry `enabled = deployment_enabled and project_enabled`. For a
      - Only one disabled (`frozenset({"infra:fakeinfra"})`): the connector still runs.
      - `_enrich(None, plan, None)` returns the plan unchanged and calls nothing.
      - `_disabled_plan_sources`: with `monkeypatch.setattr(plan.service, "plan_source_resolver", fn)`
-       where `fn(project_id, repo, provider)` records its arguments and returns
+       where `fn(project_id, repo, provider, org_id)` records its arguments and returns
        `{"infra:aws": {"enabled": False}, "infra:gcp": {"enabled": True}}` for project `"p1"` and
-       `{}` otherwise. Sessions are `SimpleNamespace(project_id=..., repo=..., provider="github")`:
+       `{}` otherwise. Sessions are
+       `SimpleNamespace(project_id=..., repo=..., provider="github", org_id="org-a")`:
        `p1` gives `{"infra:aws"}`; `p2` gives empty; a session with only `repo="o/r"` calls `fn`
-       with `(None, "o/r", "github")`; a session with neither does not call `fn` and gives empty;
-       a raising `fn` gives `None`; resolver `None` gives empty.
+       with `(None, "o/r", "github", "org-a")`; a session with neither does not call `fn` and gives
+       empty; a raising `fn` gives `None`; resolver `None` gives empty.
+     - Wiring, through the pipeline entry point (this is the test that fails if line 1927 keeps
+       its one-argument call): build `PlanService()`, `ingest_text` a small plan with
+       `repo="o/r"` and no `project_id`, replace `PlanService._reconnoiter` with a function that
+       returns the plan it is given (no clone), set `PFACTORY_ENRICH_CONNECTORS=fakewiki` with the
+       fake connector registered, and set the resolver to return
+       `{"knowledge:fakewiki": {"enabled": False}}` when `repo == "o/r"`. Call
+       `service._detect_and_plan_type(session)`: the fake connector was not called and the
+       returned plan has no `fakewiki` item. With the resolver returning `{}` the fake is called
+       once.
      - `load_registry().get("knowledge:best-practices")` is not `None`.
 
    → verify by `apps/backend/.venv/bin/pytest tests/test_plan_source_overrides.py tests/test_knowledge_wiring.py tests/test_registry_and_bases.py tests/test_registry_skill_entries.py -q`
@@ -227,11 +243,9 @@ For a toggleable entry `enabled = deployment_enabled and project_enabled`. For a
          projects_file = get_projects_file()
          with locked_projects_file(projects_file):
              # plan_sources belongs to update_project: a writer that read the registry
-             # before a toggle must not write the old value back (#1124).
-             try:
-                 on_disk = load_projects()
-             except (OSError, ValueError):
-                 on_disk = {}
+             # before a toggle must not write the old value back (#1124). An unreadable
+             # registry raises here on purpose: saving over it would erase every disable.
+             on_disk = load_projects()
              for project_id, record in projects.items():
                  current = (on_disk.get(project_id) or {}).get("plan_sources")
                  if current is None:
@@ -297,9 +311,20 @@ For a toggleable entry `enabled = deployment_enabled and project_enabled`. For a
      - At module end, register the resolver:
 
        ```python
-       def _resolve_plan_sources(project_id: str | None, repo: str | None, provider: str) -> dict:
+       def _resolve_plan_sources(
+           project_id: str | None, repo: str | None, provider: str, org_id: str | None
+       ) -> dict:
            projects = project_paths.load_projects()
-           ids = [project_id] if project_id else projects_matching_repo(projects, repo, provider)
+           if project_id:
+               ids = [project_id]
+           else:
+               # Same organization only: another org registering this repo must not
+               # be able to switch sources off for sessions that are not its own.
+               ids = [
+                   pid
+                   for pid in projects_matching_repo(projects, repo, provider)
+                   if projects[pid].get("org_id") == org_id
+               ]
            merged: dict = {}
            for pid in ids:
                sources = (projects.get(pid) or {}).get("plan_sources")
@@ -341,10 +366,15 @@ For a toggleable entry `enabled = deployment_enabled and project_enabled`. For a
        `asyncio.run`) and `select(AuditLog)` where action is `plan_source.update`: exactly one row,
        `resource_type == "project"`, `resource_id == "proj-a"`, user `admin-a`, details holding
        `entry_id` and `enabled`. The refused calls (403, 404, 422) leave no such row.
-     - Resolver: after the PUT, `plan.service.plan_source_resolver("proj-a", None, "github")`
-       returns the stored override; called with `(None, <proj-a's repo as the fixture registers
-       it>, "github")` it returns the same; an unknown project id and an unregistered repo give
-       `{}`. Read how `_seed_workspace_and_projects` registers the repo and use that value.
+     - Resolver: after the PUT,
+       `plan.service.plan_source_resolver("proj-a", None, "github", "org-a")` returns the stored
+       override; called with `(None, <proj-a's repo as the fixture registers it>, "github", "org-a")`
+       it returns the same; with the same repo and `org_id="org-b"` or `None` it returns `{}`; an
+       unknown project id and an unregistered repo give `{}`. Read how
+       `_seed_workspace_and_projects` registers the repo and use that value.
+     - Organization boundary: add to the registry a project of `org-b` that registers proj-a's
+       repository and has `plan_sources = {"infra:aws": {"enabled": False}}`, while proj-a has no
+       override: the resolver for `(None, <that repo>, "github", "org-a")` returns `{}`.
      - `projects_matching_repo`: for the fixture's registry it returns `["proj-a"]` for proj-a's
        repo and `[]` for `None` and for an unregistered repo. The existing repo-authorization tests
        in this file (`test_plan_intake_hides_foreign_and_unknown_repo_equally`,
@@ -363,6 +393,8 @@ For a toggleable entry `enabled = deployment_enabled and project_enabled`. For a
          `update_project` pops the key; `save_projects(stale)`. On disk: no `plan_sources`.
        - `save_projects` with a project that is new (not on disk) and with no file on disk still
          writes.
+       - Unreadable registry: with a disable on disk, replace the file's content with `{not json`;
+         `save_projects({...})` raises and the file is byte-identical afterwards.
 
    → verify by `apps/backend/.venv/bin/pytest apps/web-server/tests/test_project_authz_routes.py apps/web-server/tests/test_project_plan_sources_store.py apps/web-server/tests/test_project_repo.py apps/web-server/tests/test_ensure_tracked_project.py -q`
    (it includes `test_every_non_public_route_and_websocket_wires_project_authorization`, which
@@ -458,10 +490,10 @@ For a toggleable entry `enabled = deployment_enabled and project_enabled`. For a
        `entries` with `can_edit` false;
      - a key of another org: 404 or 403 exactly as the other proxies answer, nothing stored;
      - a body with `config` is a 422, nothing stored;
-     - audit: `log_audit_event_bg` (monkeypatched on the proxy module, the convention at
-       line 300-330 of this file) is called once for the successful PUT with action
-       `mcp.plan_source.update`, `resource_type="project"`, the project id, and details holding
-       `entry_id`, `enabled` and `mcp_key_id`; it is not called for a refused PUT.
+     - audit: for the successful PUT the real `log_audit_event_bg` runs against a fixture database
+       (set up as `tests/audit/test_audit_bg_chain.py:21` does) and the committed row is read
+       back: action `mcp.plan_source.update`, `resource_type="project"`, the project id, details
+       holding `entry_id`, `enabled` and `mcp_key_id`. For a refused PUT there is no such row.
 
    → verify by `apps/backend/.venv/bin/pytest tests/test_mcp_plan_tools_use_http.py tests/test_mcp_stdio_proxy.py apps/web-server/tests/test_project_authz_routes.py -q`
    (`test_mcp_stdio_and_remote_tool_tables_enforce_project_authorization` checks that each proxy
