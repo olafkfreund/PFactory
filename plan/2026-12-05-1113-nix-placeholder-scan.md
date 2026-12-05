@@ -105,11 +105,18 @@ Facts the notes rely on, all on `origin/dev` at `6fdf1d6d`:
 
    ```
 
-   → verify by `grep -n 'Injection scan on untrusted intake' guides/agent-handoff.md` (one hit,
-   above `## What you get back`) and `grep -c '&lt;' guides/agent-handoff.md` → `0`.
+   → verify by all of these (replace the entities in the commands too):
+   - `grep -n 'Injection scan on untrusted intake' guides/agent-handoff.md` → one hit, above
+     `## What you get back`;
+   - `grep -cF 'packages.&lt;system&gt;.x' guides/agent-handoff.md` → `1`;
+   - `grep -cF '${system}' guides/agent-handoff.md` → `1`;
+   - `grep -cE 'ingest-approved|spec-kit workspaces|forces the hard tier' guides/agent-handoff.md`
+     → `3` (the three facts sit on three different lines);
+   - `grep -c '&lt;' guides/agent-handoff.md` → `0` (no entity left behind);
+   - `git diff origin/dev -- guides/agent-handoff.md` shows only the added section.
    Deps: none
    Traps: the file must hold real angle brackets, not entities. Keep the text outside any fenced
-   block of the guide (the block above line 85 closes at line 79). Do not describe a waiver here:
+   block of the guide (the last fence above line 85 closes at line 71). Do not describe a waiver here:
    the code forces the hard tier; which readiness failures follow depends on the plan.
 
 3. `.claude/skills/handover-to-pfactory/SKILL.md`, `## Notes` (line 136): add one bullet after
@@ -126,7 +133,13 @@ Facts the notes rely on, all on `origin/dev` at `6fdf1d6d`:
 
    → verify by
    `apps/backend/.venv/bin/python -m pytest tests/test_skills.py tests/test_well_known_agent_skills.py -q`
-   (all pass) and `grep -c '&lt;' .claude/skills/handover-to-pfactory/SKILL.md` → `0`.
+   (all pass; this only proves the skill file still parses) and, with
+   `F=.claude/skills/handover-to-pfactory/SKILL.md` and the entities replaced in the commands:
+   - `grep -cF 'packages.&lt;system&gt;.x' $F` → `1`;
+   - `grep -cF 'packages.${system}.x' $F` → `1`;
+   - `grep -cE 'spec-kit workspaces|hard tier and human review' $F` → `2`;
+   - `grep -c '&lt;' $F` → `0`;
+   - `git diff origin/dev -- $F` shows only the added bullet.
    Deps: none
    Traps: do not touch the YAML frontmatter (lines 1-15); `tests/test_skills.py` parses it. Do
    not edit `companion-skills/aifactory-handover-to-pfactory/SKILL.md`: it is a different
@@ -170,6 +183,14 @@ From the repo root, with `apps/backend/.venv` present (in a worktree:
 - `git diff origin/dev --stat -- apps tests/fixtures` → empty.
 - `git diff origin/dev --name-only` → only the paths in `files:` plus the intent and spec files.
 
+After the pull request is opened, check its body (`gh pr view <n> --json body -q .body`):
+
+- it contains `Refs #1113` and no `Closes #1113`, `Fixes #1113` or `Resolves #1113`;
+- it says the scanner is unchanged;
+- it says that exempting the dot-delimited placeholder inside code spans remains an owner
+  decision;
+- it links `intent/`, `spec/` and `plan/2026-12-05-1113-nix-placeholder-scan.md`.
+
 Never skip the commit hooks.
 
 ## Rollback
@@ -178,7 +199,24 @@ Never skip the commit hooks.
 
 ## Draft review
 
-Pending.
+One round, Codex CLI (`codex exec --sandbox read-only`, reviewer contract), 2026-12-05, on the
+draft at `14c03a25`. Verdict: NOT READY, two confirmed findings, both fixed in this file before
+approval. No second round was run: both fixes add checks and change no decision.
+
+- CONFIRMED (blocker): the checks of steps 2 and 3 could pass with the notes missing or empty
+  (a heading-only grep; `tests/test_skills.py` only looks for tool names already present; the
+  entity greps accept zero). Fixed: both steps now grep for the two spellings, the scanned
+  channels and the hard tier, and inspect the file diff.
+- CONFIRMED: nothing checked the pull request body for `Refs #1113` and the owner-decision
+  statement. Fixed: a body check is added under Tests.
+- REFUTED by the reviewer (minor, plan was wrong): the guide's last fence above line 85 closes
+  at line 71, not 79. The insertion point was right; the trap text is corrected.
+- CONFIRMED claims: the two assertions of step 1 against the scanner; 17 tests collected in
+  `tests/test_content_trust_routing.py`; the scanned and trusted channels; flag forces `hard`.
+- UNVERIFIED by the reviewer: that the 59 fixture and proxy tests pass with either spelling in
+  the fixtures. Its read-only sandbox could not run pytest (no temporary directory). The
+  designer ran that check in the worktree: 59 passed with the fixtures reworded, then the
+  fixtures were restored with `git checkout`.
 
 ## Deviations
 
