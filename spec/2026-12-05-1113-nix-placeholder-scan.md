@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1113
 intent: intent/2026-12-05-1113-nix-placeholder-scan.md
 ---
