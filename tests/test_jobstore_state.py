@@ -643,3 +643,52 @@ def test_terminal_native_statuses_tracks_the_map():
     assert TERMINAL_NATIVE_STATUSES == {
         n for n, c in _NATIVE_TO_LIFECYCLE.items() if c in TERMINAL_LIFECYCLE
     }
+
+
+# ── PlanSessionStore claim renewal (#1115) ───────────────────────────────────
+
+
+def test_renew_emit_lease_extends_only_a_live_lease_of_the_owner(tmp_path):
+    """A renewal moves the real deadline, and never revives an expired lease."""
+    import time
+
+    from server.jobstore import PlanSessionStore
+    from server.jobstore.plan_session_models import PlanSessionCounter, PlanSessionRow
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    url = f"sqlite+aiosqlite:///{tmp_path / 'plan_sessions.db'}"
+
+    async def _create_schema() -> None:
+        eng = create_async_engine(url)
+        async with eng.begin() as conn:
+            await conn.run_sync(PlanSessionRow.__table__.create)
+            await conn.run_sync(PlanSessionCounter.__table__.create)
+        await eng.dispose()
+
+    asyncio.run(_create_schema())
+    store = PlanSessionStore(database_url=url)
+    try:
+        assert store.upsert("c1", payload="{}", seq=0, tenant_id=None, expected_version=0) == 1
+        assert store.acquire_emit_lease("c1", "A", 1) is True
+        assert store.renew_emit_lease("c1", "A", 60) is True
+        time.sleep(2.1)  # past the original deadline (SQLite compares whole seconds)
+        assert store.acquire_emit_lease("c1", "B", 60) is False  # the renewal held it
+        assert store.renew_emit_lease("c1", "B", 60) is False
+
+        assert store.renew_emit_lease("c1", "A", 1) is True
+        time.sleep(2.1)
+        assert store.renew_emit_lease("c1", "A", 60) is False  # expired: not revived
+        assert store.acquire_emit_lease("c1", "B", 60) is True
+        assert store.renew_emit_lease("c1", "A", 60) is False
+
+        assert store.renew_emit_lease("missing", "A", 60) is False
+    finally:
+        store.close()
+
+
+def test_delete_removes_an_existing_row_only(make_store):
+    store = make_store()
+    store.upsert("j1", service_status="ingested")
+    assert store.delete("j1") is True
+    assert store.get("j1") is None
+    assert store.delete("j1") is False

@@ -480,6 +480,8 @@ class SessionStore(Protocol):
 
     def acquire_emit_lease(self, session_id: str, owner: str, ttl_seconds: int) -> bool: ...
 
+    def renew_emit_lease(self, session_id: str, owner: str, ttl_seconds: int) -> bool: ...
+
     def release_emit_lease(self, session_id: str, owner: str) -> None: ...
 
     def delete_if_lease_owner(self, session_id: str, owner: str) -> bool:
@@ -521,6 +523,10 @@ def _seq_of(session_id: str) -> int:
 
 
 _EMIT_LEASE_TTL_DEFAULT = 1800
+# The artifact-intake claim is short and renewed while held, so a killed
+# process frees it in about a minute instead of 30 (#1115).
+_ARTIFACT_CLAIM_TTL = 60
+_ARTIFACT_BUSY = "artifact intake in progress; retry"
 
 
 def _emit_lease_ttl() -> int:
@@ -541,11 +547,32 @@ def _emit_lease_ttl() -> int:
 @contextmanager
 def _artifact_claim_lock(lock: threading.Lock) -> Iterator[None]:
     if not lock.acquire(timeout=1.0):
-        raise EmitInProgressError("artifact intake in progress; retry")
+        raise EmitInProgressError(_ARTIFACT_BUSY)
     try:
         yield
     finally:
         lock.release()
+
+
+def _start_claim_renewal(store: SessionStore, claim_id: str, owner: str) -> threading.Event:
+    """Renew the claim lease every TTL/3 until the returned event is set (#1115)."""
+    stop = threading.Event()
+    ttl = _ARTIFACT_CLAIM_TTL
+
+    def _run() -> None:
+        while not stop.wait(ttl / 3):
+            try:
+                held = store.renew_emit_lease(claim_id, owner, ttl)
+            except Exception:  # noqa: BLE001 - retry on the next tick
+                logger.warning("artifact claim renewal failed", exc_info=True)
+                continue
+            if not held:
+                if not stop.is_set():
+                    logger.warning("artifact claim lost; renewal stopped")
+                return
+
+    threading.Thread(target=_run, name="artifact-claim-renew", daemon=True).start()
+    return stop
 
 
 def _warn_if_multi_replica_without_store(store: SessionStore | None) -> None:
@@ -1212,7 +1239,7 @@ class PlanService:
         def find() -> PlanSession | None:
             sessions, complete = self._list_sessions()
             if not complete:
-                raise PlanServiceError("cannot confirm whether an artifact session exists")
+                raise EmitInProgressError("cannot confirm whether an artifact session exists")
             return next(
                 (
                     s
@@ -1236,22 +1263,18 @@ class PlanService:
 
                 retries = 40
                 for attempt in range(retries):
-                    version = store.upsert(
+                    store.upsert(
                         claim_id, payload="{}", seq=0, tenant_id=tenant_id, expected_version=0
                     )
-                    if version is not None and store.acquire_emit_lease(
-                        claim_id, owner, _emit_lease_ttl()
-                    ):
-                        claimed = True
-                        break
-                    if existing := find():
-                        return self.get(existing.session_id), False
-                    if store.acquire_emit_lease(claim_id, owner, _emit_lease_ttl()):
+                    if store.acquire_emit_lease(claim_id, owner, _ARTIFACT_CLAIM_TTL):
                         claimed = True
                         break
                     if attempt == retries - 1:
-                        raise EmitInProgressError("artifact intake is already running")
+                        if existing := find():
+                            return self.get(existing.session_id), False
+                        raise EmitInProgressError(_ARTIFACT_BUSY)
                     time.sleep(0.025)
+            stop_renew = _start_claim_renewal(store, claim_id, owner) if claimed and store else None
             try:
                 if existing := find():
                     return self.get(existing.session_id), False
@@ -1285,6 +1308,8 @@ class PlanService:
                     raise
                 return session, True
             finally:
+                if stop_renew is not None:
+                    stop_renew.set()
                 if claimed and store is not None:
                     with suppress(Exception):
                         store.delete_if_lease_owner(claim_id, owner)
@@ -1296,15 +1321,45 @@ class PlanService:
         if self._job_store is not None:
             job_id = f"artifact-review:{uuid4().hex}"
             store = cast(Any, self._job_store)
-            await asyncio.to_thread(
-                store.upsert, job_id, service_status="ingested", tenant_id=kwargs.get("tenant_id")
+            insert = asyncio.ensure_future(
+                asyncio.to_thread(
+                    store.upsert,
+                    job_id,
+                    service_status="ingested",
+                    tenant_id=kwargs.get("tenant_id"),
+                )
             )
-            return cast(
-                tuple[PlanSession, bool],
-                await self._durable_admit(
-                    job_id, operation=lambda: self.ingest_approved(artifacts, **kwargs)
-                ),
-            )
+            started = threading.Event()
+
+            def _drop_ticket() -> None:
+                try:
+                    store.delete(job_id)
+                except Exception:  # noqa: BLE001 - never mask the review result
+                    logger.warning("failed to delete admission ticket %s", job_id, exc_info=True)
+
+            def _review() -> tuple[PlanSession, bool]:
+                started.set()
+                try:
+                    return self.ingest_approved(artifacts, **kwargs)
+                finally:
+                    _drop_ticket()  # the ticket ends with the worker, not the caller
+
+            async def _drop_after_insert() -> None:
+                with suppress(BaseException):  # the insert may still be in flight
+                    await insert
+                await asyncio.to_thread(_drop_ticket)
+
+            try:
+                await asyncio.shield(insert)
+                return cast(
+                    tuple[PlanSession, bool],
+                    await self._durable_admit(job_id, operation=_review),
+                )
+            except BaseException:
+                if not started.is_set():  # cancelled or failed before the worker ran
+                    with suppress(Exception):
+                        await asyncio.shield(_drop_after_insert())
+                raise
         sem = self._admission_semaphore()
         if sem is None:
             return await asyncio.to_thread(self.ingest_approved, artifacts, **kwargs)
@@ -1824,6 +1879,10 @@ class PlanService:
         (free) event loop, and if this pod dies the lease simply lapses and the
         next grant reclaims the row. Nothing here has to run for that to work —
         that is the point.
+
+        An ``operation`` owns its row's end state: nothing is written here for
+        it, because a ``failed`` upsert after the operation deleted its row
+        would create the row again (#1115).
         """
         # Deferred + optional import (see _resolve_job_store): only reached when
         # a durable store is configured, so server.jobstore is importable here.
@@ -1852,9 +1911,7 @@ class PlanService:
         )
         try:
             if operation is not None:
-                result = await asyncio.to_thread(operation)
-                await asyncio.to_thread(store.upsert, session_id, service_status="emitted")
-                return result
+                return await asyncio.to_thread(operation)
             return await asyncio.to_thread(
                 self.process, session_id, external_runner=external_runner, llm=llm
             )
@@ -1863,18 +1920,19 @@ class PlanService:
             # row failed (terminal, off `running`) with a reason so the cap
             # frees and never-overclaim holds. Best-effort; re-raise the
             # original error so the caller's contract is unchanged.
-            try:
-                await asyncio.to_thread(
-                    store.upsert,
-                    session_id,
-                    service_status="failed",
-                    error=f"process() raised: {exc}",
-                )
-            except Exception:  # noqa: BLE001 — never mask the original failure
-                logger.warning(
-                    "failed to mark durable job %s failed after process() raised",
-                    session_id,
-                )
+            if operation is None:
+                try:
+                    await asyncio.to_thread(
+                        store.upsert,
+                        session_id,
+                        service_status="failed",
+                        error=f"process() raised: {exc}",
+                    )
+                except Exception:  # noqa: BLE001 — never mask the original failure
+                    logger.warning(
+                        "failed to mark durable job %s failed after process() raised",
+                        session_id,
+                    )
             raise
         finally:
             renew.cancel()

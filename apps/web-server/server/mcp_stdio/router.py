@@ -44,7 +44,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from client_errors import client_error
 from plan.ingest.artifacts import ArtifactIngestError
-from plan.service import SERVICE, EmitInProgressError, PlanServiceError
+from plan.service import SERVICE, EmitInProgressError, PlanInputError, PlanServiceError
 from server.database.engine import get_db
 from server.routes.organizations import ROLE_LEVELS
 from server.routes.plan_meta import categories as plan_categories
@@ -759,7 +759,13 @@ async def proxy_plan_ingest_approved(
         )
     except ArtifactIngestError as exc:
         raise HTTPException(status_code=422, detail=client_error(exc)) from exc
-    except (EmitInProgressError, PlanServiceError) as exc:
+    except EmitInProgressError as exc:
+        raise HTTPException(
+            status_code=409, detail=client_error(exc), headers={"Retry-After": "5"}
+        ) from exc
+    except PlanInputError as exc:
+        raise HTTPException(status_code=422, detail=client_error(exc)) from exc
+    except PlanServiceError as exc:
         raise HTTPException(status_code=409, detail=client_error(exc)) from exc
     await _audit_mcp_write(
         key,

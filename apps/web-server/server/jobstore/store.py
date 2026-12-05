@@ -40,7 +40,7 @@ from concurrent.futures import Future
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import bindparam, case, func, select, text, update
+from sqlalchemy import bindparam, case, delete as sa_delete, func, select, text, update
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -343,6 +343,15 @@ class JobStateStore:
         async with self._sessionmaker() as session:
             row = await session.get(JobState, job_id)
             return _to_dict(row) if row is not None else None
+
+    def delete(self, job_id: str) -> bool:
+        """Remove a job row; True when one existed (#1115 admission tickets)."""
+        return self._run(self._delete_async(job_id))
+
+    async def _delete_async(self, job_id: str) -> bool:
+        async with self._sessionmaker() as session, session.begin():
+            result = await session.execute(sa_delete(JobState).where(JobState.job_id == job_id))
+            return _rowcount(result) > 0
 
     def in_flight_count(self) -> int:
         """Live count of jobs in (queued, running) — the admission basis."""

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Bug Fixes
+
+- **ingest-approved (#1115):** the artifact claim lease is 60 s and renewed while the review runs, so a killed pod no longer blocks a triple for 30 min; a busy intake answers one 409 message with `Retry-After: 5`; the `artifact-review:*` admission job rows are deleted when the review ends; the router maps `PlanInputError` to 422; numbered lines inside code fences (any fence length or mix) are no longer parsed as steps.
+
 ## 0.9.8 — QA seeded with a different model than coding (2026-11-25)
 
 ### Bug Fixes

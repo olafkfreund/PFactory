@@ -17,16 +17,37 @@ def _body(text: str) -> str:
     return re.sub(r"\A---\s*\n.*?\n---\s*\n", "", text, count=1, flags=re.DOTALL)
 
 
-def _section(text: str, name: str) -> str:
-    unfenced = []
-    fenced = False
-    for line in text.splitlines(keepends=True):
-        if re.match(r"^\s*(```|~~~)", line):
-            fenced = not fenced
-        if fenced:
-            unfenced.append(" " * len(line.rstrip("\n")) + ("\n" if line.endswith("\n") else ""))
+def _fenced(lines: list[str]) -> list[bool]:
+    """True for each fence line and each line inside a code fence (#1115).
+
+    A fence opens with three or more backticks or tildes and closes only on a
+    line of the same character, at least as long, with nothing after it.
+    """
+    marks: list[bool] = []
+    opening = ""
+    for line in lines:
+        match = re.match(r"^\s*(`{3,}|~{3,})(.*)$", line)
+        if not opening:
+            opening = match.group(1) if match else ""
+            marks.append(bool(match))
         else:
-            unfenced.append(line)
+            marks.append(True)
+            if (
+                match
+                and match.group(1)[0] == opening[0]
+                and len(match.group(1)) >= len(opening)
+                and not match.group(2).strip()
+            ):
+                opening = ""
+    return marks
+
+
+def _section(text: str, name: str) -> str:
+    lines = text.splitlines(keepends=True)
+    unfenced = [
+        " " * len(line.rstrip("\n")) + ("\n" if line.endswith("\n") else "") if hidden else line
+        for line, hidden in zip(lines, _fenced(lines), strict=True)
+    ]
     headings = "".join(unfenced)
     match = re.search(rf"(?im)^## {re.escape(name)}\s*$", headings)
     if match is None:
@@ -61,8 +82,9 @@ def ingest_artifacts(
     criteria = _bullets(_section(spec, "Verification"))
     steps_text = _section(plan_text, "Steps")
     steps: list[str] = []
-    for line in steps_text.splitlines():
-        if re.match(r"^\d+[.)]\s+", line):
+    step_lines = steps_text.splitlines()
+    for line, fenced in zip(step_lines, _fenced(step_lines), strict=True):
+        if not fenced and re.match(r"^\d+[.)]\s+", line):
             steps.append(line)
         elif steps:
             steps[-1] += "\n" + line

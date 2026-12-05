@@ -223,6 +223,29 @@ class PlanSessionStore:
         async with self._sessionmaker() as session, session.begin():
             await session.execute(stmt)
 
+    def renew_emit_lease(self, session_id: str, owner: str, ttl_seconds: int) -> bool:
+        """Extend ``owner``'s live lease to now + ttl (#1115).
+
+        False when no row matched: another owner, a missing row, or a lease
+        that already expired. An expired lease is never revived.
+        """
+        return bool(self._run(self._renew_coro(session_id, owner, ttl_seconds)))
+
+    async def _renew_coro(self, session_id: str, owner: str, ttl: int) -> bool:
+        now, until = self._now_and_until(ttl)
+        stmt = (
+            update(PlanSessionRow)
+            .where(
+                PlanSessionRow.session_id == session_id,
+                PlanSessionRow.emit_lease_owner == owner,
+                PlanSessionRow.emit_lease_until >= now,
+            )
+            .values(emit_lease_until=until)
+            .returning(PlanSessionRow.session_id)
+        )
+        async with self._sessionmaker() as session, session.begin():
+            return (await session.execute(stmt)).scalar_one_or_none() is not None
+
     def delete_if_lease_owner(self, session_id: str, owner: str) -> bool:
         """Remove an issue claim only while this worker's lease is still live."""
         return bool(self._run(self._delete_if_lease_owner_coro(session_id, owner)))
