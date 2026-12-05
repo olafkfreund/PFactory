@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 1115
 intent: intent/2026-12-05-1115-ingest-approved-followups.md
 ---
@@ -55,14 +55,20 @@ every 20 s and loses the claim only after three renewals in a row fail.
 
 ### 3. Honest job row
 
-- The `artifact-review:<uuid>` row is an admission ticket, not a plan. It is deleted when the request
-  ends, on success, on dedupe and on an ordinary exception.
+- The `artifact-review:<uuid>` row is an admission ticket, not a plan. It is deleted when the
+  worker thread that runs the review ends: on success, on dedupe and on any exception.
+- The delete runs inside the worker thread (a `finally` around `ingest_approved` in the `operation`
+  passed to `_durable_admit`), not in the awaiting coroutine. A cancelled caller (client disconnect)
+  therefore does not delete the ticket while the review is still running; the worker deletes it when
+  it ends.
 - New `JobStateStore.delete(job_id) -> bool` (`apps/web-server/server/jobstore/store.py`).
-- `_durable_admit` no longer writes `service_status="emitted"` after an `operation`. It still marks
-  the row `failed` when the operation raises; `ingest_approved_async` then deletes the row.
-- On `asyncio.CancelledError` the row is not deleted: the worker thread is still reviewing, so the
-  slot stays taken until the review ends or the lease lapses (existing reclaim path).
+- For an `operation`, `_durable_admit` writes neither `emitted` on success nor `failed` on an
+  exception. A `failed` upsert after the worker's delete would create the row again. The session's
+  own job row already records a failed review. The `process` branch is unchanged.
 - A failed delete is logged and ignored. The row then leaves `running` through the lease reclaim.
+- Not changed here: when the caller is cancelled, `_durable_admit` stops the heartbeat although the
+  worker runs on, so after the job lease TTL the slot can be reclaimed while the review still runs.
+  `process_async` has the same behaviour today. It is a separate defect of the shared admission path.
 
 ### 4. Tests (`tests/test_ingest_approved.py`)
 
@@ -73,14 +79,20 @@ every 20 s and loses the claim only after three renewals in a row fail.
   `unwaived_hard_failures` return a failure and assert live `emit_contract` raises `PlanServiceError`
   matching `unwaived hard readiness failures` with no transport call.
 - Crash mid-review: snapshot the fake store's rows and leases inside the review, raise, then put the
-  snapshot back. That is the state a killed process leaves: session `reviewing`, claim leased, no
-  cleanup. Assert a resubmit gets `EmitInProgressError`; expire the lease; assert the next resubmit
+  snapshot back. That is the state a killed process leaves: the session row as saved before the
+  review (`ingested`), claim leased, no cleanup. Assert a resubmit gets `EmitInProgressError`; expire the lease; assert the next resubmit
   creates a reviewed session. Replaces the `KeyboardInterrupt` test.
 - Durable admission on the real `JobStateStore` (SQLite file, schema as in
   `tests/test_jobstore_state.py:45-73`): after `ingest_approved_async`, the ticket row is gone,
-  `running_count() == 0`, and the same holds for a dedupe call. Replaces the fake-JobStore test.
-- Renewal: with a small `_ARTIFACT_CLAIM_TTL` and a slow review, the fake store records at least one
-  `renew_emit_lease` call for the claim, and none after the request ends.
+  `running_count() == 0`, and the same holds for a dedupe call and for a failed review. A cancelled
+  caller leaves the ticket `running` until the worker ends, then it is gone. Replaces the
+  fake-JobStore test.
+- Renewal in the service: with a small `_ARTIFACT_CLAIM_TTL` and a slow review, the fake store records
+  at least one `renew_emit_lease` call for the claim, with the claim owner and the TTL, and none after
+  the request ends.
+- Renewal in the store (real `PlanSessionStore` on SQLite): a renewed lease still blocks another owner
+  after the original deadline has passed, and another owner can take it once the renewed deadline
+  has passed.
 
 ### 5. Router mapping (`apps/web-server/server/mcp_stdio/router.py:760-763`)
 
@@ -93,9 +105,12 @@ every 20 s and loses the claim only after three renewals in a row fail.
 
 ### 6. Step parser (`apps/backend/plan/ingest/artifacts.py:63-68`)
 
-The step loop tracks code fences with the same test `_section` uses (`^\s*(```|~~~)`). A line inside
-a fence is appended to the current step and never starts a new one. Fenced text before the first
-step is dropped, as unfenced text is today.
+One helper marks the lines that are a fence or inside one. A fence opens with three or more backticks
+or tildes and closes only on a line of the same character, at least as long, with nothing after it
+(the CommonMark rule), so a `~~~` line inside a four-backtick block does not close it. Both
+`_section` (heading search) and the step loop use the helper. A marked line is appended to the
+current step and never starts a new one. Fenced text before the first step is dropped, as unfenced
+text is today.
 
 ## Alternatives rejected
 
@@ -130,5 +145,6 @@ step is dropped, as unfenced text is today.
   passes from the worktree with the main clone's `apps/backend/.venv`.
 - A router test shows 409 + `Retry-After: 5` for `EmitInProgressError`, 422 for `PlanInputError`, and
   409 without `Retry-After` for another `PlanServiceError`.
-- A parser test shows a fenced `1. …` line stays in its step.
+- A parser test shows a fenced `1. …` line stays in its step, also inside a four-backtick block that
+  contains a `~~~` line.
 - Pre-commit hooks pass.
