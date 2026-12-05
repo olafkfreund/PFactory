@@ -91,6 +91,13 @@ def test_scan_text_flags_injection_payloads() -> None:
     assert scan_text(PLAN_TEXT) == []
 
 
+def test_scan_text_flags_angle_bracket_system_placeholder() -> None:
+    # Pins today's behaviour (#1113): the Nix placeholder matches the role-tag pattern even
+    # inside a code span. Changing the scanner is an owner decision; update this test with it.
+    assert scan_text("`packages.<system>.factory-cli`")
+    assert scan_text("`packages.${system}.factory-cli`") == []
+
+
 def test_route_tier_injection_flag_forces_hard() -> None:
     assert route_tier(None, is_migration=False, injection_flagged=True) == "hard"
     assert route_tier("low", is_migration=False, injection_flagged=True) == "hard"
