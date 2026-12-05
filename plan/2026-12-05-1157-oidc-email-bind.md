@@ -39,13 +39,16 @@ refresh guard. Branch `fix/1157-oidc-email-bind`, PR target `dev`.
   `OIDCBindRefused("account already linked")`, checked in that order.
 - **On a bind** set `oidc_sub = sub` and `password_hash = ""`. The account is SSO-only afterwards.
 - **Row lock.** The email lookup uses `.with_for_update()`, so on PostgreSQL two first logins with
-  different subjects can't both link the same row. SQLite ignores it. No automated test covers
-  the race (the hermetic tests run on SQLite); the diff review checks it.
+  different subjects can't both link the same row. SQLite ignores it, so the race stays open on
+  SQLite, which is the local-dev backend only (`database/engine.py:4-5`; deployments run
+  PostgreSQL). No automated test covers the race (the hermetic tests run on SQLite); the diff
+  review checks it.
 - **Callback.** `OIDCBindRefused` becomes HTTP 403 with one fixed detail,
   `OIDC_BIND_REFUSED_DETAIL`, the same text as TFactory and the same for both reasons. Nothing
   from the token is in the response. No refresh session row, no `access_token` or `refresh_token`
   cookie and no userinfo cache entry is issued. The reason and the `sub` are logged at WARNING.
-- **No email in the logs of a bind or a refusal.** The bind line drops it, and the two
+- **The token's `email` claim is not logged on a bind or a refusal.** The `sub` is, as it already
+  is elsewhere in this module. The bind line drops the email, and the two
   org-membership lines that also run on a bind log `user.id` instead. The "JIT-provisioned new
   user" line is not on the bind path and keeps the email.
 - **Local login.** `pwd_context.verify(x, "")` raises `passlib.exc.UnknownHashError`, which is a
@@ -101,21 +104,27 @@ All commands run from the worktree root. `PY=apps/backend/.venv/bin` (in a workt
    - In the verified-bind test, add `caplog` at DEBUG for the `server` logger and assert that no
      record contains `EMAIL`. The database is fresh, so this bind also creates the default org
      and the membership row, which exercises the membership log line.
-   - Add `test_local_login_against_bound_account_is_401`: seed a user, bind it with
-     `jit_provision_user(db, {"sub": SUB, "email": EMAIL, "email_verified": True})`, then call
-     `await auth_routes.login(auth_routes.LoginRequest(email=EMAIL, password="anything"), db=db)`
-     inside `pytest.raises(HTTPException)`; assert `status_code == 401` and
+   - Add `test_local_login_against_bound_account_is_401`: seed a user whose `password_hash` is a
+     real hash, `auth_routes.pwd_context.hash("pw")` (the file's `LOCAL_HASH` placeholder is not a
+     bcrypt hash and would raise `UnknownHashError` by itself). First assert that
+     `await auth_routes.login(auth_routes.LoginRequest(email=EMAIL, password="pw"), db=db)`
+     returns an `access_token`. Then bind with
+     `jit_provision_user(db, {"sub": SUB, "email": EMAIL, "email_verified": True})` and make the
+     same call inside `pytest.raises(HTTPException)`; assert `status_code == 401` and
      `detail == "Invalid email or password"`.
    - Add `test_local_refresh_token_stops_at_bind`: seed a user; `tok =
      auth_routes._create_refresh_token(user)`; assert `await
      auth_routes.refresh(auth_routes.RefreshRequest(refresh_token=tok), db=db)` returns an
      `access_token` (not linked yet); bind as above; the same call now raises `HTTPException`
-     with `status_code == 401`.
+     with `status_code == 401`. Last, assert that an SSO-issued token still works on this
+     route for the linked account: `oidc_routes._create_refresh_token(user, jti="any")` passed to
+     `auth_routes.refresh` returns an `access_token`.
 
    → verify (red): `$PY/pytest apps/web-server/tests/test_oidc_email_bind.py -q` collects and
    fails on assertions: the refusal tests with `DID NOT RAISE`, the bind test on the password and
-   the email in the log, the callback test on the status code, the login test with
-   `UnknownHashError`, the refresh test with `DID NOT RAISE`. The `sub`-match and new-user tests
+   the email in the log, the callback test on the status code, the login test because the
+   password still works after the bind (`DID NOT RAISE`; once step 2 is in, it fails with
+   `UnknownHashError` until step 4), the refresh test with `DID NOT RAISE`. The `sub`-match and new-user tests
    pass. Record the failing test names as the red evidence for steps 2, 3 and 4. Don't commit yet.
 
    Deps: none
@@ -296,7 +305,15 @@ an empty hash, and `EmailStr` rejecting `.test`. It marked the HTTP 500 itself u
 probed passlib only); calling `auth_routes.login` directly on `origin/dev` raises
 `UnknownHashError` with no handler in between.
 
-Round 2: see below.
+Round 2, final (2026-12-05): **NOT READY**, four findings, all labelled CONFIRMED by Codex. The
+round limit is two, so the plan is approved with these outcomes and no third review:
+
+| # | Codex | Finding | Outcome |
+|---|---|---|---|
+| 1 | High | The row lock does nothing on SQLite, so the bind race remains there; use an atomic conditional `UPDATE` and test it. | Rejected for this change: SQLite is the local-dev backend (`database/engine.py:4-5`) and deployments run PostgreSQL, where the lock holds. The race also needs two IdP subjects with the same verified email in the same instant. The limit is written into the decisions. An atomic `UPDATE` stays a valid follow-up if SQLite deployments matter. |
+| 2 | Medium | If an IdP uses the email as `sub`, logging `sub` logs the email. | Rejected: `sub` is the identifier this module already stores and logs (new-user line, refresh sessions). The decision now says exactly that the `email` claim is not logged. |
+| 3 | Medium | The login test's placeholder hash raises `UnknownHashError` by itself, so its red run could fail for the wrong reason. | Fixed: the test seeds a real bcrypt hash and first proves the password works before the bind. |
+| 4 | Medium | No positive check that an SSO-issued refresh token still works on `/api/auth/refresh` for a linked account. | Fixed: one more assertion in the refresh test. |
 
 ## Deviations
 
@@ -320,4 +337,9 @@ None yet.
 - codex-plan r1 F3 membership log lines contain the email on a bind => fixed (plan step 2)
 - codex-plan r1 F4 "no Set-Cookie" wording => fixed (decisions and step 1 trap)
 - codex-plan r1 F5 red run was a collection error; step 4 deps => fixed (plan steps 1 and 4)
+- codex-plan r2: 4 findings
+- codex-plan r2 F1 [blocker] the row lock does nothing on SQLite => rejected: SQLite is the local-dev backend only; PostgreSQL deployments are covered; limit recorded in the decisions
+- codex-plan r2 F2 sub equal to the email would log the email => rejected: sub is already stored and logged; the rule is about the email claim
+- codex-plan r2 F3 login test placeholder hash => fixed (plan step 1)
+- codex-plan r2 F4 no positive refresh check for a linked account => fixed (plan step 1)
 - codex-diff r1: (fill in)
