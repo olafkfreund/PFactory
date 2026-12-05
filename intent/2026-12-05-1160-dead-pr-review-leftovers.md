@@ -28,8 +28,8 @@ Dead code costs reading time and suggests features that do not work.
 ## Affected users and systems
 
 - PFactory backend (`apps/backend/prompts`, `apps/backend/prompts_pkg`). No runtime path changes.
-- Nobody calls the removed function, in this repo. Other repos import nothing from PFactory's
-  `prompts_pkg`.
+- Nothing in this repo calls the removed function. Callers in other repos were not checked;
+  `prompts_pkg` is an in-process backend package, not a published library.
 
 ## Constraints
 
