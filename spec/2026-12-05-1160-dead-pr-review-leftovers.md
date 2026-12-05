@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1160
 intent: intent/2026-12-05-1160-dead-pr-review-leftovers.md
 ---
