@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 1124
 intent: intent/2026-12-05-1124-plan-source-toggles.md
 ---
@@ -131,7 +131,8 @@ tabs are unchanged. New strings go under `projectSections.planSources` in en, fr
 - Adding `knowledge:best-practices` to the registry adds one entry to `/api/plan/meta/registry`;
   a test that counts entries would need its number changed.
 - A resolver failure skips enrichment for the run, so the plan has fewer findings until the file is
-  readable again. The warning names the project id.
+  readable again. The warning carries no project id: `plan/` has no log sanitizer and the id is
+  caller-supplied.
 - Other teams edit `_enrich` and `SectionRouter.tsx` in this wave; the change there is a few lines
   to keep the conflict small.
 - MCP writes need an admin-ceiling key, which only `task:merge` gives today. Operators may find
