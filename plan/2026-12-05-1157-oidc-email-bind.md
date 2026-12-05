@@ -335,6 +335,12 @@ round limit is two, so the plan is approved with these outcomes and no third rev
 - Step 4: the pre-commit hook's ruff autofix also rewrote `timezone.utc` to `UTC` in
   `auth_routes.py` (the import and five call sites; one of them reflowed onto one line). Same
   object, no behaviour change; hooks are never skipped, so it stays in the diff.
+- Step 2 (after codex-diff r1): the trap "committed by the first commit that follows: the org or
+  membership commit in this function" is withdrawn. Those three commits in `provisioning.py`
+  (default-org create, membership add, role sync) are now flushes, so a bind commits only with
+  the callback's refresh-session commit, and a failed callback rolls it back with the local
+  password intact. `oidc_callback` is the only caller and always commits next. The new-user
+  commit is unchanged. The row lock is now held until the callback's commit.
 
 ## Evidence
 
@@ -358,6 +364,9 @@ round limit is two, so the plan is approved with these outcomes and no third rev
   (`6fdf1d6d`).
 - `ratchet_lint.py --staged` (ruff) → passed; `ruff format --check` on the test file → passed.
 - After the commit: `ratchet_lint.py --base origin/dev` (ruff + mypy) → passed, no new violations.
+- codex-diff r1 fix: `test_bind_is_not_committed_before_the_callback_commits` red without the
+  provisioning change (row read `incoming-subject`, `""` after rollback); with it, the three OIDC
+  test files → 29 passed.
 
 ## Review triage
 
@@ -372,4 +381,5 @@ round limit is two, so the plan is approved with these outcomes and no third rev
 - codex-plan r2 F2 sub equal to the email would log the email => rejected: sub is already stored and logged; the rule is about the email claim
 - codex-plan r2 F3 login test placeholder hash => fixed (plan step 1)
 - codex-plan r2 F4 no positive refresh check for a linked account => fixed (plan step 1)
-- codex-diff r1: (fill in)
+- codex-diff r1: 1 finding, NOT READY
+- codex-diff r1 F1 [high] provisioning commits the bind before the refresh-session insert, so a failed callback still clears the password => fixed (flush instead of commit; see Deviations)

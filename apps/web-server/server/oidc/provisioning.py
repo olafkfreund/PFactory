@@ -75,8 +75,8 @@ async def _get_or_create_default_org(db: AsyncSession, owner: User) -> Organizat
         plan="free",
     )
     db.add(org)
-    await db.commit()
-    await db.refresh(org)
+    # flush, not commit: a bind must commit together with the callback's refresh session
+    await db.flush()
     logger.info("Auto-created default Organization slug=%s for OIDC users", slug)
     return org
 
@@ -149,12 +149,10 @@ async def jit_provision_user(
     if membership is None:
         membership = OrgMember(org_id=org.id, user_id=user.id, role=role)
         db.add(membership)
-        await db.commit()
         logger.info("OIDC added user %s to org %s with role %s", user.id, org.slug, role)
     elif membership.role != role:
         # IdP-side role changed; sync.
         membership.role = role
-        await db.commit()
         logger.info(
             "OIDC updated role for user %s in org %s: %s",
             user.id,
@@ -162,4 +160,6 @@ async def jit_provision_user(
             role,
         )
 
+    # No commit here: the caller commits, so a failed callback rolls a bind back.
+    await db.flush()
     return user

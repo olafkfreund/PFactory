@@ -78,6 +78,17 @@ def test_verified_email_binds_local_account_and_clears_password(
     assert all(EMAIL not in record.getMessage() for record in caplog.records)
 
 
+def test_bind_is_not_committed_before_the_callback_commits() -> None:
+    async def run() -> None:
+        async with _session() as db:
+            user_id = await _seed_user(db)
+            await jit_provision_user(db, {"sub": SUB, "email": EMAIL, "email_verified": True})
+            await db.rollback()  # what a failed refresh-session insert leads to
+            await _assert_only_user(db, user_id, None, LOCAL_HASH)
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize(
     "claims",
     [{}, *({"email_verified": value} for value in (False, None, "true", "True", 1))],
