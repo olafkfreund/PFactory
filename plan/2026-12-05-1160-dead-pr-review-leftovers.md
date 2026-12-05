@@ -1,0 +1,144 @@
+---
+status: draft
+issue: 1160
+spec: spec/2026-12-05-1160-dead-pr-review-leftovers.md
+coders:
+  1: claude  # independent: no Deps, passes its own check alone; this wave is Fable-only
+  2: claude  # one worker does steps 1 and 2 in order in the team worktree; this wave is Fable-only
+tiers:
+  1: "light — deletes three unreferenced files; existing grep check"
+  2: "light — deletion in two Python files, about 125 removed lines and none added; existing ruff and prompt tests"
+reviewers:
+  - codex (plan)  # default plan reviewer
+  - codex (diff)  # a provider other than the implementer
+files:
+  - apps/backend/prompts/github/pr_ai_triage.md                # deleted
+  - apps/backend/prompts/github/pr_followup_resolution_agent.md  # deleted
+  - apps/backend/prompts/github/pr_finding_validator.md        # deleted
+  - apps/backend/prompts_pkg/prompts.py
+  - apps/backend/prompts_pkg/__init__.py
+  - plan/2026-12-05-1160-dead-pr-review-leftovers.md
+dependencies: []
+---
+
+# Plan: remove dead PR-review leftovers from the TFactory fork
+
+Pure deletion in `apps/backend`. No behaviour change. Base branch `dev`, work branch
+`chore/1160-dead-pr-review-leftovers`. Line numbers are for `origin/dev` at `6fdf1d6d`.
+
+## Approved decisions (from the spec)
+
+- Delete `pr_ai_triage.md`, `pr_followup_resolution_agent.md` and `pr_finding_validator.md` from
+  `apps/backend/prompts/github/`. Nothing in the repo refers to them.
+- Delete `get_qa_reviewer_prompt` from `apps/backend/prompts_pkg/prompts.py` and its two export
+  lines in `apps/backend/prompts_pkg/__init__.py`. Nothing calls it, and the `qa_reviewer.md` file
+  it loads does not exist.
+- Remove the imports that the deletion leaves unused in `prompts.py`: `import re` and the whole
+  `from .project_context import (...)` block. Do not keep them with `# noqa`.
+- Keep `_load_prompt_file`, `json`, `os` and `Path` in `prompts.py`. Keep
+  `load_project_index`, `detect_project_capabilities`, `get_mcp_tools_for_project` and
+  `should_refresh_project_index` in `prompts_pkg/__init__.py` (it imports them from
+  `.project_context`, not from `.prompts`) and in `prompts_pkg/project_context.py`.
+- Do not touch `apps/web-server/server/services/pr_review_service.py`,
+  `apps/web-server/server/routes/github.py`, `tests/test_pr_endpoints.py` or the `github-prs`
+  frontend. See "Needs owner" below.
+- Leave the 16 other unreferenced files in `apps/backend/prompts/github/`, and leave
+  `apps/backend/prompts/mcp_tools/` and `get_mcp_tools_for_project`.
+
+## Steps
+
+1. `apps/backend/prompts/github/`: delete three files with
+   `git rm apps/backend/prompts/github/pr_ai_triage.md apps/backend/prompts/github/pr_followup_resolution_agent.md apps/backend/prompts/github/pr_finding_validator.md`
+   → verify by `git grep -nE 'pr_ai_triage|pr_followup_resolution_agent|pr_finding_validator' -- . ':!intent' ':!spec' ':!plan'`
+   printing nothing, and `git ls-files apps/backend/prompts/github | wc -l` printing `17` (20 now).
+   Deps: none
+   Traps: `pr_followup.md` is a different file and stays; `.gitleaks.toml:23` names it. Delete only
+   the three files named here.
+
+2. `apps/backend/prompts_pkg/prompts.py` and `apps/backend/prompts_pkg/__init__.py`: delete the
+   function, its exports and the imports it leaves unused. Edit from the bottom of each file up, so
+   the line numbers below stay valid.
+   - `prompts.py:317-430`: delete `get_qa_reviewer_prompt` (`def` at 317, `return spec_context +
+     base_prompt` at 428) and the two blank lines after it. Exactly two blank lines must remain
+     between the end of `_load_prompt_file` (`return prompt_file.read_text()`, line 314) and
+     `def get_qa_fixer_prompt` (line 431 before the edit).
+   - `prompts.py:15-19`: delete the whole `from .project_context import (detect_project_capabilities,
+     get_mcp_tools_for_project, load_project_index)` block, and one of the two blank lines around
+     it, so one blank line separates `from pathlib import Path` from the `# Directory containing
+     prompt files` comment.
+   - `prompts.py:12`: delete `import re`.
+   - `__init__.py:47`: delete `"get_qa_reviewer_prompt",` from `__all__`.
+   - `__init__.py:31`: delete `get_qa_reviewer_prompt,` from the `from .prompts import (...)` block.
+   → verify by, from the repo root:
+   - `git grep -nE 'get_qa_reviewer_prompt' -- . ':!intent' ':!spec' ':!plan'` prints nothing;
+   - `apps/backend/.venv/bin/ruff check apps/backend/prompts_pkg && apps/backend/.venv/bin/ruff format --check apps/backend/prompts_pkg`
+     exits 0;
+   - `cd apps/backend && .venv/bin/python -c "import prompts_pkg, prompts; from prompts_pkg import load_project_index, detect_project_capabilities, get_mcp_tools_for_project, get_qa_fixer_prompt"`
+     exits 0;
+   - `cd apps/backend && PYTHONPATH=. .venv/bin/pytest ../../tests/test_planner_prompts.py ../../tests/test_gen_functional_prompts.py ../../tests/test_evaluator_prompts.py -q`
+     passes.
+   Deps: 1 (same commit; no code dependency)
+   Traps:
+   - Deleting only the function fails ruff with four `F401` errors (`re`, and the three
+     `.project_context` names). All four imports go.
+   - Do not remove the `project_context` imports from `__init__.py` (lines 10-15) or their
+     `__all__` entries (lines 51-54). `core/client.py:203` and other callers still use them.
+   - Keep `import json`, `import os` and `from pathlib import Path`: other functions in
+     `prompts.py` use them (`os` at lines 38 and 89).
+   - The docstring of `_load_prompt_file` (line 303) gives `"qa_reviewer.md"` as an example
+     filename. Leave it; it is not a reference to the deleted function.
+   - `apps/backend/prompts.py` is a shim (`from prompts_pkg.prompts import *`). Do not edit it.
+   - In a worktree the pre-commit hook needs the backend venv:
+     `ln -sfn /mnt/code/Source-home/GitHub/PFactory/apps/backend/.venv apps/backend/.venv`
+     (`.venv` is gitignored). Never skip hooks.
+   - `ruff.toml` has `src = ["apps/backend", "apps/web-server"]`; run ruff from the repo root so it
+     picks up `ruff.toml`.
+
+## Needs owner
+
+Not implemented by this plan. Record it in the PR description and leave issue #1160 open for it, or
+move it to a new issue.
+
+> PR-review trigger (`POST /prs/{n}/review`, UI "Run AI review") cannot start because
+> `runners/github/runner.py` was removed in #43. Owner picks: (a) delete the trigger/cancel routes,
+> `PRReviewService`, their tests and the review buttons, keeping the PR list/detail read path; or
+> (b) restore a runner.
+
+Precedent #43 points to (a), but it removes a visible feature. Evidence:
+`apps/web-server/server/services/pr_review_service.py:254` builds the path
+`runners/github/runner.py`; that file is absent under `apps/backend/runners/github/`. Callers:
+`apps/web-server/server/routes/github.py:2132` and `:2475`,
+`apps/frontend-web/src/lib/api-adapter.ts:247-291`.
+
+## Post-merge
+
+1. None. No deploy step is specific to this change; the next regular image build picks it up.
+
+## Tests
+
+- `git grep -nE 'get_qa_reviewer_prompt|pr_ai_triage|pr_followup_resolution_agent|pr_finding_validator' -- apps tests scripts`
+  → no output.
+- `cd apps/backend && .venv/bin/python -c "import prompts_pkg, prompts"` → exit 0.
+- `apps/backend/.venv/bin/ruff check apps/backend/prompts_pkg` and
+  `apps/backend/.venv/bin/ruff format --check apps/backend/prompts_pkg` → exit 0.
+- `cd apps/backend && PYTHONPATH=. .venv/bin/pytest ../../tests/test_planner_prompts.py ../../tests/test_gen_functional_prompts.py ../../tests/test_evaluator_prompts.py -q`
+  → all pass.
+- The husky pre-commit hook passes on the commit, and CI is green on the PR.
+
+No new test: the change adds no logic.
+
+## Rollback
+
+`git revert` the implementation commit. Nothing is migrated and nothing is deployed separately.
+
+## Deviations
+
+None yet.
+
+## Evidence
+
+None yet.
+
+## Review triage
+
+None yet.
