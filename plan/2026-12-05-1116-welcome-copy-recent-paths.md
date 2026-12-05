@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1116
 spec: spec/2026-12-05-1116-welcome-copy-recent-paths.md
 coders:        # this wave is Claude-only by owner decision; steps are sequential in one worktree
