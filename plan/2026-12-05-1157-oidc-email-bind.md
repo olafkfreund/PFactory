@@ -317,17 +317,47 @@ round limit is two, so the plan is approved with these outcomes and no third rev
 
 ## Deviations
 
-None yet.
+- Step 1, login test: `auth_routes.pwd_context.hash("pw")` can't run. The venv has bcrypt 5.0.0
+  with passlib 1.7.4, and passlib's bcrypt backend then raises `ValueError: password cannot be
+  longer than 72 bytes` on both `hash` and `verify` (`apps/web-server/requirements.txt` doesn't
+  pin bcrypt, so CI resolves the same). The test replaces `auth_routes.pwd_context` with
+  `CryptContext(schemes=["sha256_crypt"])` through `monkeypatch`; the guard under test runs
+  before passlib and doesn't depend on the scheme. Password login for a real bcrypt hash is
+  broken in such an environment whatever this change does; that is a separate bug, not fixed here.
+- Step 1: the seeded user has `name="Local"`, because `login` builds a `UserResponse`, whose
+  `name` is a required string.
+- Step 1: `LoginRequest(..., password="pw")` carries `# noqa: S106`, and the imports are sorted
+  the way the root `ruff.toml` wants (third-party before `server`), for the ratchet.
+- Step 3: `OIDCBindRefused` is imported with `from server.oidc.provisioning import
+  OIDCBindRefused`, next to the file's existing absolute `server.oidc` import, and the relative
+  `jit_provision_user` import line is unchanged. Adding the name to the relative import is a new
+  TID252 finding and fails the ratchet (base 10 -> head 11).
+- Step 4: the pre-commit hook's ruff autofix also rewrote `timezone.utc` to `UTC` in
+  `auth_routes.py` (the import and five call sites; one of them reflowed onto one line). Same
+  object, no behaviour change; hooks are never skipped, so it stays in the diff.
 
 ## Evidence
 
-- 1: (fill in)
-- 2: (fill in)
-- 2 red: (fill in)
-- 3: (fill in)
-- 3 red: (fill in)
-- 4: (fill in)
-- 4 red: (fill in)
+- 1: red run, 11 failed and 2 passed (`test_subject_match_ignores_email_claim_changes`,
+  `test_new_account_does_not_require_verified_email`), all on assertions, no collection error.
+- 2: `pytest test_oidc_email_bind.py -q -k "not callback and not login and not refresh"` →
+  10 passed, 3 deselected.
+- 2 red: `test_verified_email_binds_local_account_and_clears_password`, the six
+  `test_unverified_email_refuses_bind[*]` cases and
+  `test_verified_email_cannot_rebind_existing_subject` failed before step 2 (`DID NOT RAISE`; the
+  bind test on the password hash).
+- 3: `pytest test_oidc_email_bind.py -q -k callback` → 1 passed, 12 deselected.
+- 3 red: `test_callback_refusals_return_identical_responses` failed with step 2 in
+  (`OIDCBindRefused: email not verified` unhandled).
+- 4: `pytest test_oidc_email_bind.py -q` → 13 passed. With the two existing OIDC files: 28 passed.
+- 4 red: with steps 2 and 3 in, `test_local_login_against_bound_account_is_401` failed with
+  `passlib.exc.UnknownHashError` and `test_local_refresh_token_stops_at_bind` with `DID NOT RAISE`.
+- Whole suite: `pytest apps/web-server/tests/ -m "not slow" -q` → 441 passed, 3 failed
+  (`test_repo_only_path_655.py::test_terminal_buffer_falls_back_to_home_not_cwd` and two in
+  `test_workspace_slug_traversal.py`). The same three fail on an export of `origin/dev`
+  (`6fdf1d6d`).
+- `ratchet_lint.py --staged` (ruff) → passed; `ruff format --check` on the test file → passed.
+- After the commit: `ratchet_lint.py --base origin/dev` (ruff + mypy) → passed, no new violations.
 
 ## Review triage
 
