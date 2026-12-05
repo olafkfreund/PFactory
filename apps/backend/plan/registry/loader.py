@@ -14,6 +14,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import yaml
+
 from plan.registry.models import Registry, RegistryEntry
 
 _CATALOGUE_DIR = Path(__file__).parent / "catalogue"
@@ -46,7 +47,14 @@ def discover_builtins() -> list[RegistryEntry]:
     try:
         from plan.enrich.knowledge.base import available_connectors
 
-        for mod in ("git_markdown", "backstage", "confluence", "gitbook", "notion"):
+        for mod in (
+            "git_markdown",
+            "backstage",
+            "confluence",
+            "gitbook",
+            "notion",
+            "best_practices",
+        ):
             try:
                 __import__(f"plan.enrich.knowledge.{mod}")
             except Exception:

@@ -650,7 +650,10 @@ last four fixes have not been reviewed.
 
 ## Deviations
 
-None yet.
+- Step 1: the "drop stored findings of disabled sources" filter is a module function
+  `_without_disabled_sources(enrichment, disabled)` in `service.py`, called from `_enrich`, not
+  inline code. Inline it took `_enrich` to 13 branches and the lint ratchet (PLR0912, limit 12)
+  refused the commit. Same logic, same place in the flow.
 
 ## Evidence
 

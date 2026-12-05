@@ -49,7 +49,7 @@ from plan.emit.contract_sync import ContractSyncState, SyncError, fold_event
 from plan.emit.signing import _canonical
 from plan.ingest.artifacts import ingest_artifacts
 from plan.ingest.channels import ingest_bytes, ingest_text
-from plan.models import Criterion, NormalizedPlan, slugify
+from plan.models import Criterion, Enrichment, NormalizedPlan, slugify
 from plan.plan_types import apply as plan_type_apply, select_for
 from plan.recon import classify_change_mode, reconnoiter
 from plan.review.approval import (
@@ -374,6 +374,47 @@ DELETABLE_STATUSES = frozenset({"discarded", "rejected"})
 
 
 logger = logging.getLogger(__name__)
+
+# Set by the web server (routes/project_plan_sources.py):
+# (project_id, repo, provider, org_id) -> {entry_id: {"enabled": bool}} (#1124).
+plan_source_resolver: Callable[[str | None, str | None, str, str | None], dict] | None = None
+
+
+def _disabled_plan_sources(session: PlanSession) -> frozenset[str] | None:
+    """Registry ids the session's project switched off; None when the lookup failed."""
+    if plan_source_resolver is None or not (session.project_id or session.repo):
+        return frozenset()
+    try:
+        overrides = (
+            plan_source_resolver(session.project_id, session.repo, session.provider, session.org_id)
+            or {}
+        )
+    except Exception:  # noqa: BLE001 - a switched-off source must not run on a failed read
+        logger.warning("plan-source overrides unreadable; enrichment skipped for this run")
+        return None
+    return frozenset(
+        k for k, v in overrides.items() if isinstance(v, dict) and v.get("enabled") is False
+    )
+
+
+def _without_disabled_sources(enrichment: Enrichment, disabled: frozenset[str]) -> Enrichment:
+    """Drop the earlier findings of sources the project switched off (#1124)."""
+    if not disabled:
+        return enrichment
+    return enrichment.model_copy(
+        update={
+            "infra": [
+                e
+                for e in enrichment.infra
+                if not (isinstance(e, dict) and f"infra:{e.get('adapter')}" in disabled)
+            ],
+            "knowledge": [
+                k
+                for k in enrichment.knowledge
+                if not (isinstance(k, dict) and f"knowledge:{k.get('connector')}" in disabled)
+            ],
+        }
+    )
 
 
 # Process-wide cache of the durable store, keyed by DATABASE_URL. Every
@@ -1924,7 +1965,7 @@ class PlanService:
         )
         if resolved_tier is not None and resolved_tier != detected.autonomy_tier:
             detected = detected.model_copy(update={"autonomy_tier": resolved_tier})
-        plan = self._enrich(plan_type_apply(detected))
+        plan = self._enrich(plan_type_apply(detected), _disabled_plan_sources(session))
         descriptor = select_for(plan)
         return plan, descriptor
 
@@ -2145,7 +2186,9 @@ class PlanService:
                 }
         return plan.model_copy(update=update)
 
-    def _enrich(self, plan: NormalizedPlan) -> NormalizedPlan:
+    def _enrich(
+        self, plan: NormalizedPlan, disabled: frozenset[str] | None = frozenset()
+    ) -> NormalizedPlan:
         """Attach live infra context from the adapters named in
         ``PFACTORY_ENRICH_ADAPTERS`` (comma-separated, e.g. ``aws``).
 
@@ -2153,6 +2196,8 @@ class PlanService:
         read-only and never raises, so a failed/absent environment just yields
         an ``available: false`` finding.
         """
+        if disabled is None:
+            return plan
         text = " ".join(
             [
                 plan.title,
@@ -2162,6 +2207,7 @@ class PlanService:
             ]
         )
         enrichment = plan.enrichment.model_copy(deep=True)
+        enrichment = _without_disabled_sources(enrichment, disabled)
 
         # Does this plan target cloud/cluster infrastructure at all? Shared
         # heuristic so the readiness `enrichment-integrity` check, the infra
@@ -2175,7 +2221,7 @@ class PlanService:
         adapters = [
             n.strip()
             for n in os.environ.get("PFACTORY_ENRICH_ADAPTERS", "").split(",")
-            if n.strip()
+            if n.strip() and f"infra:{n.strip()}" not in disabled
         ]
         if adapters:
             # Only probe cloud/cluster infra when the plan actually targets it.
@@ -2213,7 +2259,9 @@ class PlanService:
         connectors = [
             n.strip()
             for n in os.environ.get("PFACTORY_ENRICH_CONNECTORS", "").split(",")
-            if n.strip() and (n.strip() != "best-practices" or cloud_relevant)
+            if n.strip()
+            and (n.strip() != "best-practices" or cloud_relevant)
+            and f"knowledge:{n.strip()}" not in disabled
         ]
         if connectors:
             from plan.enrich.knowledge.base import get_connector
