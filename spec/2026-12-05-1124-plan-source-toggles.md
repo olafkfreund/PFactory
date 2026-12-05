@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 1124
 intent: intent/2026-12-05-1124-plan-source-toggles.md
 ---
@@ -43,7 +43,8 @@ The existing writers (`routes/projects.py`, `routes/context.py`, `services/auto_
 read the registry, change it and call `save_projects` with the whole snapshot, without holding the
 lock in between. One of them could write an old `plan_sources` back and silently undo a disable.
 So `save_projects` keeps the on-disk `plan_sources` of every project it writes: that key is owned
-by `update_project` alone.
+by `update_project` alone. If the registry cannot be read at that moment, `save_projects` raises
+and writes nothing; treating an unreadable file as empty would erase every stored disable.
 
 ### REST (new file `apps/web-server/server/routes/project_plan_sources.py`, prefix `/api/projects`)
 
@@ -79,12 +80,14 @@ is used, not passed in by each caller:
   `routes/project_plan_sources.py` is imported; it reads `plan_sources` from `projects.json` (a
   synchronous file read, safe in the worker thread `process` runs in).
 - Many sessions carry no `project_id`, only the target `repo` (text, file and issue intake). The
-  resolver therefore takes `(project_id, repo, provider)`: with a project id it uses that project;
-  otherwise it uses every registered project the repo matches, by the same rule
+  resolver therefore takes `(project_id, repo, provider, org_id)`: with a project id it uses that
+  project; otherwise it uses the registered projects the repo matches, by the same rule
   `require_repo_project_role` uses (its nested matcher moves to a module-level pure function,
-  `projects_matching_repo`). If several projects match, a source is off when any of them has it
-  off. A session with neither, or a repo no project registers, has no project to hold a switch and
-  runs deployment defaults.
+  `projects_matching_repo`), and only those whose `org_id` equals the session's `org_id`. Without
+  that limit an admin of another organization could register the same repository and switch
+  sources off for sessions that are not theirs. If several projects of the organization match, a
+  source is off when any of them has it off. A session with neither, or a repo no project of its
+  organization registers, has no project to hold a switch and runs deployment defaults.
 - `_detect_and_plan_type` passes the disabled ids to `_enrich`, which drops disabled adapters and
   connectors from its two lists and also removes findings an earlier run stored for them.
 - No resolver, no matching project or no override: behaviour is exactly as today.
@@ -153,6 +156,8 @@ tabs are unchanged. New strings go under `projectSections.planSources` in en, fr
 - The audit insert follows the repository rule that an audit failure never fails the business
   request (`audit_service.log_audit_event`): a toggle can succeed without its row if the audit
   table is unavailable. The failure is logged by the audit service.
+- `save_projects` now fails on an unreadable or corrupt `projects.json` where it used to overwrite
+  it. Every reader of that file already fails in that state, so the registry was unusable anyway.
 - A resolver failure skips enrichment for the run, so the plan has fewer findings until the file is
   readable again. The warning carries no project id: `plan/` has no log sanitizer and the id is
   caller-supplied.
@@ -168,7 +173,11 @@ tabs are unchanged. New strings go under `projectSections.planSources` in en, fr
   entry 422; extra body key (`config`, `token`) 422; one `plan_source.update` audit row; enabling
   removes the key; the route inventory test still passes.
 - pytest, web server: a whole-registry `save_projects` that read before a toggle does not undo it;
-  the resolver finds a project by repo when the session has no project id.
+  the resolver finds a project by repo when the session has no project id, and ignores a matching
+  project of another organization; `save_projects` on an unreadable registry raises and leaves the
+  file as it was.
+- pytest, backend: through `_detect_and_plan_type`, a repo-only session of a project that switched
+  a deployment-enabled source off does not call it.
 - pytest, backend: `_enrich` does not call a disabled adapter or connector that the deployment has
   on, and removes their earlier findings; another project still gets both; a raising resolver yields no enrichment;
   `tests/test_knowledge_wiring.py` passes unchanged.
