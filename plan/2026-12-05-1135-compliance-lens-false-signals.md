@@ -7,7 +7,7 @@ coders:
   2: claude   # wave rule: Fable-only team, the implementer member takes every step
   3: claude   # wave rule: Fable-only team, the implementer member takes every step
 tiers:
-  1: "standard — new regression tests for a review gate, about 60 lines in one test file"
+  1: "standard — new regression tests for a review gate, about 90 lines in three test files"
   2: "standard — two regex edits in a compliance gate, 8 lines, guarded by the step 1 tests"
   3: "light — run the existing checks, no edits"
 reviewers:
@@ -15,7 +15,9 @@ reviewers:
   - codex (diff)   # read-only review of the diff against this plan, other provider than the coder
 files:
   - apps/backend/plan/review/lenses/compliance.py   # lines 69-76 only
-  - tests/test_compliance_lens.py                   # new tests appended after line 175
+  - tests/test_compliance_lens.py                   # new tests after line 175
+  - tests/test_readiness_jurisdictions.py           # one new test after line 78
+  - tests/test_compliance_contract.py               # one new test after line 89
   - plan/2026-12-05-1135-compliance-lens-false-signals.md   # Deviations, Evidence, Review triage
 dependencies: []
 ---
@@ -111,17 +113,55 @@ dependencies: []
    ) -> None:
        plan = _plan(title="x", description=f"The app has {phrase}.", criteria=[])
        assert processes_personal_data(plan)
-       assert data_class in compliance_module.detect_data_classes(
-           compliance_module.scan_text(plan)
+       assert data_class in compliance_module.detect_data_classes(compliance_module.scan_text(plan))
+   ```
+
+   `tests/test_readiness_jurisdictions.py`: add after `test_not_applicable_without_personal_data`
+   (ends at line 78). It proves the readiness hard failure from the issue is gone:
+
+   ```python
+   def test_not_applicable_for_technical_message_and_match_wording() -> None:
+       """A CLI's "error message" and "regex matching" are not personal data (#1135)."""
+       r = _result(
+           _plan(
+               "A stdlib-only CLI that prints the top N words. Tokenisation uses regex "
+               "matching; pattern matching is case-insensitive.",
+               title="wordfreq: deterministic word-frequency CLI",
+               criterion="A missing file prints an error message and the output matches the spec",
+           )
        )
+       assert r.status == "not_applicable"
+   ```
+
+   `tests/test_compliance_contract.py`: add after
+   `test_never_ran_is_distinguishable_from_found_nothing` (ends at line 89). It proves the
+   emitted contract carries no data class for the same plan:
+
+   ```python
+   def test_technical_message_and_match_wording_emits_no_data_class() -> None:
+       """A CLI's "error message" and "regex matching" are not personal data (#1135)."""
+       plan = _plan(
+           "A stdlib-only CLI that prints the top N words. Tokenisation uses regex "
+           "matching; pattern matching is case-insensitive.",
+           title="wordfreq: deterministic word-frequency CLI",
+           criteria=("A missing file prints an error message", "The output matches the spec"),
+       )
+       block = build_compliance_block(plan, run_gates(plan, _epic()))
+       assert block["available"] is True
+       assert block["obligations"] == []
+       assert block["data_classes"] == []
    ```
 
    → verify by
-   `apps/backend/.venv/bin/python -m pytest tests/test_compliance_lens.py -q`: before step 2
-   exactly 5 tests fail (the 4 parametrized technical phrases and the word-frequency plan); the 8
-   positive cases and all existing tests pass. Record the failing output as the red evidence.
+   `apps/backend/.venv/bin/python -m pytest tests/test_compliance_lens.py tests/test_compliance_contract.py tests/test_readiness_jurisdictions.py -q`:
+   before step 2 exactly 8 tests fail and every existing test passes. The 8 are: the 4
+   parametrized technical phrases, the word-frequency lens test, the readiness test, the contract
+   test, and the positive case `matchmaking`. `matchmaking` is red on purpose: the current
+   pattern misses it (the closing `\b` stops `match` inside the longer word) and step 2 adds it
+   as a new signal. The other 7 positive cases pass before and after. Record the failing output
+   as the red evidence.
    Deps: none
-   Traps: run pytest from the worktree root (`tests/pytest.ini` sets the import path). The
+   Traps: run pytest from the worktree root (`tests/conftest.py` sets the backend import path). The
    worktree has no `apps/backend/.venv`: symlink it with
    `ln -sfn /mnt/code/Source-home/GitHub/PFactory/apps/backend/.venv apps/backend/.venv` and do
    not `git add` the link. Keep the `_plan` title free of signal words: the default title is
@@ -148,19 +188,24 @@ dependencies: []
 
    → verify by
    `apps/backend/.venv/bin/python -m pytest tests/test_compliance_lens.py tests/test_compliance_contract.py -q`:
-   all pass (83 existing plus 13 new = 96).
+   all pass (83 existing plus 14 new = 97).
    Deps: 1
    Traps: both patterns are wrapped in `\b(...)\b`, so an alternative ending in a word stem
    cannot match its inflected form (the #800 note at lines 82-91); keep `algorithms?`, `apps?`,
    `features?` as written. Lines are limited to 100 characters by ruff. Touch nothing below line
-   76. Other teams edit this repo in the same wave: if `git diff origin/dev` shows any change
-   outside lines 69-76 of this file, revert it.
+   76: after the edit, `git diff -- apps/backend/plan/review/lenses/compliance.py` (working tree
+   against the branch head) must show one hunk covering lines 69-76 only. Never revert anything
+   that is already committed on the branch or on `origin/dev`.
 
 3. No file: run the full checks → verify by
-   `apps/backend/.venv/bin/python -m pytest tests/test_compliance_lens.py tests/test_compliance_contract.py tests/test_readiness_gate.py -q`
-   (skip the third file if it does not exist; any `tests/test_readiness*.py` that exists must
-   pass), then `apps/backend/.venv/bin/ruff check apps/backend/plan/review/lenses/compliance.py tests/test_compliance_lens.py`
-   and `ruff format --check` on the same two files, then commit steps 1 and 2 in one commit
+   `apps/backend/.venv/bin/python -m pytest tests/test_compliance_lens.py tests/test_compliance_contract.py tests/test_readiness_*.py -q`
+   (172 passed: 157 on `origin/dev` plus the 15 new, counted with the parametrized cases; if the
+   number differs because `origin/dev` moved, the rule is zero failures). Then
+   `apps/backend/.venv/bin/ruff format --check` on the four changed files must report all four
+   already formatted, and `apps/backend/.venv/bin/ruff check` on the same four files must report
+   no violation other than the one that exists today: `I001` (unsorted imports) at
+   `tests/test_compliance_lens.py:14`. Leave that one alone; it is outside this issue and the
+   repo's lint ratchet only forbids new violations. Then commit steps 1 and 2 in one commit
    `fix(review): require user context for message and match compliance signals (#1135)` and let
    the pre-commit hook run in full.
    Deps: 1, 2
@@ -178,7 +223,9 @@ dependencies: []
 ## Tests
 
 - `apps/backend/.venv/bin/python -m pytest tests/test_compliance_lens.py tests/test_compliance_contract.py -q`
-  → 96 passed (83 before the change).
+  → 97 passed (83 before the change).
+- `apps/backend/.venv/bin/python -m pytest tests/test_readiness_jurisdictions.py -q` → all pass,
+  including the new not-applicable case.
 - The pre-commit hook's full suite (`-m "not slow and not integration"`) → passes.
 
 ## Rollback
