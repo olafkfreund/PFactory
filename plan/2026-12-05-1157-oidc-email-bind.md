@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1157
 spec: spec/2026-12-05-1157-oidc-email-bind.md
 coders:        # this wave is Fable-only: every step goes to the team's Claude implementer
