@@ -246,3 +246,197 @@ def test_pip_absent_from_final_image(built_image: str) -> None:
     assert "venv_pip_rc=0" not in result.stdout, (
         f"`python -m pip` still works in the venv:\n{result.stdout}"
     )
+
+
+@pytest.mark.docker
+@pytest.mark.slow
+def test_runtime_npm_archives_and_openssl(built_image: str) -> None:
+    """Exercise the shipped archive consumers and OpenSSL libraries offline."""
+    result = subprocess.run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--network",
+            "none",
+            "--entrypoint",
+            "/bin/sh",
+            built_image,
+            "-ec",
+            r"""
+work=$(mktemp -d)
+cd "$work"
+export npm_config_cache="$work/npm-cache"
+npm_offline() {
+    npm --offline --ignore-scripts --no-audit "$@"
+}
+reject_npm() {
+    expected=$1
+    shift
+    if npm_offline "$@" > error.log 2>&1; then
+        echo "Expected npm $* to fail with $expected" >&2
+        exit 1
+    fi
+    grep -F "npm error code $expected" error.log || { cat error.log >&2; exit 1; }
+}
+
+mkdir -p package/include/node project
+cat > package/package.json <<'JSON'
+{"name":"fixture-pack","version":"1.0.0","main":"index.js","bin":{"fixture-pack":"cli.js"}}
+JSON
+printf 'module.exports = 1738\n' > package/index.js
+printf '#!/usr/bin/env node\nconsole.log(require("./index.js"))\n' > package/cli.js
+printf '#define FIXTURE_HEADER 1738\n' > package/include/node/node.h
+tarball="$work/fixture-pack-1.0.0.tgz"
+npm_offline pack ./package --json > pack.json
+node <<'JS'
+const assert = require('node:assert/strict')
+const [pack] = require('./pack.json')
+assert.equal(pack.filename, 'fixture-pack-1.0.0.tgz')
+assert.deepEqual(pack.files.map(file => file.path).sort(),
+  ['cli.js', 'include/node/node.h', 'index.js', 'package.json'])
+assert.equal(pack.files.find(file => file.path === 'cli.js').mode & 0o111, 0o111)
+JS
+
+cd project
+cat > package.json <<'JSON'
+{"name":"fixture-project","dependencies":{"fixture-pack":"file:../fixture-pack-1.0.0.tgz"}}
+JSON
+npm_offline install --package-lock-only
+test ! -e node_modules/fixture-pack
+npm_offline ci --cache "$work/ci-cache"
+test -x node_modules/fixture-pack/cli.js
+test "$(node_modules/.bin/fixture-pack)" = 1738
+node -e 'require("node:assert/strict").equal(require("fixture-pack"), 1738)'
+node --input-type=module -e '
+import assert from "node:assert/strict"
+import value from "fixture-pack"
+assert.equal(value, 1738)
+'
+
+# The installed directory exercises libnpmdiff's node_modules tar writer.
+cp -R "$work/package" "$work/package-v2"
+sed 's/1\.0\.0/2.0.0/' "$work/package/package.json" > "$work/package-v2/package.json"
+printf 'module.exports = 1739\n' > "$work/package-v2/index.js"
+npm_offline diff --diff="file:$PWD/node_modules/fixture-pack" \
+    --diff="file:$work/package-v2" --color=false -- index.js > diff.txt
+grep -Fx -- '-module.exports = 1738' diff.txt
+grep -Fx -- '+module.exports = 1739' diff.txt
+
+node <<'JS'
+const fs = require('node:fs')
+const lock = require('./package-lock.json')
+lock.packages['node_modules/fixture-pack'].integrity =
+  'sha512-' + Buffer.alloc(64).toString('base64')
+fs.writeFileSync('package-lock.json', JSON.stringify(lock))
+JS
+reject_npm EINTEGRITY ci --cache "$work/integrity-cache"
+test ! -e node_modules/fixture-pack/package.json
+
+cd "$work"
+mkdir invalid-project
+printf 'ordinary text, not a tar archive\n' > invalid.tgz
+cd invalid-project
+reject_npm TAR_BAD_ARCHIVE install ../invalid.tgz
+test ! -e node_modules
+cd "$work"
+
+npm_root=/usr/local/lib/node_modules/npm
+node "$npm_root/node_modules/node-gyp/bin/node-gyp.js" install \
+    --tarball="$tarball" --devdir="$work/headers"
+node_version=$(node -p 'process.versions.node')
+cmp package/include/node/node.h "headers/$node_version/include/node/node.h"
+test ! -e "headers/$node_version/index.js"
+
+node --input-type=module - "$npm_root" "$tarball" <<'JS'
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { createReadStream, existsSync, readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+
+const [, , npmRoot, tarball] = process.argv
+const npm = createRequire(npmRoot + '/package.json')
+const archive = readFileSync(tarball)
+
+// Replace only the network response so npm still reads and lists the manifest.
+const stageId = '123e4567-e89b-42d3-a456-426614174000'
+const registryFetch = npm.resolve('npm-registry-fetch')
+npm(registryFetch)
+npm.cache[registryFetch].exports = async path => {
+  assert.equal(path, `/-/stage/${stageId}/tarball`)
+  return { arrayBuffer: async () => archive }
+}
+const StageDownload = npm('./lib/commands/stage/download.js')
+const stage = new StageDownload({
+  config: { validate() {}, get: key => key === 'json' },
+  flatOptions: {},
+})
+let staged
+process.once('output', (level, packages) => {
+  assert.equal(level, 'buffer')
+  staged = packages['fixture-pack']
+})
+await stage.exec([stageId])
+assert.equal(staged?.version, '1.0.0')
+assert.deepEqual(staged.files, JSON.parse(readFileSync('pack.json'))[0].files)
+assert.deepEqual(readFileSync(`fixture-pack-1.0.0-${stageId}.tgz`), archive)
+
+// node-gyp still hashes and extracts the streamed body itself.
+const downloadPath = npm.resolve('node-gyp/lib/download.js')
+npm(downloadPath)
+let checksum = createHash('sha256').update(archive).digest('hex')
+const version = process.versions.node
+const headerArchive = `node-v${version}-headers.tar.gz`
+npm.cache[downloadPath].exports.download = async (_gyp, url) => {
+  const filename = new URL(url).pathname.split('/').pop()
+  if (filename === 'SHASUMS256.txt') {
+    return { status: 200, text: async () => `${checksum}  ${headerArchive}\n` }
+  }
+  assert.equal(filename, headerArchive)
+  return { status: 200, body: createReadStream(tarball) }
+}
+const nodeGyp = npm('node-gyp')
+function installHeaders(dir) {
+  const gyp = nodeGyp()
+  gyp.devDir = process.cwd() + '/' + dir
+  gyp.opts = { 'dist-url': 'https://fixture.invalid/' }
+  return gyp.commands.install([])
+}
+await installHeaders('streamed-headers')
+const header = `${version}/include/node/node.h`
+assert.deepEqual(readFileSync('streamed-headers/' + header),
+  readFileSync('package/include/node/node.h'))
+assert.equal(existsSync(`streamed-headers/${version}/index.js`), false)
+checksum = '0'.repeat(64)
+await assert.rejects(installHeaders('bad-headers'), /local checksum .* not match remote/)
+assert.equal(existsSync('bad-headers/' + header), false)
+
+// Model a file disappearing between packlist enumeration and archive creation.
+const packlist = npm.resolve('npm-packlist')
+npm(packlist)
+npm.cache[packlist].exports = async () => ['package.json', 'missing.js']
+await assert.rejects(npm('pacote').tarball('file:' + process.cwd() + '/package', {
+  Arborist: npm('@npmcli/arborist'),
+  cache: process.env.npm_config_cache,
+  ignoreScripts: true,
+}), { code: 'ENOENT' })
+JS
+
+mkdir failed-pack
+chmod 000 package/index.js
+reject_npm EACCES pack ./package --pack-destination "$work/failed-pack"
+test ! -e failed-pack/fixture-pack-1.0.0.tgz
+
+apk info -e 'openssl-4.0-libcrypto>=4.0.4-r0' 'openssl-4.0-libssl>=4.0.4-r0'
+curl --version | grep -F 'OpenSSL/'
+python -c 'import ssl; assert ssl.OPENSSL_VERSION.startswith("OpenSSL "); ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)'
+""",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+    assert result.returncode == 0, (
+        f"Offline runtime checks failed (exit {result.returncode}):\n"
+        f"{result.stdout}\n{result.stderr}"
+    )
