@@ -220,11 +220,25 @@ approval. No second round was run: both fixes add checks and change no decision.
 
 ## Deviations
 
-None yet.
+None. Steps 1-4 were implemented as written, one commit per step.
 
 ## Evidence
 
-None yet.
+Implementation on `origin/dev` at `6fdf1d6d`, 2026-12-05, all commands from the worktree root:
+
+- Step 1 (`10b425c0`): `apps/backend/.venv/bin/python -m pytest tests/test_content_trust_routing.py -q`
+  → 18 passed, exit 0. `ruff check` and `ruff format --check` on the file → exit 0.
+- Step 2 (`0ae0337c`): heading at line 85, `## What you get back` at line 97; the greps gave
+  `1`, `1`, `3`, `0`.
+- Step 3 (`17374872`): `pytest tests/test_skills.py tests/test_well_known_agent_skills.py -q`
+  → 62 passed, exit 0; the greps gave `1`, `1`, `2`, `0`.
+- Step 4 (`9c97dfe1`): `sed -n 1,14p CHANGELOG.md` shows `## Unreleased`, blank line, the
+  subsection, blank line, `## 0.9.8`.
+- Tests section: the four-file pytest run → 83 passed, exit 0;
+  `git diff origin/dev --stat -- apps tests/fixtures` → empty; `git diff origin/dev --name-only`
+  → the four files, plus intent, spec and plan.
+- The pre-commit hook passed on every commit. CI's lint ratchet covers changed `apps/backend`
+  files only; none changed.
 
 ## Review triage
 
