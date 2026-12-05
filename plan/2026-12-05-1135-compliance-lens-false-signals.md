@@ -274,11 +274,32 @@ passed in the two compliance files and 172 with `tests/test_readiness_*.py`; `ru
 
 ## Deviations
 
-None yet.
+- Step 1 trap said to symlink `apps/backend/.venv` from the main clone. The first commit attempt
+  failed in the pre-commit hook on an unrelated test:
+  `tests/test_mcp_remote_session_key.py::test_post_from_another_key_is_refused`,
+  `TypeError: Server.__init__() got an unexpected keyword argument 'on_list_tools'`. Cause: the
+  main clone's venv has `mcp 1.27.2`, while `apps/web-server/requirements.txt` on `dev` needs
+  `mcp>=2.0` (#946). The shared venv was left alone because other teams use it. Instead the
+  worktree got its own gitignored venv, built with the CI steps (`uv venv`, the three
+  requirements files, the pinned ruff and mypy, the type stubs). No code or test differs from
+  the plan.
 
 ## Evidence
 
-None yet.
+Implementer run, 2026-12-05, in the team worktree on `fix/1135-compliance-lens-false-signals`:
+
+- Step 1 (red, before step 2):
+  `pytest tests/test_compliance_lens.py tests/test_compliance_contract.py tests/test_readiness_jurisdictions.py -q`
+  → 8 failed, 96 passed (exit 1). The 8 are the ones the step names: 4 technical phrases, the
+  word-frequency lens test, the readiness test, the contract test and `matchmaking`.
+- Step 2: `pytest tests/test_compliance_lens.py tests/test_compliance_contract.py -q` → 97 passed
+  (exit 0). `git diff -- apps/backend/plan/review/lenses/compliance.py` shows one hunk, lines
+  69-80 of the new file (the two patterns only).
+- Step 3:
+  `pytest tests/test_compliance_lens.py tests/test_compliance_contract.py tests/test_readiness_*.py -q`
+  → 172 passed (exit 0). `ruff format --check` on the four files → 4 files already formatted
+  (exit 0). `ruff check` on the four files → only the existing `I001` at
+  `tests/test_compliance_lens.py:14` (exit 1, as the plan expects).
 
 ## Review triage
 

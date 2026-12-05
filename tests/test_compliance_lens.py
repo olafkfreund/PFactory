@@ -175,6 +175,64 @@ def test_processes_personal_data_detection() -> None:
     )
 
 
+# ── technical "message"/"match" wording is not a personal-data signal (#1135) ──
+
+_WORDFREQ_PHRASES = [
+    "prints an error message",
+    "the output matches the spec",
+    "regex matching",
+    "pattern matching",
+]
+
+
+@pytest.mark.parametrize("phrase", _WORDFREQ_PHRASES)
+def test_technical_message_and_match_wording_is_not_personal_data(phrase: str) -> None:
+    plan = _plan(title="wordfreq CLI", description=f"The tool {phrase}.", criteria=[])
+    assert not processes_personal_data(plan)
+    assert compliance_module.detect_data_classes(compliance_module.scan_text(plan)) == []
+
+
+def test_word_frequency_cli_plan_gets_no_compliance_finding() -> None:
+    """The Factory#3882 session-288 plan: a stdlib CLI with no personal data."""
+    plan = _plan(
+        title="wordfreq: deterministic word-frequency CLI",
+        description=(
+            "A stdlib-only CLI that reads a text file and prints the top N words by "
+            "frequency. Tokenisation uses regex matching; pattern matching is "
+            "case-insensitive."
+        ),
+        criteria=[
+            "The output matches the spec for the sample fixture",
+            "A missing file prints an error message and exits 2",
+        ],
+    )
+    score = _run(plan)
+    assert score.findings == []
+    assert score.score == 1.0
+    assert not score.blocking
+
+
+@pytest.mark.parametrize(
+    ("phrase", "data_class"),
+    [
+        ("direct messages", "user-contact"),
+        ("in-app messaging", "user-contact"),
+        ("private messages", "user-contact"),
+        ("messages between users", "user-contact"),
+        ("users can message each other", "user-contact"),
+        ("matching algorithm", "profiling"),
+        ("matched with other people", "profiling"),
+        ("matchmaking", "profiling"),
+    ],
+)
+def test_user_qualified_message_and_match_wording_still_signals(
+    phrase: str, data_class: str
+) -> None:
+    plan = _plan(title="x", description=f"The app has {phrase}.", criteria=[])
+    assert processes_personal_data(plan)
+    assert data_class in compliance_module.detect_data_classes(compliance_module.scan_text(plan))
+
+
 def test_declared_jurisdictions_returns_markets_only_never_the_section_marker() -> None:
     """The heading is structure; only named markets count as a declaration.
 

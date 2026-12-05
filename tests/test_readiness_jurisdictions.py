@@ -79,6 +79,19 @@ def test_not_applicable_without_personal_data() -> None:
     assert r.status == "not_applicable"
 
 
+def test_not_applicable_for_technical_message_and_match_wording() -> None:
+    """A CLI's "error message" and "regex matching" are not personal data (#1135)."""
+    r = _result(
+        _plan(
+            "A stdlib-only CLI that prints the top N words. Tokenisation uses regex "
+            "matching; pattern matching is case-insensitive.",
+            title="wordfreq: deterministic word-frequency CLI",
+            criterion="A missing file prints an error message and the output matches the spec",
+        )
+    )
+    assert r.status == "not_applicable"
+
+
 def test_hard_failure_blocks_and_a_waiver_clears_it() -> None:
     """The customer can consciously override; the waiver is recorded."""
     plan = _plan()

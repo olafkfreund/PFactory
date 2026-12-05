@@ -89,6 +89,20 @@ def test_never_ran_is_distinguishable_from_found_nothing() -> None:
     assert block["obligations"] == []
 
 
+def test_technical_message_and_match_wording_emits_no_data_class() -> None:
+    """A CLI's "error message" and "regex matching" are not personal data (#1135)."""
+    plan = _plan(
+        "A stdlib-only CLI that prints the top N words. Tokenisation uses regex "
+        "matching; pattern matching is case-insensitive.",
+        title="wordfreq: deterministic word-frequency CLI",
+        criteria=("A missing file prints an error message", "The output matches the spec"),
+    )
+    block = build_compliance_block(plan, run_gates(plan, _epic()))
+    assert block["available"] is True
+    assert block["obligations"] == []
+    assert block["data_classes"] == []
+
+
 def test_assemble_contract_attaches_and_still_validates() -> None:
     plan = _plan()
     review = run_gates(plan, _epic())
