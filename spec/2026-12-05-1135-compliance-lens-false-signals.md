@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1135
 intent: intent/2026-12-05-1135-compliance-lens-false-signals.md
 ---
