@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1113
 spec: spec/2026-12-05-1113-nix-placeholder-scan.md
 coders:        # this wave is Claude-only by owner decision; every step is independent of the others
