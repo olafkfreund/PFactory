@@ -224,9 +224,11 @@ Steps 1-4 were implemented as written, one commit per step. One change after the
 
 - Steps 2 and 3, wording: "spec-kit workspaces" was too broad. Spec-kit intake scans only the
   text it selects as `raw_text`: `spec.md` when present, otherwise `plan.md`, otherwise
-  `tasks.md` (`apps/backend/plan/ingest/speckit.py:360-372`). The guide now says "the `spec.md`
-  of a spec-kit workspace (its `plan.md` or `tasks.md` only when there is no `spec.md`)" and the
-  skill says "a spec-kit workspace's `spec.md`". The same correction applies to the "Facts"
+  `tasks.md` (`apps/backend/plan/ingest/speckit.py:360-372`); each has aliases
+  (`speckit.py:38-40`, for example `specification.md`), so the notes name the role, not the
+  file. The guide now says "one file of a spec-kit workspace (the spec file; without one the
+  plan file; without that the tasks file)" and the skill says "a spec-kit workspace's spec
+  file, or its plan or tasks file when no spec exists". The same correction applies to the "Facts"
   paragraph above. In the step checks, the grep term `spec-kit workspaces` becomes
   `spec-kit workspace`; the expected counts stay `3` (guide) and `2` (skill).
 
@@ -257,6 +259,10 @@ Diff review, Codex CLI (`codex exec --sandbox read-only`, reviewer contract), 20
   the notes implied the whole spec-kit workspace is scanned. The reviewer reproduced a clean
   `spec.md` with the placeholder in `plan.md`: verdict `pass`. Verified against
   `speckit.py:360-372` and `service.py:1943`; wording narrowed, see Deviations.
+- Second round on `0a17f267`, NOT READY, one CONFIRMED finding, fixed: the first fix named
+  `spec.md` only, but the loader also accepts `specification.md` (and aliases for the plan and
+  tasks files), and the skill left out the fallback. Both notes now give the precedence by role.
+  No third round: the cap is two fix rounds.
 - UNVERIFIED by the reviewer: the full pytest runs (its sandbox has no writable temporary
   directory) and the pull request body. The pytest runs were repeated in the worktree after the
   fix; the body check belongs to the pull request step.
