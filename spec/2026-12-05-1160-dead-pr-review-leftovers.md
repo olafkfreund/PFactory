@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 1160
 intent: intent/2026-12-05-1160-dead-pr-review-leftovers.md
 ---
@@ -39,8 +39,8 @@ Pure deletion in `apps/backend`. No behaviour change.
 
 ## Alternatives rejected
 
-- **Delete the PR-review service, routes and buttons now.** It follows the #43 precedent, but it
-  removes a visible feature and its tests. The owner has not chosen.
+- **Delete the PR-review service, routes and buttons now.** It removes a visible feature and its
+  tests. The owner has not chosen.
 - **Restore `runners/github/runner.py`.** That is a feature, not a clean-up.
 - **Delete the 16 other unreferenced files in `apps/backend/prompts/github/`.** The issue names
   three. Other teams are working in nearby code in this wave.
@@ -64,6 +64,9 @@ Pure deletion in `apps/backend`. No behaviour change.
 - `git grep -nE 'get_qa_reviewer_prompt|pr_ai_triage|pr_followup_resolution_agent|pr_finding_validator' -- apps tests scripts`
   prints nothing.
 - From `apps/backend`: `python -c "import prompts_pkg, prompts"` exits 0.
-- `ruff check` and `ruff format --check` on the two changed Python files pass.
+- The lint ratchet reports no net-new violation with the two Python files staged
+  (`scripts/ratchet_lint.py --staged`, the same gate as the pre-commit hook and CI), and
+  `ruff format --check` passes on them. A bare `ruff check apps/backend/prompts_pkg` is not the
+  check: it reports 30 older violations today that this change does not touch.
 - `tests/test_planner_prompts.py`, `tests/test_gen_functional_prompts.py` and
   `tests/test_evaluator_prompts.py` pass, and the repo's pre-commit hooks pass on the commit.

@@ -71,16 +71,28 @@ Pure deletion in `apps/backend`. No behaviour change. Base branch `dev`, work br
    - `__init__.py:31`: delete `get_qa_reviewer_prompt,` from the `from .prompts import (...)` block.
    → verify by, from the repo root:
    - `git grep -nE 'get_qa_reviewer_prompt' -- . ':!intent' ':!spec' ':!plan'` prints nothing;
-   - `apps/backend/.venv/bin/ruff check apps/backend/prompts_pkg && apps/backend/.venv/bin/ruff format --check apps/backend/prompts_pkg`
-     exits 0;
+   - with both files staged (`git add apps/backend/prompts_pkg`),
+     `apps/backend/.venv/bin/python scripts/ratchet_lint.py --staged --package apps/backend --package apps/web-server --package scripts`
+     exits 0 (no net-new violation), and
+     `apps/backend/.venv/bin/ruff check --config ruff.toml --select F401 apps/backend/prompts_pkg/prompts.py apps/backend/prompts_pkg/__init__.py`
+     and
+     `apps/backend/.venv/bin/ruff format --check --config ruff.toml apps/backend/prompts_pkg/prompts.py apps/backend/prompts_pkg/__init__.py`
+     exit 0;
    - `cd apps/backend && .venv/bin/python -c "import prompts_pkg, prompts; from prompts_pkg import load_project_index, detect_project_capabilities, get_mcp_tools_for_project, get_qa_fixer_prompt"`
      exits 0;
    - `cd apps/backend && PYTHONPATH=. .venv/bin/pytest ../../tests/test_planner_prompts.py ../../tests/test_gen_functional_prompts.py ../../tests/test_evaluator_prompts.py -q`
      passes.
    Deps: 1 (same commit; no code dependency)
    Traps:
-   - Deleting only the function fails ruff with four `F401` errors (`re`, and the three
+   - Deleting only the function adds four `F401` errors (`re`, and the three
      `.project_context` names). All four imports go.
+   - Do not use a bare `ruff check apps/backend/prompts_pkg` as the gate. It reports 30 older
+     violations today (for example `RUF022` at `__init__.py:35`, `PTH123` at
+     `project_context.py:32`) and still reports 29 after this change. The repo gates on net-new
+     violations only (`.husky/pre-commit:183-213`, `cq-ratchet.yml`). Do not fix the older ones.
+   - The pre-commit hook runs `ruff check --fix` and `ruff format` on staged Python files and
+     re-stages them. Today no safe fix applies to either file. If the hook changes a line this
+     plan does not name, stop and record it under Deviations.
    - Do not remove the `project_context` imports from `__init__.py` (lines 10-15) or their
      `__all__` entries (lines 51-54). `core/client.py:203` and other callers still use them.
    - Keep `import json`, `import os` and `from pathlib import Path`: other functions in
@@ -100,13 +112,15 @@ Not implemented by this plan. Record it in the PR description and leave issue #1
 move it to a new issue.
 
 > PR-review trigger (`POST /prs/{n}/review`, UI "Run AI review") cannot start because
-> `runners/github/runner.py` was removed in #43. Owner picks: (a) delete the trigger/cancel routes,
+> `runners/github/runner.py` does not exist. Owner picks: (a) delete the trigger/cancel routes,
 > `PRReviewService`, their tests and the review buttons, keeping the PR list/detail read path; or
 > (b) restore a runner.
 
-Precedent #43 points to (a), but it removes a visible feature. Evidence:
+Option (a) removes a visible feature. Evidence:
 `apps/web-server/server/services/pr_review_service.py:254` builds the path
-`runners/github/runner.py`; that file is absent under `apps/backend/runners/github/`. Callers:
+`runners/github/runner.py`; that file is absent under `apps/backend/runners/github/`, and was
+already absent in the fork commit `80f5229d`. The service returns `False` and the route answers
+HTTP 500 (`apps/web-server/server/routes/github.py:2161`). Callers:
 `apps/web-server/server/routes/github.py:2132` and `:2475`,
 `apps/frontend-web/src/lib/api-adapter.ts:247-291`.
 
@@ -119,8 +133,11 @@ Precedent #43 points to (a), but it removes a visible feature. Evidence:
 - `git grep -nE 'get_qa_reviewer_prompt|pr_ai_triage|pr_followup_resolution_agent|pr_finding_validator' -- apps tests scripts`
   → no output.
 - `cd apps/backend && .venv/bin/python -c "import prompts_pkg, prompts"` → exit 0.
-- `apps/backend/.venv/bin/ruff check apps/backend/prompts_pkg` and
-  `apps/backend/.venv/bin/ruff format --check apps/backend/prompts_pkg` → exit 0.
+- With the two Python files staged:
+  `apps/backend/.venv/bin/python scripts/ratchet_lint.py --staged --package apps/backend --package apps/web-server --package scripts`
+  → exit 0.
+- `apps/backend/.venv/bin/ruff format --check --config ruff.toml apps/backend/prompts_pkg/prompts.py apps/backend/prompts_pkg/__init__.py`
+  → exit 0.
 - `cd apps/backend && PYTHONPATH=. .venv/bin/pytest ../../tests/test_planner_prompts.py ../../tests/test_gen_functional_prompts.py ../../tests/test_evaluator_prompts.py -q`
   → all pass.
 - The husky pre-commit hook passes on the commit, and CI is green on the PR.
@@ -130,6 +147,26 @@ No new test: the change adds no logic.
 ## Rollback
 
 `git revert` the implementation commit. Nothing is migrated and nothing is deployed separately.
+
+## Draft review
+
+Codex plan review, 2026-12-05, `codex exec --sandbox read-only`, one round. Verdict: NOT READY,
+two findings. Both were checked against the repo and fixed in this plan before approval. No second
+round was run.
+
+- F1, blocker, CONFIRMED: the plan's check `ruff check apps/backend/prompts_pkg` cannot exit 0. It
+  reports 30 older violations now and 29 after the edits. Fixed: steps and Tests now use the
+  net-new lint ratchet, a scoped `F401` check and `ruff format --check`. The spec's Verification
+  line was corrected in the same way and re-approved.
+- F2, minor, CONFIRMED (the reviewer refuted the plan's claim): #43 did not remove
+  `runners/github/runner.py`; it was already absent in the fork commit `80f5229d`. Fixed: the #43
+  attribution is removed from the plan, the spec and the intent. The owner decision is unchanged.
+- The reviewer confirmed: no references to the three prompt files (20 tracked files become 17);
+  `get_qa_reviewer_prompt` has only its definition and two export lines; deleting only the
+  function gives exactly the four `F401` errors, and the full planned edit clears them; the import
+  check passes on in-memory edits; the three test files collect 80 tests.
+- Left unverified by the reviewer: the test run, the pre-commit hook and CI (implementation
+  evidence), and callers outside this repository.
 
 ## Deviations
 

@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 1160
 author: olafkfreund
 ---
@@ -15,7 +15,7 @@ PFactory was forked from TFactory (`80f5229d`). Some PR-review code came along a
 - `get_qa_reviewer_prompt` in `apps/backend/prompts_pkg/prompts.py` is defined and exported but
   never called. The prompt file it loads (`qa_reviewer.md`) does not exist in the repo.
 - `apps/web-server/server/services/pr_review_service.py` starts
-  `apps/backend/runners/github/runner.py`, which was removed in #43. The "Run AI review" button
+  `apps/backend/runners/github/runner.py`, which has been absent since the fork commit. The "Run AI review" button
   and `POST /prs/{n}/review` therefore always fail.
 
 Dead code costs reading time and suggests features that do not work.
@@ -41,7 +41,8 @@ Dead code costs reading time and suggests features that do not work.
 ## Open questions
 
 - PR-review trigger (`POST /prs/{n}/review`, UI "Run AI review") cannot start because
-  `runners/github/runner.py` was removed in #43. Owner picks: (a) delete the trigger/cancel
-  routes, `PRReviewService`, their tests and the review buttons, keeping the PR list/detail read
-  path; or (b) restore a runner. Precedent #43 points to (a), but it removes a visible feature.
+  `runners/github/runner.py` does not exist (absent since the fork commit `80f5229d`). Owner
+  picks: (a) delete the trigger/cancel routes, `PRReviewService`, their tests and the review
+  buttons, keeping the PR list/detail read path; or (b) restore a runner. Option (a) removes a
+  visible feature.
   This does not block the deletions above.
