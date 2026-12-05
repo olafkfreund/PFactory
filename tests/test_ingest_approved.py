@@ -202,6 +202,21 @@ def test_claim_is_renewed_while_the_review_runs_and_not_after(monkeypatch) -> No
     assert len(store.renew_calls) == settled
 
 
+def test_claim_is_released_if_renewal_cannot_start(monkeypatch) -> None:
+    store = FakeSessionStore()
+
+    def fail_to_start(_thread):
+        raise RuntimeError("cannot start renewal thread")
+
+    monkeypatch.setattr(threading.Thread, "start", fail_to_start)
+    with pytest.raises(RuntimeError, match="cannot start renewal thread"):
+        _ingest(PlanService(session_store=store))
+
+    claim_id, _, _ = store.lease_calls[0]
+    assert claim_id not in store.rows
+    assert claim_id not in store.lease
+
+
 def test_waiter_lists_sessions_at_most_twice(monkeypatch) -> None:
     monkeypatch.setattr(PlanService, "_reconnoiter", lambda _self, _session, plan: plan)
     store = FakeSessionStore()
@@ -418,14 +433,17 @@ def test_caller_cancelled_during_the_grant_frees_the_slot(monkeypatch, job_store
 
 
 def test_caller_cancelled_during_the_ticket_insert_leaves_no_row(monkeypatch, job_store) -> None:
-    jobs, _ids = job_store(1)
+    jobs, grants = job_store(1)
     real = jobs.upsert
-    entered, release = threading.Event(), threading.Event()
+    entered, release, inserted = threading.Event(), threading.Event(), threading.Event()
+    ids = []
 
     def blocking(job_id, **kwargs):
-        out = real(job_id, **kwargs)
+        ids.append(job_id)
         entered.set()
-        assert release.wait(10)
+        assert release.wait(5)
+        out = real(job_id, **kwargs)
+        inserted.set()
         return out
 
     jobs.upsert = blocking  # type: ignore[method-assign]
@@ -434,22 +452,20 @@ def test_caller_cancelled_during_the_ticket_insert_leaves_no_row(monkeypatch, jo
 
     async def scenario() -> None:
         task = asyncio.ensure_future(_ingest_async(service))
-        for _ in range(500):
-            if entered.is_set():
-                break
-            await asyncio.sleep(0.01)
-        assert entered.is_set()
-        task.cancel()
+        try:
+            assert await asyncio.to_thread(entered.wait, 5)
+            task.cancel()
+            done, _ = await asyncio.wait({task}, timeout=0.1)
+        finally:
+            release.set()
         with pytest.raises(asyncio.CancelledError):
-            await task
-        release.set()
-        for _ in range(500):
-            if not jobs.in_flight_count():
-                break
-            await asyncio.sleep(0.01)
+            await asyncio.wait_for(task, timeout=5)
+        assert not done, "cancellation finished before the insert was released"
 
     asyncio.run(scenario())
-    assert jobs.in_flight_count() == 0
+    assert inserted.is_set() and not grants
+    assert len(ids) == 1 and ids[0].startswith("artifact-review:")
+    assert jobs.get(ids[0]) is None
 
 
 def test_no_steps_rejected(monkeypatch) -> None:

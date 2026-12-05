@@ -1274,8 +1274,10 @@ class PlanService:
                             return self.get(existing.session_id), False
                         raise EmitInProgressError(_ARTIFACT_BUSY)
                     time.sleep(0.025)
-            stop_renew = _start_claim_renewal(store, claim_id, owner) if claimed and store else None
+            stop_renew = None
             try:
+                if claimed and store is not None:
+                    stop_renew = _start_claim_renewal(store, claim_id, owner)
                 if existing := find():
                     return self.get(existing.session_id), False
                 plan, epic = ingest_artifacts(by_stage, seq=self._next_seq())

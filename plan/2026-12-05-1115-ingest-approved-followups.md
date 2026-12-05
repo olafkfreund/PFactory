@@ -210,7 +210,37 @@ review (codex) must check B1 and B2 against the code. Review output is advice, n
 
 ## Deviations
 
-None yet.
+- Step 1 requires an owner decision. PostgreSQL `now()` is fixed at transaction start, so a
+  renewal blocked on a row lock can extend a claim after its deadline. The approved single
+  `UPDATE` using `_now_and_until()` remains in place. The plan needs to specify a wall-clock
+  check after acquiring the row lock and a PostgreSQL regression test that holds the lock
+  across the deadline.
+- Step 2 starts the renewal thread inside the claim cleanup `try`. If `Thread.start()` raises,
+  cleanup deletes the owned claim and the original error propagates.
+  `test_claim_is_released_if_renewal_cannot_start` failed before the fix because the claim row
+  remained, and passed after it.
+- Step 3's ticket-insert cancellation test now blocks before the real upsert, releases the
+  insert independently of request completion, and verifies removal of the exact ticket after
+  the insert and cancellation finish. `test_caller_cancelled_during_the_ticket_insert_leaves_no_row`
+  failed when the wait for the insert in `_drop_after_insert` was temporarily removed, and
+  passed with the wait restored.
+- Step 7's pre-commit pytest hook remains blocked on `dev` as well. The standalone MCP server
+  needs the `mcp` 1.x `Server` API and the web server requires `mcp>=2.0`. With `mcp` 2.3.0,
+  `apps/backend/.venv/bin/python -m pytest -q tests/test_mcp_server.py::TestStdioJsonRpc::test_initialize_and_list_seven_tools`
+  failed with EOF. Running the standalone server directly showed that `Server` has no
+  `list_tools` attribute. The hook, standalone server, smoke test, and web requirement match
+  `origin/dev`. The full hook was not rerun. Targeted results with the requested interpreter
+  follow.
+
+  ```sh
+  apps/backend/.venv/bin/python -m pytest -q \
+    tests/test_ingest_approved.py tests/test_mcp_stdio_proxy.py tests/test_ingest_artifacts.py \
+    tests/test_jobstore_state.py tests/test_issue_stage_machine.py tests/test_emit_resumable.py
+  ```
+
+  All 143 passed. Running the two review regressions separately also passed both.
+  `ruff check apps/backend/plan/service.py tests/test_ingest_approved.py` reported the same
+  35 diagnostics as `HEAD`, with zero added. `git diff --check` passed.
 
 ## Evidence
 
