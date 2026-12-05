@@ -170,11 +170,24 @@ round was run.
 
 ## Deviations
 
-None yet.
+- Step 2, hook venv: the plan's trap says to symlink `apps/backend/.venv` from the main clone. That
+  venv has `mcp 1.27.2`, while `apps/web-server/requirements.txt` needs `mcp>=2.0`, so the hook's
+  full pytest run stopped at `tests/test_mcp_remote_session_key.py` (`Server.__init__() got an
+  unexpected keyword argument 'on_list_tools'`), a test this change does not touch. The symlink
+  was replaced by a venv local to the team worktree, built with the install lines of
+  `.github/workflows/ci.yml` (`mcp 2.3.0`). The main clone's venv was not changed. No code or
+  step changed.
 
 ## Evidence
 
-None yet.
+Steps 1 and 2, run in the team worktree on 2026-12-05 before the implementation commit:
+
+- Step 1: the `git grep` for the three prompt names printed nothing (exit 1);
+  `git ls-files apps/backend/prompts/github | wc -l` printed `17`.
+- Step 2: the `git grep` for `get_qa_reviewer_prompt` printed nothing (exit 1);
+  `ratchet_lint.py --staged` exit 0 ("new violations: none"); `ruff check --select F401` exit 0;
+  `ruff format --check` exit 0; the import check exit 0; pytest on the three prompt test files
+  exit 0 (80 passed).
 
 ## Review triage
 
