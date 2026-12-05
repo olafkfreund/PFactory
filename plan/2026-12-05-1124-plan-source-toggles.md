@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1124
 spec: spec/2026-12-05-1124-plan-source-toggles.md
 coders:        # this wave is Claude-only (owner's instruction for the 2026-12-05 run)
