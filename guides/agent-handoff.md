@@ -82,6 +82,18 @@ If AIFactory rejects `/api/tasks/from-plan`, PFactory returns its HTTP 4xx detai
 and does not start a different task. Set `PFACTORY_EMIT_FALLBACK=1` to opt in to
 the older create-and-run fallback, which can plan the task again.
 
+## Injection scan on untrusted intake
+
+PFactory scans untrusted intake text for prompt-injection payloads: GitHub issue and
+discussion bodies, spec-kit workspaces, and approved intent/spec/plan artifacts sent to
+`POST /api/mcp-stdio/plan/sessions/ingest-approved`. Text an agent sends through `plan_ingest`
+is trusted and is not scanned. A match flags the plan and forces the hard tier, so a human
+has to review it.
+
+A literal `<system>` matches even inside a code span. That catches the Nix flake
+placeholder `packages.<system>.x`. In intent, spec and plan files write `${system}`
+instead.
+
 ## What you get back
 
 `plan_process` / `plan_get` return the review with **cited** findings, the
