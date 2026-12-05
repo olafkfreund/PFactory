@@ -69,7 +69,7 @@ USER root
 # pins every installed package exactly in /etc/apk/world, so `apk upgrade`
 # cannot move any of them -- it was measured to upgrade nothing and has been
 # removed. Fixes arrive three ways:
-#   1. base digest bumps (Dependabot; green ones auto-merge, #735);
+#   1. base digest bumps (Dependabot; reviewed by a person, Factory#3880);
 #   2. the explicit floors below, which replace a package's base pin;
 #   3. this layer re-running weekly: SECURITY_REFRESH busts its cache, so the
 #      packages it installs (gh, curl, gnupg, ... have no base pin) and the
