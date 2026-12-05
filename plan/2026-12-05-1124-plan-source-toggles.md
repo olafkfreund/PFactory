@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 1124
 spec: spec/2026-12-05-1124-plan-source-toggles.md
 coders:        # this wave is Claude-only (owner's instruction for the 2026-12-05 run)
@@ -405,7 +405,12 @@ For a toggleable entry `enabled = deployment_enabled and project_enabled`. For a
    extraction is a move, not a rewrite: `project_authz.py` is the authorization core, so change
    no condition in it and do not stamp `session.project_id` anywhere. `session.repo` may be bare
    (`owner/repo`) or provider-qualified (`gitlab:group/project`, `plan/repo_ref.py:80`);
-   `canonical_repo_ref` already handles both, so pass it through untouched. `matrix_env` replaces
+   `canonical_repo_ref` already handles both, so pass it through untouched. The repo fallback
+   compares `project["org_id"]` with `session.org_id`: a session without an org (created before
+   #968 stamped it at intake) matches no project and runs deployment defaults. In local mode
+   (`DISABLE_AUTH`) check once that the org `_ingest_org` stamps on a session equals the `org_id`
+   `backfill_project_orgs` gives the project; if they differ, stop and report rather than
+   loosening the comparison. `matrix_env` replaces
    `projects_routes.save_projects`, so the `save_projects` change is only exercised by the
    real-file test. `save_projects` mutates the records it is given (it always did serialize
    them); callers do not reuse them after saving. Never return or
@@ -602,6 +607,46 @@ For a toggleable entry `enabled = deployment_enabled and project_enabled`. For a
 
 Revert the PR. Stored `plan_sources` keys in `projects.json` are then ignored by every reader and
 can stay. No migration to undo.
+
+## Draft review
+
+Codex plan review (`codex exec --sandbox read-only`, reviewer contract), two rounds on 2026-12-05.
+Review output is advice; it approves nothing.
+
+Round 1: NOT READY, 6 findings, all confirmed against the code and fixed in this plan (and in the
+spec where the cause was there).
+
+1. [blocker] Lookup by `session.project_id` alone misses sessions that carry only a repo
+   (`routes/plan_pipeline.py:311`, `:379`). Fixed: the resolver also matches by repo
+   (`projects_matching_repo`).
+2. [blocker] Existing read-then-`save_projects` writers could write an old `plan_sources` back
+   (`routes/projects.py:843`, `services/auto_fix_service.py:95`). Fixed: `save_projects` keeps the
+   on-disk key; interleaving tests added.
+3. [blocker] Two inventory tests in `tests/test_mcp_stdio_proxy.py` (`:441`, `:458`) select routes
+   by `"/plan"` and would fail. Fixed: both updated in step 3; minted-key cases added.
+4. [high] Audit checks could pass without a persisted row. Fixed: REST reads the committed row;
+   the audit-failure rule is stated.
+5. [high] Step 1 tests could pass without the invocation filter. Fixed: fake adapter and
+   connector with the deployment flag on, call recorders, stale findings seeded, control project.
+6. [medium] The spec asks for a disabled switch on deployment-off rows; the plan removed it.
+   Fixed: the plan matches the spec.
+
+Also corrected in round 1: "the legacy admin token can always write" was refuted
+(`mcp_stdio/auth.py:125`; it needs `LEGACY_SHARED_TOKEN_FULL_ACCESS`), and step 5's check gained a
+content grep because `scripts/validate-catalog.py` checks no content.
+
+Round 2: NOT READY. Round-1 items 1, 2, 3, 5 and 6 were confirmed resolved. Three new blockers and
+one open item, all confirmed and fixed here. No third round was run (the cap is two), so these
+last four fixes have not been reviewed.
+
+1. [blocker] The repo fallback merged overrides across organizations. Fixed: the fallback is
+   limited to projects whose `org_id` equals the session's; boundary test added.
+2. [blocker] `save_projects` treated an unreadable registry as empty and would erase disables.
+   Fixed: it raises and writes nothing; test added.
+3. [blocker] The wiring at `service.py:1927` could be left out with all tests green. Fixed: a test
+   through `_detect_and_plan_type` with a repo-only session.
+4. Round-1 item 4, MCP half: the audit row was only asserted through a recorder. Fixed: the real
+   `log_audit_event_bg` against a fixture database, row read back.
 
 ## Deviations
 
