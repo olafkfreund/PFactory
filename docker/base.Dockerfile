@@ -2,7 +2,7 @@
 # Held on the last Python 3.14 digest: the application does not build on 3.15
 # (real_ladybug has no cp315 wheel), see Factory#4000. The python-3.14 floors
 # below fail the build if the image changes minor.
-FROM cgr.dev/chainguard/python:latest-dev@sha256:96cb9c155159daf6b21e70555f244081909ff161c5589112ddf308624c1a1c77 AS runtime
+FROM cgr.dev/chainguard/python:latest-dev@sha256:4ce2a816a359b0fd231a23361edaa15284143d2209bfc3e85ea4fca8a4dfc8d5 AS runtime
 LABEL org.opencontainers.image.source="https://github.com/olafkfreund/PFactory"
 
 USER root
