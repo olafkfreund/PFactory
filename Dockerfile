@@ -60,7 +60,7 @@ RUN mkdir -p apps/web-server/static \
 # digest as frontend-build, so both move together in one Dependabot bump.
 FROM docker.io/node:26-bookworm-slim@sha256:c8fedd782bcd1b68d8a7d1ed2577b5f820eba820871323f605292651ff11e3c6 AS node-runtime
 
-FROM ghcr.io/olafkfreund/pfactory-base:runtime-20261124-b9d7d8b@sha256:cff3da4affc1b5b16a083a2f35241671d9efc849fbc9d00a92f94b1740ba6e1d AS runtime
+FROM ghcr.io/olafkfreund/pfactory-base:runtime-20261208-7c806ac@sha256:81b3faa313f4582e3fd675a057792c9334948d9bb8d626dc87e5c5c48bbea196 AS runtime
 
 USER root
 
@@ -89,7 +89,6 @@ RUN --mount=type=bind,from=node-runtime,source=/usr/local/lib/node_modules/npm,t
 # OpenSSL 4.0.3 carries CVE-2026-107494 and CVE-2026-124709 (HIGH), fixed in
 # 4.0.4-r0. docker/base.Dockerfile has the same floors; drop this line once the
 # pinned base above was built with them.
-RUN apk add --no-cache 'openssl-4.0-libcrypto>=4.0.4-r0' 'openssl-4.0-libssl>=4.0.4-r0'
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 
