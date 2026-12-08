@@ -6,7 +6,7 @@
   },
   "welcome": {
     "title": "Welcome to PFactory",
-    "subtitle": "Build software autonomously with AI-powered agents",
+    "subtitle": "Plan software with AI agents, then hand the approved plan to AIFactory",
     "getStarted": "Get Started",
     "skip": "Skip Setup",
     "features": {

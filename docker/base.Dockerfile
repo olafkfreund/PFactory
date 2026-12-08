@@ -34,9 +34,8 @@ USER root
 #   libssl3 / libcrypto3 3.6.3-r3 — CVE-2026-14456 (HIGH), fixed in 3.6.3-r5.
 #                        Named together because they ship from the same openssl
 #                        origin and apk will not move one without the other.
-#   openssl-4.0-libcrypto / -libssl 4.0.3-r2 — CVE-2026-107494 and
-#                        CVE-2026-124709, fixed in 4.0.4-r0. Named together:
-#                        same origin.
+#   openssl-4.0-libcrypto / openssl-4.0-libssl 4.0.3-r2 — CVE-2026-107494 and
+#                        CVE-2026-124709 (HIGH, QUIC DoS), fixed in 4.0.4-r0.
 #   busybox 1.37.0-r61 — CVE-2026-38753 (DoS via crafted AWK in awk_sub) and
 #                        CVE-2026-38754 (heap overflow in ifsbreakup, shell/ash.c),
 #                        both HIGH, both fixed in 1.38.0-r0.
