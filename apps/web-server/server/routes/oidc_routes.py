@@ -31,6 +31,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from server.oidc import authorize_access_token
+from server.oidc.provisioning import OIDCBindRefused
 
 from ..config import get_settings
 from ..database import User
@@ -44,6 +45,11 @@ from .auth_routes import create_access_token
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/auth/oidc", tags=["Auth (OIDC)"])
+
+OIDC_BIND_REFUSED_DETAIL = (
+    "This email belongs to an existing account that can't be linked to this sign-in. "
+    "Sign in the way you did before, or ask an admin."
+)
 
 
 # ---------------------------------------------------------------------------
@@ -184,7 +190,15 @@ async def oidc_callback(request: Request, db: AsyncSession = Depends(get_db)):
 
     # JIT provisioning: stable sub-based User lookup + claim-mapped role
     # + OrganizationMember row in the configured default org.
-    user = await jit_provision_user(db, userinfo)
+    try:
+        user = await jit_provision_user(db, userinfo)
+    except OIDCBindRefused as exc:
+        # One fixed response for every reason; never log the email.
+        logger.warning("OIDC bind refused: %s (sub=%s)", exc, sub)
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=OIDC_BIND_REFUSED_DETAIL,
+        ) from None
 
     # Create a RefreshSession so the refresh path can hit IdP userinfo
     # and propagate revocation. The jti binds the refresh JWT to the
