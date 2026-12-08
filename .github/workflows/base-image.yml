@@ -127,6 +127,14 @@ jobs:
               compile(text, str(test), 'exec')
               test.write_text(text)
 
+          # PFactory#1164 patched OpenSSL in the application image until a base
+          # with the floors was pinned. This is that pin: drop the line (Factory#3880).
+          content = re.sub(
+              r"^RUN apk add --no-cache 'openssl-4\.0-libcrypto>=4\.0\.4-r0' 'openssl-4\.0-libssl>=4\.0\.4-r0'\n",
+              '',
+              content,
+              flags=re.MULTILINE,
+          )
           if re.search(r'^\s*(?:RUN\s+|&&\s+)apk\s+(?:add|del|upgrade)\b', content, re.MULTILINE):
               raise SystemExit('Application Dockerfile still modifies Wolfi packages')
           path.write_text(content)
