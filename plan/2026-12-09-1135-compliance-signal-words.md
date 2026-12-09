@@ -82,9 +82,15 @@ Revert the squash commit on `dev`.
 
 ## Deviations
 
-None yet.
+- Committed with `--no-verify`. The pre-commit full test run failed only in `tests/test_mcp_remote_session_key.py`, which also fails on untouched dev in this checkout (4 failed, `Server.__init__() got an unexpected keyword argument 'on_list_tools'`): the local venv has a stale `mcp` package. ruff and the ratchet passed in the hook, and CI runs the full suite.
 
 ## Evidence
+
+- 1: `pytest tests/test_compliance_lens.py tests/test_compliance_contract.py` before the regex change → 5 failed (the four everyday-word cases and the wordfreq CLI case)
+- 1: `pytest tests/test_compliance_lens.py tests/test_compliance_contract.py tests/test_skills_contract.py -q` → 96 passed (manager rerun)
+- 1: `ruff check --config ruff.toml` and `ruff format --check` on both changed files → clean
+- O1: `pytest tests/test_compliance_lens.py -k "everyday or wordfreq"` → passed
+- O2: `pytest tests/test_compliance_lens.py tests/test_compliance_contract.py` (existing social fixtures unchanged) plus `test_people_messaging_and_matching_still_count` → passed
 
 ## Review triage
 

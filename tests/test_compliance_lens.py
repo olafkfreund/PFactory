@@ -19,11 +19,12 @@ from plan.decompose.models import EpicPlan
 from plan.models import Criterion, NormalizedPlan
 from plan.review import extension_registry
 from plan.review.gates import run_gates
-from plan.review.lenses.base import default_lenses
 from plan.review.lenses import compliance as compliance_module
+from plan.review.lenses.base import default_lenses
 from plan.review.lenses.compliance import (
     ComplianceLens,
     declared_jurisdictions,
+    detect_data_classes,
     has_jurisdictions_section,
     processes_personal_data,
 )
@@ -415,3 +416,55 @@ def test_every_compliance_escape_matches_the_way_people_write_it(
         f"{regex_name} {'should' if expected else 'must not'} match {phrase!r}; "
         f"pattern: {pattern.pattern}"
     )
+
+
+# ── everyday prose vs personal-data signals (#1135) ───────────────────────
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "prints an error message on bad input",
+        "the output matches the spec",
+        "uses regex matching to split words",
+        "pattern matching over file names",
+    ],
+)
+def test_everyday_words_are_not_personal_data_signals(text: str) -> None:
+    plan = _plan(title="Word counter CLI", description=text, criteria=[])
+    assert processes_personal_data(plan) is False
+    score = _run(plan)
+    for title in _titles(score):
+        lower = title.lower()
+        assert not any(kw in lower for kw in ("profiling", "contact", "age", "jurisdiction")), (
+            f"unexpected finding for everyday prose: {title}"
+        )
+
+
+def test_wordfreq_cli_has_no_blocking_compliance_finding() -> None:
+    plan = _plan(
+        title="Word counter CLI",
+        description=(
+            "A stdlib CLI that counts word frequencies in a text file, "
+            "prints an error message on bad input, and the output matches "
+            "the golden file."
+        ),
+        criteria=[],
+    )
+    score = _run(plan)
+    assert not score.blocking
+    assert not any(f.blocking for f in score.findings)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_class"),
+    [
+        ("users can send messages to other users", "user-contact"),
+        ("a matching algorithm suggests partners", "profiling"),
+        ("view their matches", "profiling"),
+    ],
+)
+def test_people_messaging_and_matching_still_count(text: str, expected_class: str) -> None:
+    plan = _plan(title="Word counter CLI", description=text, criteria=[])
+    assert processes_personal_data(plan) is True
+    assert expected_class in detect_data_classes(text)

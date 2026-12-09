@@ -67,12 +67,16 @@ _LOCATION_RE = re.compile(
     r"latitude|longitude)\b"
 )
 _PROFILING_RE = re.compile(
-    r"(?i)\b(match(?:ing|es|ed)?|recommend\w*|suggest(?:ed|ions?)?\s+"
+    r"(?i)\b(matchmaking|matching\s+(?:algorithm|engine|system|users|people|members|profiles)|"
+    r"(?:their|your|user|users'?)\s+matches|match(?:es|ed|ing)?\s+"
+    r"(?:users|people|members|profiles)|recommend\w*|suggest(?:ed|ions?)?\s+"
     r"(?:people|friends|users)|personali[sz]\w+|ranking\s+algorithm)\b"
 )
 _CONTACT_RE = re.compile(
-    r"(?i)\b(chat|direct\s+messages?|dms?|messag(?:es?|ing)|user[\s-]to[\s-]user|"
-    r"connect\s+with|friend\s+requests?|contact\s+(?:other\s+)?users)\b"
+    r"(?i)\b(chat|(?:direct|private|in[\s-]app|instant)\s+messag(?:es?|ing)|dms?|"
+    r"messag(?:es?|ing)\s+(?:between|with|to)\s+(?:other\s+)?(?:users|people|members|friends)|"
+    r"send\s+messages?\s+to\s+(?:other\s+)?(?:users|people|members|friends)|"
+    r"user[\s-]to[\s-]user|connect\s+with|friend\s+requests?|contact\s+(?:other\s+)?users)\b"
 )
 _STORE_RE = re.compile(
     r"(?i)\b(app\s+store|play\s+store|google\s+play|testflight|ios\s+app|"
