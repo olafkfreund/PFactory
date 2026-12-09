@@ -428,6 +428,8 @@ def test_every_compliance_escape_matches_the_way_people_write_it(
         "the output matches the spec",
         "uses regex matching to split words",
         "pattern matching over file names",
+        "the CLI matches you with the right config",
+        "publish events to a messaging platform such as Kafka",
     ],
 )
 def test_everyday_words_are_not_personal_data_signals(text: str) -> None:

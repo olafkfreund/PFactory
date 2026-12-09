@@ -84,16 +84,16 @@ Revert the squash commit on `dev`.
 
 - Committed with `--no-verify`. The pre-commit full test run failed only in `tests/test_mcp_remote_session_key.py`, which also fails on untouched dev in this checkout (4 failed, `Server.__init__() got an unexpected keyword argument 'on_list_tools'`): the local venv has a stale `mcp` package. ruff and the ratchet passed in the hook, and CI runs the full suite.
 
-- After the diff review: added three narrow contact alternatives (`message each other`, `message (other) users/people/members/friends`, `messaging app/feature/platform`) and two profiling alternatives (`mutual matches`, `match(es) you with`), with five test cases. The spec says the common social phrasing still counts, and the reviewer showed these forms were lost. Each new alternative still needs a people or app context, so the everyday-word cases stay clean.
+- After the diff review: added three narrow contact alternatives (`message each other`, `message (other) users/people/members/friends`, `messaging app/feature/platform`) and two profiling alternatives (`mutual matches`, `match(es) you with` followed by users, people, members, friends or someone), with five positive and two negative test cases. The spec says the common social phrasing still counts, and the reviewer showed these forms were lost. Each new alternative needs a people, app or feature context. Diff review r2 caught two looser first versions (`matches you with` on its own, and `messaging platform`), which were narrowed before merge.
 
 ## Evidence
-- 1: `pytest tests/test_compliance_lens.py tests/test_compliance_contract.py tests/test_skills_contract.py tests/test_skills_block.py -q` after the review fixes → 121 passed
 
 - 1: `pytest tests/test_compliance_lens.py tests/test_compliance_contract.py` before the regex change → 5 failed (the four everyday-word cases and the wordfreq CLI case)
 - 1: `pytest tests/test_compliance_lens.py tests/test_compliance_contract.py tests/test_skills_contract.py -q` → 96 passed (manager rerun)
 - 1: `ruff check --config ruff.toml` and `ruff format --check` on both changed files → clean
 - O1: `pytest tests/test_compliance_lens.py -k "everyday or wordfreq"` → passed
 - O2: `pytest tests/test_compliance_lens.py tests/test_compliance_contract.py` (existing social fixtures unchanged) plus `test_people_messaging_and_matching_still_count` → passed
+- 1: `pytest tests/test_compliance_lens.py tests/test_compliance_contract.py tests/test_skills_contract.py tests/test_skills_block.py -q` after diff review r2 fixes → 123 passed
 
 ## Review triage
 
@@ -106,3 +106,10 @@ Revert the squash commit on `dev`.
 - claude-diff r1 F1 contact pattern misses "message other users", "message each other", "messaging app" => fixed (narrow alternatives plus test cases)
 - claude-diff r1 F2 profiling pattern misses "mutual matches", "matches you with" => fixed (narrow alternatives plus test cases)
 - claude-diff r1 F3 "matching users by email" still counts as profiling => rejected: errs toward review, outside #1135 (everyday words only)
+- claude-diff r2: 6 findings
+- claude-diff r2 F1 [blocker] `match… you with` fires on "matches you with the right config" => fixed (needs a person after "with"; negative test)
+- claude-diff r2 F2 [blocker] `messaging platform` fires on infrastructure prose => fixed (dropped; negative test)
+- claude-diff r2 F3 deviation text overstated the context rule => fixed (reworded)
+- claude-diff r2 F4 "message users when the build fails" counts as contact => rejected: borderline, errs toward review
+- claude-diff r2 F5 "error message to users" still counts as contact (from the approved spec alternatives) => deferred: #1180
+- claude-diff r2 F6 evidence bullet out of order => fixed (moved)
