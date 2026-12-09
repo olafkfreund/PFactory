@@ -205,3 +205,5 @@ None yet.
 - codex-plan r1 F2 [blocker] the JSON-parse and grep checks pass with the old copy and miss edits inside allowed files => fixed (step 1 check rebuilds each file from the merge base plus the planned edits and compares byte for byte)
 - codex-plan r1 F3 fr/pt-BR hand-off strings unclear about what AIFactory builds => fixed (spec: "confiez la mise en œuvre du plan approuvé à AIFactory", "envie o plano aprovado ao AIFactory para implementação")
 - codex-plan r1 note: "Finish & Start Building" button beside the new copy => fixed (completion.finish added to the table)
+- codex-diff r1: 1 finding
+- codex-diff r1 F1 [blocker] the vitest pass is unverified: the reviewer's read-only sandbox could not write Vite's temp config (EROFS); step 1 check, scope, typecheck and lint confirmed => fixed (settled by the PR's CI frontend test job on the reviewed head; the manager's local run passed)
