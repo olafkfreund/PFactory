@@ -55,9 +55,9 @@ PFactory, branch `fix/1135-compliance-signal-words`, base `dev`. Step 1 is hande
 
    → verify by:
    ```bash
-   cd apps/backend && PYTHONPATH=. /mnt/code/Source-home/GitHub/PFactory/apps/backend/.venv/bin/pytest ../../tests/test_compliance_lens.py ../../tests/test_compliance_contract.py -q
-   /mnt/code/Source-home/GitHub/PFactory/apps/backend/.venv/bin/ruff check --config ruff.toml apps/backend/plan/review/lenses/compliance.py ../../tests/test_compliance_lens.py 2>/dev/null || (cd ../.. && /mnt/code/Source-home/GitHub/PFactory/apps/backend/.venv/bin/ruff check --config ruff.toml apps/backend/plan/review/lenses/compliance.py tests/test_compliance_lens.py)
-   cd ../.. && /mnt/code/Source-home/GitHub/PFactory/apps/backend/.venv/bin/ruff format --check --config ruff.toml apps/backend/plan/review/lenses/compliance.py tests/test_compliance_lens.py
+   (cd apps/backend && PYTHONPATH=. /mnt/code/Source-home/GitHub/PFactory/apps/backend/.venv/bin/pytest ../../tests/test_compliance_lens.py ../../tests/test_compliance_contract.py -q)
+   /mnt/code/Source-home/GitHub/PFactory/apps/backend/.venv/bin/ruff check --config ruff.toml apps/backend/plan/review/lenses/compliance.py tests/test_compliance_lens.py
+   /mnt/code/Source-home/GitHub/PFactory/apps/backend/.venv/bin/ruff format --check --config ruff.toml apps/backend/plan/review/lenses/compliance.py tests/test_compliance_lens.py
    ```
    Deps: none
    Traps:
