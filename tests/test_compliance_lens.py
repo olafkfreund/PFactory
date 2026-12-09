@@ -462,6 +462,11 @@ def test_wordfreq_cli_has_no_blocking_compliance_finding() -> None:
         ("users can send messages to other users", "user-contact"),
         ("a matching algorithm suggests partners", "profiling"),
         ("view their matches", "profiling"),
+        ("users can message each other", "user-contact"),
+        ("message other users", "user-contact"),
+        ("a messaging app for teams", "user-contact"),
+        ("matches you with people nearby", "profiling"),
+        ("see your mutual matches", "profiling"),
     ],
 )
 def test_people_messaging_and_matching_still_count(text: str, expected_class: str) -> None:

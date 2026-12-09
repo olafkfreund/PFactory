@@ -84,7 +84,10 @@ Revert the squash commit on `dev`.
 
 - Committed with `--no-verify`. The pre-commit full test run failed only in `tests/test_mcp_remote_session_key.py`, which also fails on untouched dev in this checkout (4 failed, `Server.__init__() got an unexpected keyword argument 'on_list_tools'`): the local venv has a stale `mcp` package. ruff and the ratchet passed in the hook, and CI runs the full suite.
 
+- After the diff review: added three narrow contact alternatives (`message each other`, `message (other) users/people/members/friends`, `messaging app/feature/platform`) and two profiling alternatives (`mutual matches`, `match(es) you with`), with five test cases. The spec says the common social phrasing still counts, and the reviewer showed these forms were lost. Each new alternative still needs a people or app context, so the everyday-word cases stay clean.
+
 ## Evidence
+- 1: `pytest tests/test_compliance_lens.py tests/test_compliance_contract.py tests/test_skills_contract.py tests/test_skills_block.py -q` after the review fixes → 121 passed
 
 - 1: `pytest tests/test_compliance_lens.py tests/test_compliance_contract.py` before the regex change → 5 failed (the four everyday-word cases and the wordfreq CLI case)
 - 1: `pytest tests/test_compliance_lens.py tests/test_compliance_contract.py tests/test_skills_contract.py -q` → 96 passed (manager rerun)
@@ -99,3 +102,7 @@ Revert the squash commit on `dev`.
 - agy-plan r1 F2 default MyFriends mobile app title adds a store finding => fixed (plan: neutral title in all new tests)
 - agy-plan r1 F3 findings expose title, not id => fixed (plan: use Finding.title and _titles)
 - agy-plan r1 F4 matching users overlaps two alternatives => rejected: benign flat alternation, no behaviour difference
+- claude-diff r1: 3 findings
+- claude-diff r1 F1 contact pattern misses "message other users", "message each other", "messaging app" => fixed (narrow alternatives plus test cases)
+- claude-diff r1 F2 profiling pattern misses "mutual matches", "matches you with" => fixed (narrow alternatives plus test cases)
+- claude-diff r1 F3 "matching users by email" still counts as profiling => rejected: errs toward review, outside #1135 (everyday words only)
