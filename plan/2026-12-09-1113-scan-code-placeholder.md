@@ -138,6 +138,8 @@ Revert the squash commit on `dev`. The scanner goes back to flagging every angle
 - 1 red: `pytest tests/test_content_trust_routing.py -q` with the new tests against the regex version (14efdb20's code) → 8 failed (incl. the timing test at 7.46 s)
 - 1: `pytest tests/test_content_trust_routing.py tests/test_ingest_approved.py -q` after the rework → 59 passed; timing test: 13,000 unclosed openers 0.015 s, 1 MB mixed 0.16 s
 - 1: `ruff check --config ruff.toml` and `ruff format --check` → clean
+- 1 red: `pytest tests/test_content_trust_routing.py -q` with the two blockquote cases against 2db6b7d9's code → 2 failed, 43 passed
+- 1: `pytest tests/test_content_trust_routing.py tests/test_ingest_approved.py -q` after the blockquote fix → 61 passed; timing: 13,000 unclosed openers 0.026 s, 1 MB mixed 0.20 s
 
 ## Review triage
 

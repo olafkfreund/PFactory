@@ -145,6 +145,14 @@ def test_scan_text_ignores_dotted_system_placeholder_in_code(text: str) -> None:
             "text\x0c```\nx.<system>.y\n\u2028```\n",
             id="non-newline-line-breaks-are-not-line-starts",
         ),
+        pytest.param(
+            "> ```\nx.<system>.y\n```",
+            id="blockquote-fence-closed-at-root",
+        ),
+        pytest.param(
+            "> ```\nx.<system>.y\n> ```",
+            id="blockquote-fence-broken-by-unquoted-line",
+        ),
         pytest.param("`packages.<system>.x`\n\n" + MALICIOUS_TEXT, id="dotted-plus-malicious"),
     ],
 )
