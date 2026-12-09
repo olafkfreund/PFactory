@@ -156,118 +156,6 @@ export interface PRData {
 }
 
 /**
- * PR review finding
- */
-export interface PRReviewFinding {
-  id: string;
-  severity: 'critical' | 'high' | 'medium' | 'low';
-  category: 'security' | 'quality' | 'style' | 'test' | 'docs' | 'pattern' | 'performance';
-  title: string;
-  description: string;
-  file: string;
-  line: number;
-  endLine?: number;
-  suggestedFix?: string;
-  fixable: boolean;
-}
-
-/**
- * PR review result
- */
-export interface PRReviewResult {
-  prNumber: number;
-  repo: string;
-  success: boolean;
-  findings: PRReviewFinding[];
-  summary: string;
-  overallStatus: 'approve' | 'request_changes' | 'comment';
-  reviewId?: number;
-  reviewedAt: string;
-  error?: string;
-  reviewedCommitSha?: string;
-  reviewedFileBlobs?: Record<string, string>;
-  isFollowupReview?: boolean;
-  previousReviewId?: number;
-  resolvedFindings?: string[];
-  unresolvedFindings?: string[];
-  newFindingsSinceLastReview?: string[];
-  hasPostedFindings?: boolean;
-  postedFindingIds?: string[];
-  postedAt?: string;
-}
-
-/**
- * Result of checking for new commits since last review
- */
-export interface NewCommitsCheck {
-  hasNewCommits: boolean;
-  newCommitCount: number;
-  lastReviewedCommit?: string;
-  currentHeadCommit?: string;
-  hasCommitsAfterPosting?: boolean;
-}
-
-/**
- * Review progress status
- */
-export interface PRReviewProgress {
-  phase: 'starting' | 'fetching' | 'analyzing' | 'generating' | 'posting' | 'complete';
-  prNumber: number;
-  progress: number;
-  message: string;
-}
-
-/**
- * PR review log entry type
- */
-export type PRLogEntryType = 'text' | 'tool_start' | 'tool_end' | 'phase_start' | 'phase_end' | 'error' | 'success' | 'info';
-
-/**
- * PR review log phase
- */
-export type PRLogPhase = 'context' | 'analysis' | 'synthesis';
-
-/**
- * Single log entry in PR review
- */
-export interface PRLogEntry {
-  timestamp: string;
-  type: PRLogEntryType;
-  content: string;
-  phase: PRLogPhase;
-  source?: string;
-  detail?: string;
-  collapsed?: boolean;
-}
-
-/**
- * Phase log containing entries
- */
-export interface PRPhaseLog {
-  phase: PRLogPhase;
-  status: 'pending' | 'active' | 'completed' | 'failed';
-  started_at: string | null;
-  completed_at: string | null;
-  entries: PRLogEntry[];
-}
-
-/**
- * Complete PR review logs
- */
-export interface PRLogs {
-  pr_number: number;
-  repo: string;
-  created_at: string;
-  updated_at: string;
-  is_followup: boolean;
-  phases: {
-    context: PRPhaseLog;
-    analysis: PRPhaseLog;
-    synthesis: PRPhaseLog;
-  };
-}
-
-/**
  * GitHub Integration API interface
  */
 export interface GitHubAPI {
@@ -325,19 +213,8 @@ export interface GitHubAPI {
   onAnalyzePreviewError: (callback: (projectId: string, error: { error: string }) => void) => IpcListenerCleanup;
   closeGitHubIssue: (projectId: string, issueNumber: number) => Promise<IPCResult>;
   listPRs: (projectId: string) => Promise<PRData[]>;
-  runPRReview: (projectId: string, prNumber: number) => void;
-  cancelPRReview: (projectId: string, prNumber: number) => Promise<boolean>;
-  postPRReview: (projectId: string, prNumber: number, selectedFindingIds?: string[]) => Promise<boolean>;
-  deletePRReview: (projectId: string, prNumber: number) => Promise<boolean>;
   postPRComment: (projectId: string, prNumber: number, body: string) => Promise<boolean>;
   approvePR: (projectId: string, prNumber: number, body: string) => Promise<boolean>;
   mergePR: (projectId: string, prNumber: number, mergeMethod?: 'merge' | 'squash' | 'rebase') => Promise<boolean>;
   assignPR: (projectId: string, prNumber: number, username: string) => Promise<boolean>;
-  getPRReview: (projectId: string, prNumber: number) => Promise<PRReviewResult | null>;
-  checkNewCommits: (projectId: string, prNumber: number) => Promise<NewCommitsCheck>;
-  runFollowupReview: (projectId: string, prNumber: number) => void;
-  getPRLogs: (projectId: string, prNumber: number) => Promise<PRLogs | null>;
-  onPRReviewProgress: (callback: (projectId: string, progress: PRReviewProgress) => void) => IpcListenerCleanup;
-  onPRReviewComplete: (callback: (projectId: string, result: PRReviewResult) => void) => IpcListenerCleanup;
-  onPRReviewError: (callback: (projectId: string, error: { prNumber: number; error: string }) => void) => IpcListenerCleanup;
 }

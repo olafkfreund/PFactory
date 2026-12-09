@@ -340,8 +340,6 @@ Let's add a complete GitHub pull request workflow test.
 **Endpoints:**
 - `investigate_github_issue`
 - `create_pull_request` (manual, not automated)
-- `run_pr_review` (when implemented)
-- `post_pr_review` (when implemented)
 - `merge_pull_request` (manual confirmation)
 
 ### 2. Create Test
