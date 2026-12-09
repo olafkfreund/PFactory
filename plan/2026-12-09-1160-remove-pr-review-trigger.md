@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 1160
 spec: spec/2026-12-09-1160-remove-pr-review-trigger.md
 coders:
