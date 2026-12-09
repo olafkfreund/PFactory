@@ -33,7 +33,6 @@ from server.routes.project_authz import (
     require_repo_project_role,
     scope_role_ceiling,
 )
-from server.services import run_leases
 from server.services.git_base_url import safe_git_base_url  # #610
 from server.services.git_utils import git_run
 from server.services.project_paths import load_projects, resolve_project_path_or_error
@@ -71,14 +70,6 @@ class InvestigateRequest(BaseModel):
 
 class ImportIssuesRequest(BaseModel):
     issueNumbers: list[int]
-
-
-class PRReviewRequest(BaseModel):
-    followup: bool = False
-
-
-class PostPRReviewRequest(BaseModel):
-    selectedFindingIds: list[str] | None = None
 
 
 class PersistTokenRequest(BaseModel):
@@ -1181,8 +1172,8 @@ project_router = APIRouter()
 def _resolve_project_path(projectId: str) -> FilePath | None:
     """Resolve a project ID to its filesystem path.
 
-    CodeQL reports three `py/path-injection-sanitized` sinks downstream of this
-    function (pr_data_service 253/594, pr_review_service 154) with `projectId`
+    CodeQL reports `py/path-injection-sanitized` sinks downstream of this
+    function in `pr_data_service` with `projectId`
     as the source. Deliberately NOT wrapped in either confinement helper,
     because here neither barrier can fail. The value being checked IS a
     registry entry, and both tiers contain the registry -- `browse_roots()` is
@@ -2102,188 +2093,6 @@ async def get_project_github_prs(
 
 
 @project_router.post(
-    "/prs/{prNumber}/review",
-    dependencies=[Depends(require_camel_project_access("member"))],
-)
-async def trigger_pr_review(
-    projectId: str,
-    prNumber: int,
-    request: PRReviewRequest | None = None,
-):
-    """Trigger an async PR review.
-
-    Launches the GitHub runner's review-pr (or followup-review-pr) command
-    as a background subprocess. Progress is emitted via WebSocket events:
-    - pr:review-progress
-    - pr:review-complete
-    - pr:review-error
-
-    Returns 202 Accepted immediately.
-    """
-    project_path = _resolve_project_path(projectId)
-    if not project_path:
-        return JSONResponse(
-            status_code=404,
-            content={"success": False, "error": f"Project {projectId} not found"},
-        )
-
-    followup = request.followup if request else False
-
-    from ..services.pr_review_service import get_pr_review_service
-
-    service = get_pr_review_service()
-
-    if await service.is_running_anywhere(projectId, prNumber):
-        return JSONResponse(
-            status_code=409,
-            content={
-                "success": False,
-                "error": f"A review is already running for PR #{prNumber}",
-            },
-        )
-
-    try:
-        started = await service.start_review(
-            project_id=projectId,
-            pr_number=prNumber,
-            project_path=project_path,
-            followup=followup,
-        )
-    except run_leases.RunAlreadyActiveError:
-        return JSONResponse(
-            status_code=409,
-            content={
-                "success": False,
-                "error": f"A review is already running for PR #{prNumber}",
-            },
-        )
-
-    if not started:
-        return JSONResponse(
-            status_code=500,
-            content={"success": False, "error": "Failed to start PR review"},
-        )
-
-    return JSONResponse(
-        status_code=202,
-        content={
-            "success": True,
-            "data": {
-                "message": f"PR #{prNumber} review started",
-                "prNumber": prNumber,
-                "followup": followup,
-            },
-        },
-    )
-
-
-@project_router.get(
-    "/prs/{prNumber}/review",
-    dependencies=[Depends(require_camel_project_access("viewer"))],
-)
-async def get_pr_review(projectId: str, prNumber: int):
-    """Get stored PR review result.
-
-    Reads the review result JSON from the project's
-    .pfactory/github/pr/review_{prNumber}.json file.
-
-    Returns PRReviewResult data or null if no review exists.
-    """
-    project_path = _resolve_project_path(projectId)
-    if not project_path:
-        return JSONResponse(
-            status_code=404,
-            content={"success": False, "error": f"Project {projectId} not found"},
-        )
-
-    from ..services.pr_data_service import get_pr_data_service
-
-    service = get_pr_data_service()
-    result = service.get_review(project_path, prNumber)
-
-    if not result["success"]:
-        return JSONResponse(
-            status_code=500,
-            content=result,
-        )
-    return result
-
-
-@project_router.delete(
-    "/prs/{prNumber}/review",
-    dependencies=[Depends(require_camel_project_access("member"))],
-)
-async def delete_pr_review(projectId: str, prNumber: int):
-    """Delete a stored PR review result.
-
-    Removes the review result JSON file and updates the index.
-    """
-    project_path = _resolve_project_path(projectId)
-    if not project_path:
-        return JSONResponse(
-            status_code=404,
-            content={"success": False, "error": f"Project {projectId} not found"},
-        )
-
-    from ..services.pr_data_service import get_pr_data_service
-
-    service = get_pr_data_service()
-    result = service.delete_review(project_path, prNumber)
-
-    if not result["success"]:
-        return JSONResponse(
-            status_code=500,
-            content=result,
-        )
-    return result
-
-
-@project_router.post(
-    "/prs/{prNumber}/post-review",
-    dependencies=[Depends(require_camel_project_access("member"))],
-)
-async def post_pr_review_to_github(
-    projectId: str,
-    prNumber: int,
-    request: PostPRReviewRequest | None = None,
-):
-    """Post review findings as GitHub review comments.
-
-    Reads the stored review result, filters by selectedFindingIds if provided,
-    and posts each finding as a file-level review comment via gh CLI.
-    """
-    project_path = _resolve_project_path(projectId)
-    if not project_path:
-        return JSONResponse(
-            status_code=404,
-            content={"success": False, "error": f"Project {projectId} not found"},
-        )
-
-    from ..services.pr_data_service import get_pr_data_service
-
-    service = get_pr_data_service()
-    selected_ids = request.selectedFindingIds if request else None
-    result = service.post_review_to_github(
-        project_path, prNumber, selected_finding_ids=selected_ids
-    )
-
-    if not result["success"]:
-        # Determine appropriate status code based on error
-        error_msg = result.get("error", "")
-        if "No review found" in error_msg:
-            status_code = 404
-        elif "No findings to post" in error_msg:
-            status_code = 400
-        elif "Failed to read" in error_msg:
-            status_code = 500
-        else:
-            status_code = 500
-        return JSONResponse(status_code=status_code, content=result)
-
-    return result
-
-
-@project_router.post(
     "/prs/{prNumber}/comment",
     dependencies=[Depends(require_camel_project_access("member"))],
 )
@@ -2453,102 +2262,6 @@ async def assign_pr(
         status_code = 400 if "cannot be empty" in error_msg else 500
         return JSONResponse(status_code=status_code, content=result)
 
-    return result
-
-
-@project_router.post(
-    "/prs/{prNumber}/cancel",
-    dependencies=[Depends(require_camel_project_access("member"))],
-)
-async def cancel_pr_review(
-    projectId: str,
-    prNumber: int,
-):
-    """Cancel an ongoing PR review process."""
-    project_path = _resolve_project_path(projectId)
-    if not project_path:
-        return JSONResponse(
-            status_code=404,
-            content={"success": False, "error": f"Project {projectId} not found"},
-        )
-
-    from ..services.pr_review_service import get_pr_review_service
-
-    service = get_pr_review_service()
-
-    if not service.is_running(projectId, prNumber):
-        # #805: the review may run on another replica; its owner cancels it.
-        if await run_leases.request_stop("pr_review", f"{projectId}:{prNumber}"):
-            return {"success": True, "data": {"cancelled": True, "requested": True}}
-        return {"success": True, "data": {"cancelled": False, "reason": "No review is running"}}
-
-    cancelled = await service.cancel_review(projectId, prNumber)
-
-    if not cancelled:
-        return JSONResponse(
-            status_code=500,
-            content={"success": False, "error": "Failed to cancel review"},
-        )
-
-    return {"success": True, "data": {"cancelled": True}}
-
-
-@project_router.get(
-    "/prs/{prNumber}/new-commits",
-    dependencies=[Depends(require_camel_project_access("viewer"))],
-)
-async def check_pr_new_commits(projectId: str, prNumber: int):
-    """Check if there are new commits since the last review.
-
-    Compares the reviewed_commit_sha stored in the review result JSON against
-    the current HEAD SHA of the PR (fetched via gh pr view).
-
-    Returns NewCommitsCheck: hasNewCommits, newCommitCount,
-    lastReviewedCommit, currentHeadCommit.
-    """
-    project_path = _resolve_project_path(projectId)
-    if not project_path:
-        return JSONResponse(
-            status_code=404,
-            content={"success": False, "error": f"Project {projectId} not found"},
-        )
-
-    from ..services.pr_data_service import get_pr_data_service
-
-    service = get_pr_data_service()
-    return service.check_new_commits(project_path, prNumber)
-
-
-@project_router.get(
-    "/prs/{prNumber}/logs",
-    dependencies=[Depends(require_camel_project_access("viewer"))],
-)
-async def get_pr_review_logs(projectId: str, prNumber: int):
-    """Get PR review execution logs.
-
-    Reads phase-level review logs from the project's
-    .pfactory/github/pr/review_{prNumber}_logs.json file.
-
-    Returns PRLogs data with per-phase timing and entries, or null
-    if no logs are available.
-    """
-    project_path = _resolve_project_path(projectId)
-    if not project_path:
-        return JSONResponse(
-            status_code=404,
-            content={"success": False, "error": f"Project {projectId} not found"},
-        )
-
-    from ..services.pr_data_service import get_pr_data_service
-
-    service = get_pr_data_service()
-    result = service.get_review_logs(project_path, prNumber)
-
-    if not result["success"]:
-        return JSONResponse(
-            status_code=500,
-            content=result,
-        )
     return result
 
 
