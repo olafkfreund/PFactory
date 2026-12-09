@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1135
 spec: spec/2026-12-09-1135-compliance-signal-words.md
 coders:
