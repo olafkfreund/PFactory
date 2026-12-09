@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1113
 spec: spec/2026-12-09-1113-scan-code-placeholder.md
 coders:
