@@ -1,0 +1,87 @@
+---
+status: draft
+issue: 1135
+spec: spec/2026-12-09-1135-compliance-signal-words.md
+coders:
+  1: agy # owner rule (2026-11-20 and 2026-12-09): agy or Codex implement; Codex out of quota until 2026-12-10 23:52
+tiers:
+  1: "standard — two regex alternatives narrowed in one module, with regression tests over existing fixtures"
+reviewers:
+  - agy (plan) # agent-team: the step is not light; Codex out of quota
+  - claude (diff) # a provider other than the implementer (agy)
+files:
+  - apps/backend/plan/review/lenses/compliance.py
+  - tests/test_compliance_lens.py
+  - intent/2026-12-09-1135-compliance-signal-words.md
+  - spec/2026-12-09-1135-compliance-signal-words.md
+  - plan/2026-12-09-1135-compliance-signal-words.md
+dependencies: []
+---
+
+# Plan: the compliance lens stops treating everyday words as personal-data signals
+
+PFactory, branch `fix/1135-compliance-signal-words`, base `dev`. Step 1 is handed to agy.
+
+## Decisions carried from the spec
+
+- In `apps/backend/plan/review/lenses/compliance.py`, `_CONTACT_RE` (lines 73-76): remove the alternative `messag(?:es?|ing)` and add these three alternatives inside the same `\b(...)\b` group:
+  - `(?:direct|private|in[\s-]app|instant)\s+messag(?:es?|ing)`
+  - `messag(?:es?|ing)\s+(?:between|with|to)\s+(?:other\s+)?(?:users|people|members|friends)`
+  - `send\s+messages?\s+to\s+(?:other\s+)?(?:users|people|members|friends)`
+
+  Keep every other alternative. `direct\s+messages?` already exists and may merge into the first new one.
+- `_PROFILING_RE` (lines 69-72): remove `match(?:ing|es|ed)?` and add:
+  - `matchmaking`
+  - `matching\s+(?:algorithm|engine|system|users|people|members|profiles)`
+  - `(?:their|your|user|users'?)\s+matches`
+  - `match(?:es|ed|ing)?\s+(?:users|people|members|profiles)`
+
+  Keep every other alternative.
+- No other code changes.
+
+## Done when
+
+| Outcome | Proven by | When |
+|---|---|---|
+| O1 Error message, matches the spec and regex/pattern matching are not personal-data, profiling or contact signals | new tests in tests/test_compliance_lens.py | pre-merge |
+| O2 The existing social fixtures raise every finding they raise today | existing tests in tests/test_compliance_lens.py and tests/test_compliance_contract.py pass unchanged, plus a new positive case | pre-merge |
+
+## Steps
+
+1. Add the tests to `tests/test_compliance_lens.py` and run them red. Then change the two patterns in `apps/backend/plan/review/lenses/compliance.py`.
+   - New test `test_everyday_words_are_not_personal_data_signals`, parametrised over "prints an error message on bad input", "the output matches the spec", "uses regex matching to split words" and "pattern matching over file names". For each, `processes_personal_data(_plan(title="Word counter CLI", description=text, criteria=[]))` is False, and `_run(...)` has no finding whose id or title mentions profiling, user contact, age or jurisdiction.
+   - New test `test_wordfreq_cli_has_no_blocking_compliance_finding` with the text "A stdlib CLI that counts word frequencies in a text file, prints an error message on bad input, and the output matches the golden file." The lens returns no blocking finding.
+   - New test `test_people_messaging_and_matching_still_count`, parametrised over "users can send messages to other users", "a matching algorithm suggests partners" and "chat with their matches". `processes_personal_data` is True.
+
+   → verify by:
+   ```bash
+   cd apps/backend && PYTHONPATH=. /mnt/code/Source-home/GitHub/PFactory/apps/backend/.venv/bin/pytest ../../tests/test_compliance_lens.py ../../tests/test_compliance_contract.py -q
+   /mnt/code/Source-home/GitHub/PFactory/apps/backend/.venv/bin/ruff check --config ruff.toml apps/backend/plan/review/lenses/compliance.py ../../tests/test_compliance_lens.py 2>/dev/null || (cd ../.. && /mnt/code/Source-home/GitHub/PFactory/apps/backend/.venv/bin/ruff check --config ruff.toml apps/backend/plan/review/lenses/compliance.py tests/test_compliance_lens.py)
+   cd ../.. && /mnt/code/Source-home/GitHub/PFactory/apps/backend/.venv/bin/ruff format --check --config ruff.toml apps/backend/plan/review/lenses/compliance.py tests/test_compliance_lens.py
+   ```
+   Deps: none
+   Traps:
+   - The worktree has no venv. Use `/mnt/code/Source-home/GitHub/PFactory/apps/backend/.venv/bin`.
+   - Look up the existing helpers `_plan` and `_run` and how findings expose their id or title (`ComplianceLens` findings) in the test file, and use them. Do not invent new fixtures.
+   - The patterns are `(?i)` and wrapped in `\b(...)\b`. Keep that wrapping.
+   - Do not edit `tests/test_compliance_contract.py` or the existing tests. They prove O2.
+
+## Tests
+
+The step 1 commands. All pass.
+
+## Post-merge
+
+1. None. The next regular image build picks it up.
+
+## Rollback
+
+Revert the squash commit on `dev`.
+
+## Deviations
+
+None yet.
+
+## Evidence
+
+## Review triage
