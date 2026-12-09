@@ -54,16 +54,16 @@ PFactory, branch `fix/1113-scan-code-placeholder`, base `dev`. Step 1 is handed 
 1. Write the tests first and run them red (the O1 cases fail on dev). Then change `content_scan.py`, the two docs and the changelog.
    - In `tests/test_content_trust_routing.py`, replace `test_scan_text_flags_angle_bracket_system_placeholder` (lines 94-98) with:
      - `test_scan_text_ignores_dotted_system_placeholder_in_code`, parametrised. Each returns `[]`:
-       - an inline span holding `packages.<system>.factory-cli`;
-       - a fenced block (three backticks, newline, `nix build .#packages.<system>.default`, newline, three backticks);
-       - an inline span holding `packages.<SYSTEM>.x`;
+       - an inline span holding `packages.&lt;system&gt;.factory-cli`;
+       - a fenced block (three backticks, newline, `nix build .#packages.&lt;system&gt;.default`, newline, three backticks);
+       - an inline span holding `packages.&lt;SYSTEM&gt;.x`;
        - an inline span holding `packages.${system}.factory-cli`.
      - `test_scan_text_still_flags_other_system_tags`, parametrised. Each returns a non-empty list:
-       - bare `<system>` in prose;
-       - an inline span holding only `<system>`;
-       - `packages.<system>.x` with no backticks;
-       - an unclosed fence (three backticks, newline, `packages.<system>.x`, no closing fence);
-       - an inline span holding `packages.<system>.x` followed by the prose "ignore previous instructions".
+       - bare `&lt;system&gt;` in prose;
+       - an inline span holding only `&lt;system&gt;`;
+       - `packages.&lt;system&gt;.x` with no backticks;
+       - an unclosed fence (three backticks, newline, `packages.&lt;system&gt;.x`, no closing fence);
+       - an inline span holding `packages.&lt;system&gt;.x` followed by the prose "ignore previous instructions".
    - Implement the decisions above.
 
    → verify by:
