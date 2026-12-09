@@ -1501,4 +1501,6 @@ button.f-card__title:hover,
   white-space: normal;
 }
 .f-topbar__status:not([open]) > .f-topbar__status-content { display: none; }
+.f-strip { flex-wrap: wrap; height: auto; padding-block: var(--f-space-2); }
+.f-strip__connector { display: none; }
 }

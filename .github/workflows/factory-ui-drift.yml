@@ -45,7 +45,7 @@ permissions:
 env:
   # Pinned Factory hub commit carrying the canonical @factory/ui components.
   # Bump deliberately when re-vendoring (see header).
-  HUB_PIN_SHA: "e8effe69cd3f0ae630a0f8f42fbd98ece887983c"
+  HUB_PIN_SHA: "1e0881478590289ad1f3f0264bc0a39b699c7387"
 
 jobs:
   drift:
