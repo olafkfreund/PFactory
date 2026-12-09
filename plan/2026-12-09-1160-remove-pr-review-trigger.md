@@ -149,6 +149,9 @@ Revert the squash commit on `dev`. The broken trigger comes back.
 - 1: `pytest tests/test_pr_endpoints.py tests/test_github_plan_review.py tests/test_runner_env_strip.py apps/web-server/tests/ -q` → 470 passed, 3 failed (the 3 also fail on unchanged dev; see Deviations)
 - 1: `ruff check --config ruff.toml --select F821,F401,F811` on the changed Python files → clean; full ruff counts went down in every changed file (github.py 149 → 120)
 - 1: `git grep -nE "pr_review_service|get_pr_review_service|PRReviewService" -- apps tests` → no match
+- 2: `npm run typecheck` → clean; `npm run lint` → 0 errors, 2868 warnings (2985 before); `npm test` → 47 files, 545 passed, 6 skipped (manager rerun)
+- O1: `git grep -nE "pr_review_service|runPRReview|pr-review-store|ReviewFindings|PRReviewResult|onPRReviewProgress|GITHUB_PR_REVIEW" -- apps tests` → no match
+- O2: `npm run typecheck && npm test` in apps/frontend-web → clean, 545 passed (PR list and detail kept; src/__tests__/project-routing.test.tsx passes)
 - O3: `grep -n '"/prs' apps/web-server/server/routes/github.py` → list, comment, approve, merge, assign and plan-review routes kept
 
 ## Review triage

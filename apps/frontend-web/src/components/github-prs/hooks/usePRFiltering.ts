@@ -3,88 +3,19 @@
  */
 
 import { useMemo, useState, useCallback } from 'react';
-import type { PRData, PRReviewResult } from '../../../shared/types/github-api';
-import type { NewCommitsCheck } from '../../../shared/types/github-api';
-
-export type PRStatusFilter =
-  | 'all'
-  | 'reviewing'
-  | 'not_reviewed'
-  | 'reviewed'
-  | 'posted'
-  | 'changes_requested'
-  | 'ready_to_merge'
-  | 'ready_for_followup';
+import type { PRData } from '../../../shared/types/github-api';
 
 export interface PRFilterState {
   searchQuery: string;
   contributors: string[];
-  statuses: PRStatusFilter[];
-}
-
-interface PRReviewInfo {
-  isReviewing: boolean;
-  result: PRReviewResult | null;
-  newCommitsCheck?: NewCommitsCheck | null;
 }
 
 const DEFAULT_FILTERS: PRFilterState = {
   searchQuery: '',
   contributors: [],
-  statuses: [],
 };
 
-/**
- * Determine the computed status of a PR based on its review state
- */
-function getPRComputedStatus(
-  reviewInfo: PRReviewInfo | null
-): PRStatusFilter {
-  // Check if currently reviewing (highest priority)
-  if (reviewInfo?.isReviewing) {
-    return 'reviewing';
-  }
-
-  if (!reviewInfo?.result) {
-    return 'not_reviewed';
-  }
-
-  const result = reviewInfo.result;
-  const hasPosted = Boolean(result.reviewId) || Boolean(result.hasPostedFindings);
-  // For follow-up reviews, check actual remaining findings (overallStatus may be stale)
-  // For initial reviews, use overallStatus as source of truth with severity fallback
-  const hasBlockingFindings = result.isFollowupReview
-    ? Boolean(result.findings?.some(f => f.severity === 'critical' || f.severity === 'high'))
-    : (result.overallStatus === 'request_changes' ||
-       Boolean(result.findings?.some(f => f.severity === 'critical' || f.severity === 'high')));
-  const hasNewCommits = reviewInfo.newCommitsCheck?.hasNewCommits;
-  // Only count commits that happened AFTER findings were posted for follow-up status
-  const hasCommitsAfterPosting = reviewInfo.newCommitsCheck?.hasCommitsAfterPosting;
-
-  // Check for ready for follow-up first (highest priority after posting)
-  // Must have new commits that happened AFTER findings were posted
-  if (hasPosted && hasNewCommits && hasCommitsAfterPosting) {
-    return 'ready_for_followup';
-  }
-
-  // Posted with blocking findings
-  if (hasPosted && hasBlockingFindings) {
-    return 'changes_requested';
-  }
-
-  // Posted without blocking findings
-  if (hasPosted) {
-    return 'ready_to_merge';
-  }
-
-  // Has review result but not posted yet
-  return 'reviewed';
-}
-
-export function usePRFiltering(
-  prs: PRData[],
-  getReviewStateForPR: (prNumber: number) => PRReviewInfo | null
-) {
+export function usePRFiltering(prs: PRData[]) {
   const [filters, setFiltersState] = useState<PRFilterState>(DEFAULT_FILTERS);
 
   // Derive unique contributors from PRs
@@ -122,29 +53,9 @@ export function usePRFiltering(
         }
       }
 
-      // Status filter (multi-select)
-      if (filters.statuses.length > 0) {
-        const reviewInfo = getReviewStateForPR(pr.number);
-        const computedStatus = getPRComputedStatus(reviewInfo);
-
-        // Check if PR matches any of the selected statuses
-        const matchesStatus = filters.statuses.some(status => {
-          // Special handling: 'posted' should match any posted state
-          if (status === 'posted') {
-            const hasPosted = reviewInfo?.result?.reviewId || reviewInfo?.result?.hasPostedFindings;
-            return hasPosted;
-          }
-          return computedStatus === status;
-        });
-
-        if (!matchesStatus) {
-          return false;
-        }
-      }
-
       return true;
     });
-  }, [prs, filters, getReviewStateForPR]);
+  }, [prs, filters]);
 
   // Filter setters
   const setSearchQuery = useCallback((query: string) => {
@@ -155,10 +66,6 @@ export function usePRFiltering(
     setFiltersState(prev => ({ ...prev, contributors }));
   }, []);
 
-  const setStatuses = useCallback((statuses: PRStatusFilter[]) => {
-    setFiltersState(prev => ({ ...prev, statuses }));
-  }, []);
-
   const clearFilters = useCallback(() => {
     setFiltersState(DEFAULT_FILTERS);
   }, []);
@@ -166,8 +73,7 @@ export function usePRFiltering(
   const hasActiveFilters = useMemo(() => {
     return (
       filters.searchQuery !== '' ||
-      filters.contributors.length > 0 ||
-      filters.statuses.length > 0
+      filters.contributors.length > 0
     );
   }, [filters]);
 
@@ -177,7 +83,6 @@ export function usePRFiltering(
     filters,
     setSearchQuery,
     setContributors,
-    setStatuses,
     clearFilters,
     hasActiveFilters,
   };

@@ -4,7 +4,6 @@
  * This module exports all GitHub-related stores and their utilities.
  * Previously managed by a single monolithic store, now split into:
  * - Issues Store: Issue data and filtering
- * - PR Review Store: Pull request review state and progress
  * - Investigation Store: Issue investigation workflow
  * - Sync Status Store: GitHub connection status
  */
@@ -16,15 +15,6 @@ export {
   importGitHubIssues,
   type IssueFilterState
 } from './issues-store';
-
-// PR Review Store
-export {
-  usePRReviewStore,
-  initializePRReviewListeners,
-  startPRReview,
-  startFollowupReview
-} from './pr-review-store';
-import { initializePRReviewListeners as _initPRReviewListeners } from './pr-review-store';
 
 // Investigation Store
 export {
@@ -43,16 +33,10 @@ export {
  * Call this once at app startup.
  */
 export function initializeGitHubListeners(): void {
-  _initPRReviewListeners();
-  // Add other global listeners here as needed
+  // Add global listeners here as needed
 }
 
 // Re-export types for convenience
-export type {
-  PRReviewProgress,
-  PRReviewResult
-} from '../../shared/types/github-api';
-
 export type {
   GitHubIssue,
   GitHubSyncStatus,
