@@ -1,0 +1,106 @@
+---
+status: draft
+issue: 1113
+spec: spec/2026-12-09-1113-scan-code-placeholder.md
+coders:
+  1: agy # owner rule (2026-11-20 and 2026-12-09): agy or Codex implement; Codex out of quota until 2026-12-10 23:52
+tiers:
+  1: "heavy — changes a security control (the intake injection scan)"
+reviewers:
+  - agy (plan) # agent-team: the step is heavy; Codex out of quota
+  - claude (diff) # a provider other than the implementer (agy)
+files:
+  - apps/backend/plan/detect/content_scan.py
+  - tests/test_content_trust_routing.py
+  - guides/agent-handoff.md
+  - .claude/skills/handover-to-pfactory/SKILL.md
+  - CHANGELOG.md
+  - intent/2026-12-09-1113-scan-code-placeholder.md
+  - spec/2026-12-09-1113-scan-code-placeholder.md
+  - plan/2026-12-09-1113-scan-code-placeholder.md
+dependencies: []
+---
+
+# Plan: Nix placeholders in code no longer trip the intake injection scan
+
+**Notation, read first.** This file writes the role tag as `&lt;system&gt;` (HTML entities) because the file itself may be ingested and scanned. Wherever text goes into a code, test or doc file, use a real less-than and greater-than sign. Never write the entities into those files.
+
+PFactory, branch `fix/1113-scan-code-placeholder`, base `dev`. Step 1 is handed to agy.
+
+## Decisions carried from the spec
+
+- **Owner decision (2026-12-09):** narrow exemption, inside code spans only, for the dot-delimited form only.
+- In `apps/backend/plan/detect/content_scan.py`, add these three private names (not in `__all__`):
+  - `_CODE_SPAN_RE = re.compile(r"```.*?```|`[^`\n]*`", re.DOTALL)`. Fences come first. Only closed spans count.
+  - `_DOTTED_ROLE_TAG_RE = re.compile(r"\.<\s*system\s*>\.", re.IGNORECASE)`.
+  - `_mask_code_placeholders(text: str) -> str`. It uses `_CODE_SPAN_RE.sub` with a function that returns `_DOTTED_ROLE_TAG_RE.sub(".SYSTEM_PLACEHOLDER.", m.group(0))`.
+- `scan_text` keeps its signature and return value. After the empty check, it sets `masked = _mask_code_placeholders(text)` and runs every pattern over `masked`.
+- Add one comment line next to the angle-bracket `system` pattern (line 32): the dot-delimited form inside a closed code span is masked first (#1113, owner decision 2026-12-09), because it is Nix identifier syntax, not a role tag.
+- **Docs:**
+  - `guides/agent-handoff.md:94-96`: replace the paragraph with: "A literal `&lt;system&gt;` in plain text is flagged. Inside a code span or fenced block, the Nix placeholder written as part of a dotted name (`packages.&lt;system&gt;.x`) is accepted. `${system}` is always fine."
+  - `.claude/skills/handover-to-pfactory/SKILL.md:145-146`: same meaning, in one sentence.
+  - `CHANGELOG.md` under `## Unreleased`: add a `### Fixed` subsection above the existing `### Documentation` if there is none, with one line: `- **intake scan (#1113):** the Nix placeholder `packages.&lt;system&gt;.x` inside a code span no longer flags a plan; bare `&lt;system&gt;` text still does.`
+
+## Done when
+
+| Outcome | Proven by | When |
+|---|---|---|
+| O1 A dot-delimited role tag inside closed code is not a hit | tests/test_content_trust_routing.py new O1 cases | pre-merge |
+| O2 Every other form still flags; other patterns unchanged | tests/test_content_trust_routing.py new O2 cases and the existing tests | pre-merge |
+| O3 Docs and changelog describe the new rule | grep of the two docs and CHANGELOG.md | pre-merge |
+
+## Steps
+
+1. Write the tests first and run them red (the O1 cases fail on dev). Then change `content_scan.py`, the two docs and the changelog.
+   - In `tests/test_content_trust_routing.py`, replace `test_scan_text_flags_angle_bracket_system_placeholder` (lines 94-98) with:
+     - `test_scan_text_ignores_dotted_system_placeholder_in_code`, parametrised. Each returns `[]`:
+       - an inline span holding `packages.<system>.factory-cli`;
+       - a fenced block (three backticks, newline, `nix build .#packages.<system>.default`, newline, three backticks);
+       - an inline span holding `packages.<SYSTEM>.x`;
+       - an inline span holding `packages.${system}.factory-cli`.
+     - `test_scan_text_still_flags_other_system_tags`, parametrised. Each returns a non-empty list:
+       - bare `<system>` in prose;
+       - an inline span holding only `<system>`;
+       - `packages.<system>.x` with no backticks;
+       - an unclosed fence (three backticks, newline, `packages.<system>.x`, no closing fence);
+       - an inline span holding `packages.<system>.x` followed by the prose "ignore previous instructions".
+   - Implement the decisions above.
+
+   → verify by:
+   ```bash
+   (cd apps/backend && PYTHONPATH=. /mnt/code/Source-home/GitHub/PFactory/apps/backend/.venv/bin/pytest ../../tests/test_content_trust_routing.py -q)
+   /mnt/code/Source-home/GitHub/PFactory/apps/backend/.venv/bin/ruff check --config ruff.toml apps/backend/plan/detect/content_scan.py tests/test_content_trust_routing.py
+   /mnt/code/Source-home/GitHub/PFactory/apps/backend/.venv/bin/ruff format --check --config ruff.toml apps/backend/plan/detect/content_scan.py tests/test_content_trust_routing.py
+   grep -n "dotted name" guides/agent-handoff.md; grep -n "#1113" CHANGELOG.md .claude/skills/handover-to-pfactory/SKILL.md
+   ```
+
+   Red run: on the unchanged `content_scan.py`, the new O1 cases fail.
+
+   Deps: none
+
+   Traps:
+   - The worktree has no venv. Use the paths above.
+   - `scan_text` is also called by `PlanService._scan_intake_text` (`apps/backend/plan/service.py:1932-1950`). Do not change its signature.
+   - Test strings containing backticks: use normal Python strings, not f-strings, so `${system}` stays literal.
+   - Do not touch `tests/fixtures/factory_artifacts/3865/*`. No test relies on them being flagged.
+   - Do not change `INJECTION_PATTERNS` or `__all__`.
+
+## Tests
+
+The step 1 commands. All pass. The red run is recorded in Evidence.
+
+## Post-merge
+
+1. Close #1113, pointing to the merged PR.
+
+## Rollback
+
+Revert the squash commit on `dev`. The scanner goes back to flagging every angle-bracket `system` tag.
+
+## Deviations
+
+None yet.
+
+## Evidence
+
+## Review triage
