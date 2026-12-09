@@ -2,7 +2,9 @@
   "wizard": {
     "title": "Setup Wizard",
     "description": "Configure your PFactory environment in a few simple steps",
-    "helpText": "This wizard will help you set up your environment in just a few steps. You can configure your Claude OAuth token, set up memory features, and create your first task."
+    "helpText": "This wizard will help you set up your environment in just a few steps. You can configure your Claude OAuth token, set up memory features, and create your first task.",
+    "progressLabel": "Setup progress",
+    "stepCompleted": "completed"
   },
   "welcome": {
     "title": "Welcome to PFactory",

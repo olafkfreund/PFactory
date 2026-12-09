@@ -2,7 +2,9 @@
   "wizard": {
     "title": "Assistente de Configuração",
     "description": "Configure seu ambiente PFactory em poucos passos simples",
-    "helpText": "Este assistente ajudará você a configurar seu ambiente em apenas alguns passos. Você pode configurar seu token OAuth do Claude, ativar recursos de memória e criar sua primeira tarefa."
+    "helpText": "Este assistente ajudará você a configurar seu ambiente em apenas alguns passos. Você pode configurar seu token OAuth do Claude, ativar recursos de memória e criar sua primeira tarefa.",
+    "progressLabel": "Progresso da configuração",
+    "stepCompleted": "concluída"
   },
   "welcome": {
     "title": "Bem-vindo ao PFactory",
