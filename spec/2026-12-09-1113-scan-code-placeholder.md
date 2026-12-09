@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 1113
 intent: intent/2026-12-09-1113-scan-code-placeholder.md
 ---
@@ -12,11 +12,16 @@ intent: intent/2026-12-09-1113-scan-code-placeholder.md
 
 In `apps/backend/plan/detect/content_scan.py`:
 
-1. Add a private `_CODE_SPAN_RE` that matches either a closed fenced block or an inline span. A fenced block opens with three backticks at the start of a line, followed by an info string with no backticks. It closes with three backticks alone on a line, optionally followed by trailing spaces (MULTILINE and DOTALL, non-greedy). An inline span is one backtick, then at least one character that is not a backtick or newline, then one backtick, with no backtick directly before or after it. Fences come first in the alternation.
-2. Add a private `_DOTTED_ROLE_TAG_RE`, case-insensitive: a word character, a dot, the angle-bracket `system` tag (optional whitespace inside the brackets, as in today's pattern), a dot, then a word character. The tag is part of an identifier such as `packages.&lt;system&gt;.x`.
-3. Add a private `_mask_code_placeholders(text)`. Inside each `_CODE_SPAN_RE` match, it replaces each `_DOTTED_ROLE_TAG_RE` match with `.SYSTEM_PLACEHOLDER.`, and leaves all other text unchanged.
-4. `scan_text` runs the patterns over `_mask_code_placeholders(text)` instead of `text`. Its return value and signature do not change.
-5. Update the module comment: one line saying the dot-delimited code-span form is exempt (#1113, owner decision), plus the reason.
+1. Find closed fenced blocks in **one linear pass over the lines**, never with a regex that scans ahead. CommonMark fence rules apply:
+   - An opener is a line with up to 3 spaces of indent, optional blockquote markers (`>`), then 3 or more backticks or tildes. A backtick opener's info string has no backtick.
+   - A closer is a later line with the same prefix shape, the same character, at least as many characters, and nothing after them but spaces or tabs.
+   - Lines between an opener and its closer are the fence body. A fence with no closer is not code, so nothing in it is masked.
+   - Lines indented 4 or more spaces are never fence lines.
+2. On lines outside fences, an inline span counts only when it is **one token**: a backtick, then 1 or more characters that are neither a backtick nor whitespace, then a backtick. No backtick or backslash may come directly before it, and no backtick directly after it. A span with spaces in it is never masked.
+3. The dotted tag (`_DOTTED_ROLE_TAG_RE`): an ASCII word character, a dot, the angle-bracket `system` tag (optional whitespace inside, as in today's pattern), a dot, then an ASCII word character (`re.ASCII`, case-insensitive). In fence bodies and one-token spans, each match is replaced with `.SYSTEM_PLACEHOLDER.`. Nothing else is changed.
+4. The work is linear in the input size. A test pins it: 13,000 unclosed fence openers and a 1 MB input each scan in well under a second.
+5. `scan_text` runs the patterns over `_mask_code_placeholders(text)` instead of `text`. Its return value and signature do not change.
+6. Update the module comment: one line saying the dot-delimited code-span form is exempt (#1113, owner decision), plus the reason.
 
 Also:
 

@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 1113
 spec: spec/2026-12-09-1113-scan-code-placeholder.md
 coders:
@@ -31,9 +31,18 @@ PFactory, branch `fix/1113-scan-code-placeholder`, base `dev`. Step 1 is handed 
 
 - **Owner decision (2026-12-09):** narrow exemption, inside code spans only, for the dot-delimited form only.
 - In `apps/backend/plan/detect/content_scan.py`, add these three private names (not in `__all__`):
-  - `_CODE_SPAN_RE = re.compile(r"^```[^`\n]*\n.*?^```[ \t]*\r?$|(?<!`)`[^`\n]+`(?!`)", re.DOTALL | re.MULTILINE)`. Fences come first. A fence opens at the start of a line with an info string that has no backticks. It closes with three backticks alone on their line. An inline span is non-empty and has no backtick directly next to it. Only closed spans count.
-  - `_DOTTED_ROLE_TAG_RE = re.compile(r"(?<=\w)\.<\s*system\s*>\.(?=\w)", re.IGNORECASE)`. A word character must touch each dot.
-  - `_mask_code_placeholders(text: str) -> str`. It uses `_CODE_SPAN_RE.sub` with a function that returns `_DOTTED_ROLE_TAG_RE.sub(".SYSTEM_PLACEHOLDER.", m.group(0))`.
+  - `_DOTTED_ROLE_TAG_RE = re.compile(r"(?<=\w)\.<\s*system\s*>\.(?=\w)", re.IGNORECASE | re.ASCII)`, with real angle brackets in the code.
+  - `_INLINE_TOKEN_RE = re.compile(r"(?<![`\\])`[^`\s]+`(?!`)")`: a one-token inline span.
+  - `_FENCE_RE = re.compile(r"^ {0,3}(?:> ?)*(`{3,}|~{3,})(.*)$")`: matched on each line, with the line end stripped (`\r\n` or `\n`).
+    - Opener: the info string (group 2) must have no backtick when the fence is backticks.
+    - Closer: same character, length >= the opener's, and group 2 holds only spaces or tabs.
+  - `_mask_code_placeholders(text: str) -> str`:
+    - Walk `text.splitlines(keepends=True)` once, keeping the open fence (character and length) and the body lines collected so far.
+    - When a fence closes, mask its body lines with `_DOTTED_ROLE_TAG_RE.sub(".SYSTEM_PLACEHOLDER.", line)`.
+    - An unclosed fence's lines are emitted unchanged.
+    - On a line outside a fence, run `_INLINE_TOKEN_RE.sub` with a function that masks inside the matched span.
+    - Return the joined lines. The output has the same lines and line ends as the input.
+    - Remove `_CODE_SPAN_RE`.
 - `scan_text` keeps its signature and return value. After the empty check, it sets `masked = _mask_code_placeholders(text)` and runs every pattern over `masked`.
 - Add one comment line next to the angle-bracket `system` pattern (line 32): the dot-delimited form inside a closed code span is masked first (#1113, owner decision 2026-12-09), because it is Nix identifier syntax, not a role tag.
 - **Docs:**
@@ -68,6 +77,13 @@ PFactory, branch `fix/1113-scan-code-placeholder`, base `dev`. Step 1 is handed 
        - three backticks directly followed by `packages.&lt;system&gt;.x` and one backtick, all on one line;
        - an unclosed fence whose "closing" line is three backticks followed by `bash`, and one followed by ` prose`;
        - an opener whose info string holds a backtick span, and a four-backtick opener closed by three backticks;
+       - an inline span across a line break: a backtick + `a`, newline, `b` + backtick + ` x.&lt;system&gt;.y ` + backtick + `c` + backtick;
+       - an indented 2-space opener closed by a column-0 fence line, then `x.&lt;system&gt;.y` on a later line, then two bare fence lines;
+       - a `~~~` fence that holds a triple-backtick line, with `x.&lt;system&gt;.y` after the `~~~` closer, then two bare fence lines;
+       - a backslash-escaped backtick before `x.&lt;system&gt;.y` + backtick;
+       - an inline span with a Hangul filler (U+3164) on each side of the dotted tag;
+     - O1 also: a `~~~` fence and a blockquoted fence (`> ` prefix) that each hold `packages.&lt;system&gt;.x` are masked;
+     - `test_scan_text_is_linear`: 13,000 copies of three backticks + `x` + newline, and a 1 MB string of mixed backticks and text, each finish in under 0.5 s (`time.perf_counter`).
        - an inline span holding `packages.&lt;system&gt;.x` followed by the existing `MALICIOUS_TEXT` constant (do not spell its payload out in a comment).
    - Implement the decisions above.
 
@@ -127,3 +143,9 @@ Revert the squash commit on `dev`. The scanner goes back to flagging every angle
 - agy-plan r2 F1 closing fence not anchored to the end of the line, so an unclosed fence followed by a new opener or prose is masked => fixed (spec and plan: closing fence alone on its line; two new O2 cases)
 - agy-plan r2 F2 info string may hold backticks, against CommonMark => fixed (spec and plan: no backticks in the info string; two new O2 cases)
 - agy-plan r2 F3 whitespace inside the tag may include a newline => rejected: mirrors INJECTION_PATTERNS, as the spec requires; only inside a closed fence and between identifier characters
+- claude-diff r1: 5 findings
+- claude-diff r1 F1 [blocker] the fence regex is quadratic on unclosed openers (65 KB took 7.4 s) => fixed (spec and plan amended: linear line pass and a timing test)
+- claude-diff r1 F2 misaligned fences, a span pairing across lines and an escaped backtick mask prose => fixed (spec and plan: CommonMark fence pass, one-token inline spans, backslash lookbehind; tests)
+- claude-diff r1 F3 \w accepts invisible Unicode letters => fixed (spec and plan: re.ASCII; test)
+- claude-diff r1 F4 masking cannot hide another pattern => rejected: informational, no change needed
+- claude-diff r1 F5 whitespace-only tag inside a fence is masked => rejected: accepted in agy-plan r2 F3
