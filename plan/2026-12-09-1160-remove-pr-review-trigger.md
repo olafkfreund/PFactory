@@ -19,6 +19,7 @@ files:
   - apps/web-server/tests/test_run_leases_routes.py
   - apps/web-server/tests/test_project_env_allowlist.py
   - apps/web-server/tests/README_E2E_WORKFLOWS.md
+  - tests/test_runner_env_strip.py
   - apps/frontend-web/src/stores/github/pr-review-store.ts # deleted
   - apps/frontend-web/src/stores/github/index.ts
   - apps/frontend-web/src/components/github-prs/**
@@ -56,7 +57,7 @@ PFactory, branch `fix/1160-remove-pr-review-trigger`, base `dev`. Steps 1 and 2 
 |---|---|---|
 | O1 No AI-review route, service, store, panel or button remains | git grep check in step 2 prints nothing | pre-merge |
 | O2 The PR list and detail work as before | frontend typecheck, lint and npm test pass | pre-merge |
-| O3 The remaining PR routes and plan-review are unchanged and tested | step 1 pytest run, including tests/test_pr_endpoints.py list, comment, approve, merge and assign tests | pre-merge |
+| O3 The remaining PR routes and plan-review are unchanged and tested | step 1 pytest run: tests/test_pr_endpoints.py list, comment, merge and assign tests, and tests/test_github_plan_review.py | pre-merge |
 
 ## Steps
 
@@ -71,19 +72,21 @@ PFactory, branch `fix/1160-remove-pr-review-trigger`, base `dev`. Steps 1 and 2 
    - In `apps/web-server/server/services/pr_data_service.py`, delete:
      - `_review_file_path`, `_review_index_path` and `_review_logs_path` (around 140-152);
      - `post_review_to_github` (223-308), `check_new_commits` (446-545), `get_review` (546-576) and `delete_review` (577-618);
-     - `get_review_logs` (619-654) and `_build_review_comment_body` (655-698).
-     Also delete `_load_env_file` and `_convert_keys` only if grep shows no other user. Update the module docstring (lines 4-7).
+     - `get_review_logs` (619-653) and `_build_review_comment_body` (654-689, `@staticmethod` included). Keep the `_pr_data_service` singleton below it.
+     Also delete `_convert_keys` and `_snake_to_camel` (29-32), and the `datetime` import (line 15), each only if grep shows no other user. Update the module docstring (lines 4-7).
    - In `tests/test_pr_endpoints.py`:
      - delete the classes `TestTriggerPRReview`, `TestGetPRReview`, `TestDeletePRReview`, `TestPostPRReviewToGitHub`, `TestCancelPRReview`, `TestCheckNewCommits`, `TestGetPRReviewLogs`, `TestPRReviewServiceUnit` and `TestPRReviewLogWriter`, plus any review-helper tests in `TestPRDataServiceUnit`;
      - remove the `pr_review_service` import and resets in `_reset_singletons` (42-52), and `_SAMPLE_REVIEW` if it is now unused;
      - update the header docstring.
+   - In `apps/web-server/server/routes/github.py:1183-1185`, the `_resolve_project_path` docstring names CodeQL sinks in deleted code (`pr_data_service 253/594, pr_review_service 154`). Reword it to say the sinks are in `pr_data_service`, without line numbers or the deleted module's name.
+   - In `tests/test_runner_env_strip.py`, delete `test_env_file_cannot_restore_a_stripped_name` (61-68). Its subject, `_load_env_file`, exists only in the deleted service.
    - In `apps/web-server/tests/test_run_leases_routes.py`, delete `test_a_pr_review_on_another_pod_blocks_a_second_and_can_be_cancelled` (172-184).
    - In `apps/web-server/tests/test_project_env_allowlist.py:68`, drop `pr_review_service.py` from the tuple.
    - In `apps/web-server/tests/README_E2E_WORKFLOWS.md:343-344`, drop the review lines.
 
    → verify by:
    ```bash
-   /mnt/code/Source-home/GitHub/PFactory/apps/backend/.venv/bin/pytest tests/test_pr_endpoints.py apps/web-server/tests/test_run_leases_routes.py apps/web-server/tests/test_project_env_allowlist.py -q
+   /mnt/code/Source-home/GitHub/PFactory/apps/backend/.venv/bin/pytest tests/test_pr_endpoints.py tests/test_github_plan_review.py tests/test_runner_env_strip.py apps/web-server/tests/test_run_leases_routes.py apps/web-server/tests/test_project_env_allowlist.py -q
    /mnt/code/Source-home/GitHub/PFactory/apps/backend/.venv/bin/ruff check --config ruff.toml apps/web-server/server/routes/github.py apps/web-server/server/services/pr_data_service.py tests/test_pr_endpoints.py apps/web-server/tests/test_run_leases_routes.py
    git grep -nE "pr_review_service|get_pr_review_service|PRReviewService" -- apps tests || echo "backend clean"
    ```
@@ -100,8 +103,8 @@ PFactory, branch `fix/1160-remove-pr-review-trigger`, base `dev`. Steps 1 and 2 
      - `components/github-prs/hooks/useFindingSelection.ts` and `components/github-prs/constants/severity-config.ts`;
      - any tests of these files.
    - `lib/api-adapter.ts`: remove `runPRReview`, `cancelPRReview`, `postPRReview`, `getPRReview`, `deletePRReview`, `checkNewCommits`, `runFollowupReview`, `getPRLogs`, `onPRReviewProgress`, `onPRReviewComplete` and `onPRReviewError` (around 246-319). Keep `listPRs`, the comment, approve, merge and assign adapters, and the batch stubs.
-   - `shared/types/github-api.ts`: remove `PRReviewFinding`, `PRReviewResult`, `PRReviewProgress`, `PRLogs` and the matching interface methods.
-   - `shared/constants/ipc.ts`: remove the `GITHUB_PR_REVIEW*` constants (214-215, 227-229).
+   - `shared/types/github-api.ts`: remove `PRReviewFinding`, `PRReviewResult`, `PRReviewProgress`, `PRLogs`, `NewCommitsCheck`, `PRLogEntryType`, `PRLogPhase`, `PRLogEntry` and `PRPhaseLog` (around 202-252), and the matching interface methods.
+   - `shared/constants/ipc.ts`: remove the `GITHUB_PR_REVIEW*` constants (214-215, 227-229), and `GITHUB_PR_GET_REVIEW`, `GITHUB_PR_POST_REVIEW`, `GITHUB_PR_DELETE_REVIEW`, `GITHUB_PR_FOLLOWUP_REVIEW`, `GITHUB_PR_CHECK_NEW_COMMITS` and `GITHUB_PR_GET_LOGS` (around 216-232), each after a grep shows no other user.
    - `stores/github/index.ts`: remove the review-store imports, the `_initPRReviewListeners()` call and the type re-exports.
    - `components/github-prs/hooks/useGitHubPRs.ts`: remove the review state, the preload loop, the review parts of `selectPR`, `runReview`, `runFollowupReview`, `cancelReview` and `postReview`, and their return fields. Keep `fetchPRs`, `selectPR`, `postComment`, `approvePR`, `mergePR` and `assignPR`.
    - `GitHubPRs.tsx`: remove the review destructuring, handlers, `getPRLogs` and the review props passed to `PRDetail` and `PRList`. Remove any handler left unused.
@@ -121,6 +124,7 @@ PFactory, branch `fix/1160-remove-pr-review-trigger`, base `dev`. Steps 1 and 2 
    Traps:
    - `npm run lint` uses `--max-warnings`. Do not raise the cap. Deleting code can only lower the count.
    - `src/__tests__/project-routing.test.tsx` mocks `GitHubPRs` and must still pass.
+   - `App.tsx:752` passes `isActive` to `GitHubPRs`, which only forwarded it to `PRDetail`. If `PRDetail` drops it, keep the prop in `GitHubPRs`' props type so `App.tsx` stays unchanged, but do not leave it as an unused destructured variable (prefix it with `_` the way `PRDetail` does with `_onAssignPR`, or leave it out of the destructuring).
    - Locale files are JSON. Keep valid JSON and the same key set in the three locales. A parity test may check it.
    - `npm ci` creates `node_modules` in the worktree. Do not commit it; it is gitignored.
 
@@ -143,3 +147,11 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 6 findings
+- agy-plan r1 F1 [blocker] tests/test_runner_env_strip.py imports _load_env_file from the deleted service, and the plan put _load_env_file in the wrong file => fixed (spec and plan: delete that test; corrected file)
+- agy-plan r1 F2 github.py:1185 docstring names the deleted module and would fail the grep => fixed (plan: reword)
+- agy-plan r1 F3 O3 omits tests/test_github_plan_review.py and claims approve tests that do not exist => fixed (spec and plan)
+- agy-plan r1 F4 wrong _build_review_comment_body range; helpers left unused => fixed (plan)
+- agy-plan r1 F5 dead review types and IPC constants omitted => fixed (plan)
+- agy-plan r1 F6 App.tsx isActive lint trap => fixed (plan trap)
