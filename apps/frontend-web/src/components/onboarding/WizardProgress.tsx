@@ -22,6 +22,7 @@ export function WizardProgress({ currentStep, steps }: WizardProgressProps) {
   const { t } = useTranslation('onboarding');
 
   return (
+    // eslint-disable-next-line jsx-a11y/no-redundant-roles -- Safari/VoiceOver drops the implicit list role when list-style is none
     <ol role="list" className="flex items-center justify-center" aria-label={t('wizard.progressLabel')}>
       {steps.map((step, index) => {
         const isCompleted = step.completed;

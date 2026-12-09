@@ -85,6 +85,7 @@ Revert the squash commit on `dev`.
 ## Deviations
 
 - Step 1, after agy diff review r1 F2: the `ol` also gets `role="list"`. Tailwind's preflight sets `list-style: none`, and Safari/VoiceOver then drops the implicit list role. Markup and attributes only, no visual change; the test's `getByRole('list')` still passes.
+  The redundant role trips `jsx-a11y/no-redundant-roles` (blocking lint in CI), so the line carries a one-line `eslint-disable-next-line` with that reason. `npm run lint` → 0 errors after the change.
 
 ### Evidence
 
