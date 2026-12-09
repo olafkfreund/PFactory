@@ -163,3 +163,7 @@ Revert the squash commit on `dev`. The broken trigger comes back.
 - agy-plan r1 F4 wrong _build_review_comment_body range; helpers left unused => fixed (plan)
 - agy-plan r1 F5 dead review types and IPC constants omitted => fixed (plan)
 - agy-plan r1 F6 App.tsx isActive lint trap => fixed (plan trap)
+- claude-diff r1: 3 findings
+- claude-diff r1 F1 the frontend approve/merge/comment/assign adapters now have no UI caller => rejected: kept on purpose by the plan; bringing back manual Approve/Merge is a separate feature
+- claude-diff r1 F2 pt-BR has fewer keys than en and fr (readiness.*, loading.*) => rejected: already on dev, outside #1160
+- claude-diff r1 F3 saved review files stay on disk, unread => rejected: harmless; the spec scopes out data cleanup
