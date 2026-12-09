@@ -31,15 +31,15 @@ PFactory, branch `fix/1113-scan-code-placeholder`, base `dev`. Step 1 is handed 
 
 - **Owner decision (2026-12-09):** narrow exemption, inside code spans only, for the dot-delimited form only.
 - In `apps/backend/plan/detect/content_scan.py`, add these three private names (not in `__all__`):
-  - `_CODE_SPAN_RE = re.compile(r"```.*?```|`[^`\n]*`", re.DOTALL)`. Fences come first. Only closed spans count.
-  - `_DOTTED_ROLE_TAG_RE = re.compile(r"\.<\s*system\s*>\.", re.IGNORECASE)`.
+  - `_CODE_SPAN_RE = re.compile(r"^```[^\n]*\n.*?^```|(?<!`)`[^`\n]+`(?!`)", re.DOTALL | re.MULTILINE)`. Fences come first. A fence's opening and closing backticks each sit at the start of a line. An inline span is non-empty and has no backtick directly next to it. Only closed spans count.
+  - `_DOTTED_ROLE_TAG_RE = re.compile(r"(?<=\w)\.<\s*system\s*>\.(?=\w)", re.IGNORECASE)`. A word character must touch each dot.
   - `_mask_code_placeholders(text: str) -> str`. It uses `_CODE_SPAN_RE.sub` with a function that returns `_DOTTED_ROLE_TAG_RE.sub(".SYSTEM_PLACEHOLDER.", m.group(0))`.
 - `scan_text` keeps its signature and return value. After the empty check, it sets `masked = _mask_code_placeholders(text)` and runs every pattern over `masked`.
 - Add one comment line next to the angle-bracket `system` pattern (line 32): the dot-delimited form inside a closed code span is masked first (#1113, owner decision 2026-12-09), because it is Nix identifier syntax, not a role tag.
 - **Docs:**
   - `guides/agent-handoff.md:94-96`: replace the paragraph with: "A literal `&lt;system&gt;` in plain text is flagged. Inside a code span or fenced block, the Nix placeholder written as part of a dotted name (`packages.&lt;system&gt;.x`) is accepted. `${system}` is always fine."
-  - `.claude/skills/handover-to-pfactory/SKILL.md:145-146`: same meaning, in one sentence.
-  - `CHANGELOG.md` under `## Unreleased`: add a `### Fixed` subsection above the existing `### Documentation` if there is none, with one line: `- **intake scan (#1113):** the Nix placeholder `packages.&lt;system&gt;.x` inside a code span no longer flags a plan; bare `&lt;system&gt;` text still does.`
+  - `.claude/skills/handover-to-pfactory/SKILL.md:145-146`: same meaning, in one sentence that contains the words "dotted name".
+  - `CHANGELOG.md` under `## Unreleased`: delete the existing #1113 bullet under `### Documentation` (it says the scanner is unchanged), and drop that heading if it is left empty. Add a `### Bug Fixes` subsection (the heading this file uses), with one line: `- **intake scan (#1113):** the Nix placeholder `packages.&lt;system&gt;.x` inside a code span no longer flags a plan; bare `&lt;system&gt;` text still does.`
 
 ## Done when
 
@@ -63,6 +63,9 @@ PFactory, branch `fix/1113-scan-code-placeholder`, base `dev`. Step 1 is handed 
        - an inline span holding only `&lt;system&gt;`;
        - `packages.&lt;system&gt;.x` with no backticks;
        - an unclosed fence (three backticks, newline, `packages.&lt;system&gt;.x`, no closing fence);
+       - prose between two mid-line triple-backtick markers: `see ` + three backticks + blank line + `packages.&lt;system&gt;.x` + blank line + three backticks + ` here`;
+       - an inline span holding `.&lt;system&gt;.` with no identifier characters around the dots;
+       - three backticks directly followed by `packages.&lt;system&gt;.x` and one backtick, all on one line;
        - an inline span holding `packages.&lt;system&gt;.x` followed by the existing `MALICIOUS_TEXT` constant (do not spell its payload out in a comment).
    - Implement the decisions above.
 
@@ -71,10 +74,10 @@ PFactory, branch `fix/1113-scan-code-placeholder`, base `dev`. Step 1 is handed 
    (cd apps/backend && PYTHONPATH=. /mnt/code/Source-home/GitHub/PFactory/apps/backend/.venv/bin/pytest ../../tests/test_content_trust_routing.py -q)
    /mnt/code/Source-home/GitHub/PFactory/apps/backend/.venv/bin/ruff check --config ruff.toml apps/backend/plan/detect/content_scan.py tests/test_content_trust_routing.py
    /mnt/code/Source-home/GitHub/PFactory/apps/backend/.venv/bin/ruff format --check --config ruff.toml apps/backend/plan/detect/content_scan.py tests/test_content_trust_routing.py
-   grep -n "dotted name" guides/agent-handoff.md; grep -n "#1113" CHANGELOG.md .claude/skills/handover-to-pfactory/SKILL.md
+   grep -n "dotted name" guides/agent-handoff.md && grep -n "dotted name" .claude/skills/handover-to-pfactory/SKILL.md && grep -n "no longer flags a plan" CHANGELOG.md && ! grep -n "scanner is unchanged" CHANGELOG.md
    ```
 
-   Red run: on the unchanged `content_scan.py`, the new O1 cases fail.
+   Red run: on the unchanged `content_scan.py`, the first three O1 cases fail (the `${system}` case already passes).
 
    Deps: none
 
@@ -104,3 +107,9 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 4 findings
+- agy-plan r1 F1 [blocker] O3 grep passes on unchanged dev => fixed (plan: per-file greps for the new wording)
+- agy-plan r1 F2 changelog would contradict itself and uses the wrong heading => fixed (spec and plan: replace the Documentation bullet, use Bug Fixes)
+- agy-plan r1 F3 masking reaches mid-line fences, unbalanced backticks and dots without identifiers => fixed (spec and plan: line-anchored fences, non-adjacent inline spans, word characters around the dots, three new O2 cases)
+- agy-plan r1 F4 red-run claim covers all four O1 cases => fixed (plan: three of four)
