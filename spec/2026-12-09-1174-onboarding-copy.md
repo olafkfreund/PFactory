@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1174
 intent: intent/2026-12-09-1174-onboarding-copy.md
 ---
