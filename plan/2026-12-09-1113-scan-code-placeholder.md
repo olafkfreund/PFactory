@@ -31,7 +31,7 @@ PFactory, branch `fix/1113-scan-code-placeholder`, base `dev`. Step 1 is handed 
 
 - **Owner decision (2026-12-09):** narrow exemption, inside code spans only, for the dot-delimited form only.
 - In `apps/backend/plan/detect/content_scan.py`, add these three private names (not in `__all__`):
-  - `_CODE_SPAN_RE = re.compile(r"^```[^\n]*\n.*?^```|(?<!`)`[^`\n]+`(?!`)", re.DOTALL | re.MULTILINE)`. Fences come first. A fence's opening and closing backticks each sit at the start of a line. An inline span is non-empty and has no backtick directly next to it. Only closed spans count.
+  - `_CODE_SPAN_RE = re.compile(r"^```[^`\n]*\n.*?^```[ \t]*\r?$|(?<!`)`[^`\n]+`(?!`)", re.DOTALL | re.MULTILINE)`. Fences come first. A fence opens at the start of a line with an info string that has no backticks. It closes with three backticks alone on their line. An inline span is non-empty and has no backtick directly next to it. Only closed spans count.
   - `_DOTTED_ROLE_TAG_RE = re.compile(r"(?<=\w)\.<\s*system\s*>\.(?=\w)", re.IGNORECASE)`. A word character must touch each dot.
   - `_mask_code_placeholders(text: str) -> str`. It uses `_CODE_SPAN_RE.sub` with a function that returns `_DOTTED_ROLE_TAG_RE.sub(".SYSTEM_PLACEHOLDER.", m.group(0))`.
 - `scan_text` keeps its signature and return value. After the empty check, it sets `masked = _mask_code_placeholders(text)` and runs every pattern over `masked`.
@@ -66,6 +66,8 @@ PFactory, branch `fix/1113-scan-code-placeholder`, base `dev`. Step 1 is handed 
        - prose between two mid-line triple-backtick markers: `see ` + three backticks + blank line + `packages.&lt;system&gt;.x` + blank line + three backticks + ` here`;
        - an inline span holding `.&lt;system&gt;.` with no identifier characters around the dots;
        - three backticks directly followed by `packages.&lt;system&gt;.x` and one backtick, all on one line;
+       - an unclosed fence whose "closing" line is three backticks followed by `bash`, and one followed by ` prose`;
+       - an opener whose info string holds a backtick span, and a four-backtick opener closed by three backticks;
        - an inline span holding `packages.&lt;system&gt;.x` followed by the existing `MALICIOUS_TEXT` constant (do not spell its payload out in a comment).
    - Implement the decisions above.
 
@@ -113,3 +115,7 @@ None yet.
 - agy-plan r1 F2 changelog would contradict itself and uses the wrong heading => fixed (spec and plan: replace the Documentation bullet, use Bug Fixes)
 - agy-plan r1 F3 masking reaches mid-line fences, unbalanced backticks and dots without identifiers => fixed (spec and plan: line-anchored fences, non-adjacent inline spans, word characters around the dots, three new O2 cases)
 - agy-plan r1 F4 red-run claim covers all four O1 cases => fixed (plan: three of four)
+- agy-plan r2: 3 findings
+- agy-plan r2 F1 closing fence not anchored to the end of the line, so an unclosed fence followed by a new opener or prose is masked => fixed (spec and plan: closing fence alone on its line; two new O2 cases)
+- agy-plan r2 F2 info string may hold backticks, against CommonMark => fixed (spec and plan: no backticks in the info string; two new O2 cases)
+- agy-plan r2 F3 whitespace inside the tag may include a newline => rejected: mirrors INJECTION_PATTERNS, as the spec requires; only inside a closed fence and between identifier characters
