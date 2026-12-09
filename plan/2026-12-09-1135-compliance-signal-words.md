@@ -61,6 +61,7 @@ PFactory, branch `fix/1135-compliance-signal-words`, base `dev`. Step 1 is hande
    ```
    Deps: none
    Traps:
+   - On dev, `ruff check` already reports one I001 (unsorted imports) at `tests/test_compliance_lens.py:14`. Sort that import block (`ruff check --fix --select I001` on that file) so the check passes. The file is in scope.
    - The worktree has no venv. Use `/mnt/code/Source-home/GitHub/PFactory/apps/backend/.venv/bin`.
    - Look up the existing helpers `_plan` and `_run` and how findings expose their id or title (`ComplianceLens` findings) in the test file, and use them. Do not invent new fixtures.
    - The patterns are `(?i)` and wrapped in `\b(...)\b`. Keep that wrapping.
