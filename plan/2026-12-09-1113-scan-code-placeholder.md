@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 1113
 spec: spec/2026-12-09-1113-scan-code-placeholder.md
 coders:
@@ -33,9 +33,11 @@ PFactory, branch `fix/1113-scan-code-placeholder`, base `dev`. Step 1 is handed 
 - In `apps/backend/plan/detect/content_scan.py`, add these three private names (not in `__all__`):
   - `_DOTTED_ROLE_TAG_RE = re.compile(r"(?<=\w)\.<\s*system\s*>\.(?=\w)", re.IGNORECASE | re.ASCII)`, with real angle brackets in the code.
   - `_INLINE_TOKEN_RE = re.compile(r"(?<![`\\])`[^`\s]+`(?!`)")`: a one-token inline span.
-  - `_FENCE_RE = re.compile(r"^ {0,3}(?:> ?)*(`{3,}|~{3,})(.*)$")`: matched on each line, with the line end stripped (`\r\n` or `\n`).
+  - `_FENCE_RE = re.compile(r"^ {0,3}((?:> ?)*)(`{3,}|~{3,})(.*)$")`: matched on each line, with the line end stripped (`\r\n` or `\n`). Group 1 is the blockquote prefix, and its depth is `group(1).count(">")`.
+  - `_QUOTE_RE = re.compile(r"^ {0,3}((?:> ?)*)")`: the blockquote depth of any line.
     - Opener: the info string (group 2) must have no backtick when the fence is backticks.
-    - Closer: same character, length >= the opener's, and group 2 holds only spaces or tabs.
+    - Closer: same blockquote depth as the opener, same character, length >= the opener's, and the tail (group 3) holds only spaces or tabs.
+    - While a fence is open, a line whose depth (`_QUOTE_RE`) is below the opener's ends the fence unclosed. Emit the opener and body unchanged, then process that line as one outside a fence.
   - `_mask_code_placeholders(text: str) -> str`:
     - Walk `text.splitlines(keepends=True)` once, keeping the open fence (character and length) and the body lines collected so far.
     - When a fence closes, mask its body lines with `_DOTTED_ROLE_TAG_RE.sub(".SYSTEM_PLACEHOLDER.", line)`.
@@ -83,6 +85,7 @@ PFactory, branch `fix/1113-scan-code-placeholder`, base `dev`. Step 1 is handed 
        - a backslash-escaped backtick before `x.&lt;system&gt;.y` + backtick;
        - an inline span with a Hangul filler (U+3164) on each side of the dotted tag;
      - O1 also: a `~~~` fence and a blockquoted fence (`> ` prefix) that each hold `packages.&lt;system&gt;.x` are masked;
+     - two blockquote cases that still flag: `> ` + three backticks, newline, `x.&lt;system&gt;.y`, newline, three backticks; and the same with `> ` + three backticks as the last line;
      - `test_scan_text_is_linear`: 13,000 copies of three backticks + `x` + newline, and a 1 MB string of mixed backticks and text, each finish in under 0.5 s (`time.perf_counter`).
        - an inline span holding `packages.&lt;system&gt;.x` followed by the existing `MALICIOUS_TEXT` constant (do not spell its payload out in a comment).
    - Implement the decisions above.
@@ -153,3 +156,7 @@ Revert the squash commit on `dev`. The scanner goes back to flagging every angle
 - claude-diff r1 F3 \w accepts invisible Unicode letters => fixed (spec and plan: re.ASCII; test)
 - claude-diff r1 F4 masking cannot hide another pattern => rejected: informational, no change needed
 - claude-diff r1 F5 whitespace-only tag inside a fence is masked => rejected: accepted in agy-plan r2 F3
+- claude-diff r2: 3 findings
+- claude-diff r2 F1 [blocker] the closer ignores the opener's blockquote depth (the spec requires the same prefix shape) => fixed (plan amended: depth on opener and closer, a shallower line ends the fence unclosed; two O2 cases)
+- claude-diff r2 F2 fences in list items and raw HTML blocks are not modelled => rejected: accepted limit recorded in the spec; only the dotted form is affected
+- claude-diff r2 F3 nothing but the dotted form gets through; linear at about 0.22 s per MB => rejected: informational, no change needed

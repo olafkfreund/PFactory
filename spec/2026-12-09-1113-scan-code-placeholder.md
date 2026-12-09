@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 1113
 intent: intent/2026-12-09-1113-scan-code-placeholder.md
 ---
@@ -17,6 +17,8 @@ In `apps/backend/plan/detect/content_scan.py`:
    - A closer is a later line with the same prefix shape, the same character, at least as many characters, and nothing after them but spaces or tabs.
    - Lines between an opener and its closer are the fence body. A fence with no closer is not code, so nothing in it is masked.
    - Lines indented 4 or more spaces are never fence lines.
+   - The blockquote depth (the number of `>` markers) is part of the prefix. A closer must have the opener's depth. A body line with fewer `>` than the opener ends the blockquote, and with it the fence, unclosed.
+   - **Accepted limits** (owner pre-approval, 2026-12-09): fences inside list items and raw HTML blocks are not modelled, because that would need a full Markdown parser. Only the ASCII dotted form can be masked by mistake there. The scan never misses anything else.
 2. On lines outside fences, an inline span counts only when it is **one token**: a backtick, then 1 or more characters that are neither a backtick nor whitespace, then a backtick. No backtick or backslash may come directly before it, and no backtick directly after it. A span with spaces in it is never masked.
 3. The dotted tag (`_DOTTED_ROLE_TAG_RE`): an ASCII word character, a dot, the angle-bracket `system` tag (optional whitespace inside, as in today's pattern), a dot, then an ASCII word character (`re.ASCII`, case-insensitive). In fence bodies and one-token spans, each match is replaced with `.SYSTEM_PLACEHOLDER.`. Nothing else is changed.
 4. The work is linear in the input size. A test pins it: 13,000 unclosed fence openers and a 1 MB input each scan in well under a second.
