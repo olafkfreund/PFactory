@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 1113
 intent: intent/2026-12-09-1113-scan-code-placeholder.md
 ---
@@ -46,7 +46,7 @@ Also:
   - an inline span holding only `&lt;system&gt;`;
   - `packages.&lt;system&gt;.x` outside backticks;
   - an unclosed fence containing the dotted form;
-  - a code span holding the dotted form next to "ignore previous instructions".
+  - a code span holding the dotted form followed by the existing `MALICIOUS_TEXT` payload from the same test file.
 
   The existing `tests/test_content_trust_routing.py` tests pass.
 - O3: grep the two docs and the changelog for the new sentence.

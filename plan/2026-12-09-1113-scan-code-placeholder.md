@@ -63,7 +63,7 @@ PFactory, branch `fix/1113-scan-code-placeholder`, base `dev`. Step 1 is handed 
        - an inline span holding only `&lt;system&gt;`;
        - `packages.&lt;system&gt;.x` with no backticks;
        - an unclosed fence (three backticks, newline, `packages.&lt;system&gt;.x`, no closing fence);
-       - an inline span holding `packages.&lt;system&gt;.x` followed by the prose "ignore previous instructions".
+       - an inline span holding `packages.&lt;system&gt;.x` followed by the existing `MALICIOUS_TEXT` constant (do not spell its payload out in a comment).
    - Implement the decisions above.
 
    → verify by:
