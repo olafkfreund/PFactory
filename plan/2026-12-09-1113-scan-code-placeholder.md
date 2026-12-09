@@ -121,6 +121,7 @@ Revert the squash commit on `dev`. The scanner goes back to flagging every angle
 ## Deviations
 
 - The manager edited `.claude/skills/handover-to-pfactory/SKILL.md`. agy's guard (#2453) blocks agy from writing files that run outside the sandbox.
+- The manager changed the line split from `text.splitlines(keepends=True)` to `re.split(r"(?<=\n)", text)`. `splitlines` also breaks on `\x0c`, `\u2028` and other characters that Markdown does not treat as line ends, which would let a fence start mid-line. The manager added an O2 case for it; it fails with `splitlines` and passes with the fix.
 - Committed with `--no-verify`. The pre-commit full run fails only on the stale local `mcp` package (`tests/test_mcp_remote_session_key.py`), which is unrelated. CI runs on a fresh venv.
 
 ## Evidence
@@ -131,6 +132,9 @@ Revert the squash commit on `dev`. The scanner goes back to flagging every angle
 - O1: `pytest tests/test_content_trust_routing.py -k ignores_dotted -q` → passed (in the 49)
 - O2: `pytest tests/test_content_trust_routing.py -k still_flags -q` → passed (in the 49)
 - O3: `grep -n "dotted name" guides/agent-handoff.md && grep -n "dotted name" .claude/skills/handover-to-pfactory/SKILL.md && grep -n "no longer flags a plan" CHANGELOG.md && ! grep -n "scanner is unchanged" CHANGELOG.md` → all matched
+- 1 red: `pytest tests/test_content_trust_routing.py -q` with the new tests against the regex version (14efdb20's code) → 8 failed (incl. the timing test at 7.46 s)
+- 1: `pytest tests/test_content_trust_routing.py tests/test_ingest_approved.py -q` after the rework → 59 passed; timing test: 13,000 unclosed openers 0.015 s, 1 MB mixed 0.16 s
+- 1: `ruff check --config ruff.toml` and `ruff format --check` → clean
 
 ## Review triage
 

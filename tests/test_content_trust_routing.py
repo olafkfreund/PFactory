@@ -13,6 +13,7 @@ Covers:
 from __future__ import annotations
 
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -101,6 +102,11 @@ def test_scan_text_flags_injection_payloads() -> None:
         ),
         pytest.param("`packages.<SYSTEM>.x`", id="inline-uppercase"),
         pytest.param("`packages.${system}.factory-cli`", id="inline-interpolated"),
+        pytest.param("~~~\npackages.<system>.x\n~~~", id="tilde-fenced-dotted"),
+        pytest.param(
+            "> ```\n> packages.<system>.x\n> ```",
+            id="blockquote-fenced-dotted",
+        ),
     ],
 )
 def test_scan_text_ignores_dotted_system_placeholder_in_code(text: str) -> None:
@@ -124,11 +130,44 @@ def test_scan_text_ignores_dotted_system_placeholder_in_code(text: str) -> None:
         pytest.param("```\npackages.<system>.x\n``` prose", id="closing-fence-with-prose"),
         pytest.param("```nix `info`\npackages.<system>.x\n```", id="info-string-with-backticks"),
         pytest.param("````\npackages.<system>.x\n```", id="four-backtick-opener"),
+        pytest.param("`a\nb` x.<system>.y `c`", id="inline-span-across-newline"),
+        pytest.param(
+            "  ```\ncode\n```\nx.<system>.y\n```\n```",
+            id="indented-fence-opener",
+        ),
+        pytest.param(
+            "~~~\n```\n~~~\nx.<system>.y\n```\n```",
+            id="tilde-fence-holding-backticks",
+        ),
+        pytest.param(r"\`x.<system>.y`", id="escaped-backtick"),
+        pytest.param("`\u3164.<system>.\u3164`", id="hangul-filler-word-chars"),
+        pytest.param(
+            "text\x0c```\nx.<system>.y\n\u2028```\n",
+            id="non-newline-line-breaks-are-not-line-starts",
+        ),
         pytest.param("`packages.<system>.x`\n\n" + MALICIOUS_TEXT, id="dotted-plus-malicious"),
     ],
 )
 def test_scan_text_still_flags_other_system_tags(text: str) -> None:
     assert scan_text(text)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param("```x\n" * 13_000, id="unclosed-fences"),
+        pytest.param(
+            "prose `packages.<system>.x` and ``double`` and `a b` text\n" * 18_500,
+            id="one-mb-mixed",
+        ),
+    ],
+)
+def test_scan_text_is_linear(payload: str) -> None:
+    start = time.perf_counter()
+    result = scan_text(payload)
+    elapsed = time.perf_counter() - start
+    assert result == []
+    assert elapsed < 0.5, f"scan_text took {elapsed:.3f}s"
 
 
 def test_route_tier_injection_flag_forces_hard() -> None:
