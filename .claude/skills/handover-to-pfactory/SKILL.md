@@ -142,7 +142,8 @@ See `guides/agent-handoff.md`.
   ships is provably the work that was approved.
 - Untrusted intake (GitHub issue and discussion bodies; a spec-kit workspace's spec file,
   or its plan or tasks file when no spec exists; approved intent/spec/plan artifacts) is
-  scanned for prompt-injection payloads; a match forces the hard tier and human review. A literal `<system>` matches even in a code span, so write
-  the Nix placeholder as `packages.${system}.x`, not `packages.<system>.x`. Text sent
+  scanned for prompt-injection payloads; a match forces the hard tier and human review. A literal `<system>` in plain text is flagged, but a
+  dotted name such as `packages.<system>.x` inside a code span or fenced block is accepted;
+  `${system}` is always fine. Text sent
   through `plan_ingest` is trusted and is not scanned.
 - Pair with `/pfactory-watch` to poll a long-running session through its gates.

@@ -91,11 +91,44 @@ def test_scan_text_flags_injection_payloads() -> None:
     assert scan_text(PLAN_TEXT) == []
 
 
-def test_scan_text_flags_angle_bracket_system_placeholder() -> None:
-    # Pins today's behaviour (#1113): the Nix placeholder matches the role-tag pattern even
-    # inside a code span. Changing the scanner is an owner decision; update this test with it.
-    assert scan_text("`packages.<system>.factory-cli`")
-    assert scan_text("`packages.${system}.factory-cli`") == []
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("`packages.<system>.factory-cli`", id="inline-dotted"),
+        pytest.param(
+            "```\nnix build .#packages.<system>.default\n```",
+            id="fenced-dotted",
+        ),
+        pytest.param("`packages.<SYSTEM>.x`", id="inline-uppercase"),
+        pytest.param("`packages.${system}.factory-cli`", id="inline-interpolated"),
+    ],
+)
+def test_scan_text_ignores_dotted_system_placeholder_in_code(text: str) -> None:
+    assert scan_text(text) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("See <system> in prose.", id="bare-in-prose"),
+        pytest.param("`<system>`", id="inline-bare"),
+        pytest.param("packages.<system>.x", id="unquoted-dotted"),
+        pytest.param("```\npackages.<system>.x", id="unclosed-fence"),
+        pytest.param(
+            "see ```\n\npackages.<system>.x\n\n``` here",
+            id="midline-fences",
+        ),
+        pytest.param("`.<system>.`", id="dots-without-identifiers"),
+        pytest.param("```packages.<system>.x`", id="unbalanced-backticks"),
+        pytest.param("```\npackages.<system>.x\n```bash", id="closing-fence-with-lang"),
+        pytest.param("```\npackages.<system>.x\n``` prose", id="closing-fence-with-prose"),
+        pytest.param("```nix `info`\npackages.<system>.x\n```", id="info-string-with-backticks"),
+        pytest.param("````\npackages.<system>.x\n```", id="four-backtick-opener"),
+        pytest.param("`packages.<system>.x`\n\n" + MALICIOUS_TEXT, id="dotted-plus-malicious"),
+    ],
+)
+def test_scan_text_still_flags_other_system_tags(text: str) -> None:
+    assert scan_text(text)
 
 
 def test_route_tier_injection_flag_forces_hard() -> None:

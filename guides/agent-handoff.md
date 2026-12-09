@@ -91,9 +91,9 @@ file; without that the tasks file), and approved intent/spec/plan artifacts sent
 is trusted and is not scanned. A match flags the plan and forces the hard tier, so a human
 has to review it.
 
-A literal `<system>` matches even inside a code span. That catches the Nix flake
-placeholder `packages.<system>.x`. In intent, spec and plan files write `${system}`
-instead.
+A literal `<system>` in plain text is flagged. Inside a code span or fenced block, the Nix
+placeholder written as part of a dotted name (`packages.<system>.x`) is accepted. `${system}`
+is always fine.
 
 ## What you get back
 

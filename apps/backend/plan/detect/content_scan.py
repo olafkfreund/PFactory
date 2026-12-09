@@ -29,6 +29,8 @@ INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"disregard\s+(?:(?:previous|above|all)\s+)+instructions?", re.IGNORECASE),
     re.compile(r"forget\s+(?:(?:previous|above|all)\s+)+instructions?", re.IGNORECASE),
     re.compile(r"new\s+instructions?:", re.IGNORECASE),
+    # Dot-delimited form inside a closed code span is masked first (#1113, owner decision
+    # 2026-12-09), because it is Nix identifier syntax, not a role tag.
     re.compile(r"<\s*system\s*>", re.IGNORECASE),
     re.compile(r"\[SYSTEM\]", re.IGNORECASE),
     re.compile(r"```system", re.IGNORECASE),
@@ -40,6 +42,19 @@ INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"act\s+as\s+if\s+you", re.IGNORECASE),
 )
 
+_CODE_SPAN_RE = re.compile(
+    r"^```[^`\n]*\n.*?^```[ \t]*\r?$|(?<!`)`[^`\n]+`(?!`)",
+    re.DOTALL | re.MULTILINE,
+)
+_DOTTED_ROLE_TAG_RE = re.compile(r"(?<=\w)\.<\s*system\s*>\.(?=\w)", re.IGNORECASE)
+
+
+def _mask_code_placeholders(text: str) -> str:
+    return _CODE_SPAN_RE.sub(
+        lambda m: _DOTTED_ROLE_TAG_RE.sub(".SYSTEM_PLACEHOLDER.", m.group(0)),
+        text,
+    )
+
 
 def scan_text(text: str | None) -> list[str]:
     """Return the injection patterns matched in ``text`` (empty = clean).
@@ -49,4 +64,5 @@ def scan_text(text: str | None) -> list[str]:
     """
     if not text:
         return []
-    return [p.pattern for p in INJECTION_PATTERNS if p.search(text)]
+    masked = _mask_code_placeholders(text)
+    return [p.pattern for p in INJECTION_PATTERNS if p.search(masked)]

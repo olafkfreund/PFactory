@@ -2,12 +2,9 @@
 
 ## Unreleased
 
-### Documentation
+### Bug Fixes
 
-- **intake scan (#1113):** the agent handoff guide and the handover skill say that a literal
-  `<system>` in untrusted intake (for example the Nix placeholder
-  `packages.<system>.x`) is flagged for human review, and that `${system}` is the
-  spelling to use. A test pins that behaviour. The scanner is unchanged.
+- **intake scan (#1113):** the Nix placeholder `packages.<system>.x` inside a code span no longer flags a plan; bare `<system>` text still does.
 
 ## 0.9.8 — QA seeded with a different model than coding (2026-11-25)
 
