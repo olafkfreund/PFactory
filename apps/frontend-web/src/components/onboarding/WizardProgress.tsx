@@ -22,7 +22,7 @@ export function WizardProgress({ currentStep, steps }: WizardProgressProps) {
   const { t } = useTranslation('onboarding');
 
   return (
-    <ol className="flex items-center justify-center" aria-label={t('wizard.progressLabel')}>
+    <ol role="list" className="flex items-center justify-center" aria-label={t('wizard.progressLabel')}>
       {steps.map((step, index) => {
         const isCompleted = step.completed;
         const isCurrent = index === currentStep;

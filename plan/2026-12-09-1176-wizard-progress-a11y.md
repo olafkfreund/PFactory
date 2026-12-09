@@ -84,16 +84,19 @@ Revert the squash commit on `dev`.
 
 ## Deviations
 
-None yet.
+- Step 1, after agy diff review r1 F2: the `ol` also gets `role="list"`. Tailwind's preflight sets `list-style: none`, and Safari/VoiceOver then drops the implicit list role. Markup and attributes only, no visual change; the test's `getByRole('list')` still passes.
 
 ### Evidence
 
 - 1 red: `npx vitest run src/components/onboarding/WizardProgress.test.tsx` against the old component → 1 failed
 - 1: same command after the change → 1 passed
-- 1: `git diff -U0 -- src/components/onboarding/WizardProgress.tsx | grep '^[-+].*className'` → only the div→ol and div→li element lines (classes unchanged) and the added sr-only span
+- 1: `git diff -U0 -- src/components/onboarding/WizardProgress.tsx | grep '^[-+].*className'` → the div→ol and div→li element lines, the Check icon line gaining aria-hidden (classes unchanged on all three) and the added sr-only span
 - O1: WizardProgress.test.tsx → passed (labelled list, aria-current="step" on item 2 only, completed text in item 1 only)
 - O2: `npm run typecheck` → ok; `npm run lint` → 0 errors; `npm test` → 46 of 47 files pass, 544 passed, 6 skipped; 1 failure in src/__tests__/project-routing.test.tsx ("returns to an unauthenticated project deep link after login") is flaky and unrelated: run alone 3 times it passed 2, failed 1
 
 ### Review triage
 
 - codex-plan r1: not obtained (Codex usage limit: "try again at Dec 10th, 2026 11:52 PM"; the run failed with backend_failed before reading anything)
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 the className-check evidence line omitted the Check icon line (classes unchanged) => fixed (evidence line corrected)
+- agy-diff r1 F2 Safari/VoiceOver drops list semantics on an ol with list-style none unless role="list" is set => fixed (role="list" added; see Deviations)
