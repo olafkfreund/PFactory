@@ -125,6 +125,7 @@ Revert the squash commit on `dev`. The scanner goes back to flagging every angle
 
 - The manager edited `.claude/skills/handover-to-pfactory/SKILL.md`. agy's guard (#2453) blocks agy from writing files that run outside the sandbox.
 - The manager changed the line split from `text.splitlines(keepends=True)` to `re.split(r"(?<=\n)", text)`. `splitlines` also breaks on `\x0c`, `\u2028` and other characters that Markdown does not treat as line ends, which would let a fence start mid-line. The manager added an O2 case for it; it fails with `splitlines` and passes with the fix.
+- The Decisions still say "three private names" and "walk `text.splitlines(keepends=True)`". The code has four names (`_QUOTE_RE` was added in round 3) and splits on `\n` only, as recorded above. The behaviour matches the amended rules.
 - Committed with `--no-verify`. The pre-commit full run fails only on the stale local `mcp` package (`tests/test_mcp_remote_session_key.py`), which is unrelated. CI runs on a fresh venv.
 
 ## Evidence
@@ -162,3 +163,7 @@ Revert the squash commit on `dev`. The scanner goes back to flagging every angle
 - claude-diff r2 F1 [blocker] the closer ignores the opener's blockquote depth (the spec requires the same prefix shape) => fixed (plan amended: depth on opener and closer, a shallower line ends the fence unclosed; two O2 cases)
 - claude-diff r2 F2 fences in list items and raw HTML blocks are not modelled => rejected: accepted limit recorded in the spec; only the dotted form is affected
 - claude-diff r2 F3 nothing but the dotted form gets through; linear at about 0.22 s per MB => rejected: informational, no change needed
+- claude-diff r3: 3 findings
+- claude-diff r3 F1 plan wording: three names and splitlines => fixed (recorded under Deviations)
+- claude-diff r3 F2 lists and raw HTML still masked => rejected: accepted limit in the spec
+- claude-diff r3 F3 some earlier probes are code in CommonMark after all => rejected: informational, the code is correct
