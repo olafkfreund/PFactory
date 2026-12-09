@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 1113
 intent: intent/2026-12-09-1113-scan-code-placeholder.md
 ---
@@ -12,8 +12,8 @@ intent: intent/2026-12-09-1113-scan-code-placeholder.md
 
 In `apps/backend/plan/detect/content_scan.py`:
 
-1. Add a private `_CODE_SPAN_RE` that matches either a closed fenced block (three backticks, anything non-greedy, three backticks; DOTALL) or an inline span (one backtick, then no backtick or newline, then one backtick). Fences come first in the alternation.
-2. Add a private `_DOTTED_ROLE_TAG_RE`, case-insensitive: a dot, the angle-bracket `system` tag (optional whitespace inside the brackets, as in today's pattern), then a dot.
+1. Add a private `_CODE_SPAN_RE` that matches either a closed fenced block or an inline span. A fenced block has its opening and closing three backticks each at the start of a line (MULTILINE and DOTALL, non-greedy). An inline span is one backtick, then at least one character that is not a backtick or newline, then one backtick, with no backtick directly before or after it. Fences come first in the alternation.
+2. Add a private `_DOTTED_ROLE_TAG_RE`, case-insensitive: a word character, a dot, the angle-bracket `system` tag (optional whitespace inside the brackets, as in today's pattern), a dot, then a word character. The tag is part of an identifier such as `packages.&lt;system&gt;.x`.
 3. Add a private `_mask_code_placeholders(text)`. Inside each `_CODE_SPAN_RE` match, it replaces each `_DOTTED_ROLE_TAG_RE` match with `.SYSTEM_PLACEHOLDER.`, and leaves all other text unchanged.
 4. `scan_text` runs the patterns over `_mask_code_placeholders(text)` instead of `text`. Its return value and signature do not change.
 5. Update the module comment: one line saying the dot-delimited code-span form is exempt (#1113, owner decision), plus the reason.
@@ -22,7 +22,7 @@ Also:
 
 - In `tests/test_content_trust_routing.py:94-98`, change the pinning test to the new behaviour and add the O2 cases.
 - `guides/agent-handoff.md:94-96` and `.claude/skills/handover-to-pfactory/SKILL.md:145-146` now say that `packages.&lt;system&gt;.x` in a code span is accepted, that bare `&lt;system&gt;` text is still flagged, and that `${system}` remains fine.
-- Add one `CHANGELOG.md` line under `## Unreleased`.
+- In `CHANGELOG.md` under `## Unreleased`, replace the existing #1113 `### Documentation` bullet, which says the scanner is unchanged, with a `### Bug Fixes` bullet describing the new rule.
 
 ## Alternatives rejected
 
