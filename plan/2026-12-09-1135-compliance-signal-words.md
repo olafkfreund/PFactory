@@ -49,9 +49,9 @@ PFactory, branch `fix/1135-compliance-signal-words`, base `dev`. Step 1 is hande
 ## Steps
 
 1. Add the tests to `tests/test_compliance_lens.py` and run them red. Then change the two patterns in `apps/backend/plan/review/lenses/compliance.py`.
-   - New test `test_everyday_words_are_not_personal_data_signals`, parametrised over "prints an error message on bad input", "the output matches the spec", "uses regex matching to split words" and "pattern matching over file names". For each, `processes_personal_data(_plan(title="Word counter CLI", description=text, criteria=[]))` is False, and `_run(...)` has no finding whose id or title mentions profiling, user contact, age or jurisdiction.
-   - New test `test_wordfreq_cli_has_no_blocking_compliance_finding` with the text "A stdlib CLI that counts word frequencies in a text file, prints an error message on bad input, and the output matches the golden file." The lens returns no blocking finding.
-   - New test `test_people_messaging_and_matching_still_count`, parametrised over "users can send messages to other users", "a matching algorithm suggests partners" and "chat with their matches". `processes_personal_data` is True.
+   - New test `test_everyday_words_are_not_personal_data_signals`, parametrised over "prints an error message on bad input", "the output matches the spec", "uses regex matching to split words" and "pattern matching over file names". For each, `processes_personal_data(_plan(title="Word counter CLI", description=text, criteria=[]))` is False, and `_run(...)` has no finding whose title (`Finding.title`; see the existing `_titles(score)` helper) mentions profiling, user contact, age or jurisdiction.
+   - New test `test_wordfreq_cli_has_no_blocking_compliance_finding` with the text "A stdlib CLI that counts word frequencies in a text file, prints an error message on bad input, and the output matches the golden file." With `title="Word counter CLI"` and `criteria=[]`, the lens returns no blocking finding.
+   - New test `test_people_messaging_and_matching_still_count`, parametrised over "users can send messages to other users", "a matching algorithm suggests partners" and "view their matches" (no `chat`, so the profiling pattern is what fires). Each is built with `title="Word counter CLI"`. `processes_personal_data` is True, and `detect_data_classes(...)` contains `"profiling"` for the two matching texts and `"user-contact"` for the messaging one.
 
    → verify by:
    ```bash
@@ -64,6 +64,7 @@ PFactory, branch `fix/1135-compliance-signal-words`, base `dev`. Step 1 is hande
    - On dev, `ruff check` already reports one I001 (unsorted imports) at `tests/test_compliance_lens.py:14`. Sort that import block (`ruff check --fix --select I001` on that file) so the check passes. The file is in scope.
    - The worktree has no venv. Use `/mnt/code/Source-home/GitHub/PFactory/apps/backend/.venv/bin`.
    - Look up the existing helpers `_plan` and `_run` and how findings expose their id or title (`ComplianceLens` findings) in the test file, and use them. Do not invent new fixtures.
+   - `_plan()` defaults to `title="MyFriends mobile app"`, which trips `_STORE_RE`. Always pass a neutral title in the new tests.
    - The patterns are `(?i)` and wrapped in `\b(...)\b`. Keep that wrapping.
    - Do not edit `tests/test_compliance_contract.py` or the existing tests. They prove O2.
 
@@ -86,3 +87,9 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 4 findings
+- agy-plan r1 F1 positive case with chat cannot prove the profiling pattern => fixed (plan: view their matches, assert the profiling class)
+- agy-plan r1 F2 default MyFriends mobile app title adds a store finding => fixed (plan: neutral title in all new tests)
+- agy-plan r1 F3 findings expose title, not id => fixed (plan: use Finding.title and _titles)
+- agy-plan r1 F4 matching users overlaps two alternatives => rejected: benign flat alternation, no behaviour difference
