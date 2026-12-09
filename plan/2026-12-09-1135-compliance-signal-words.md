@@ -84,7 +84,7 @@ Revert the squash commit on `dev`.
 
 - Committed with `--no-verify`. The pre-commit full test run failed only in `tests/test_mcp_remote_session_key.py`, which also fails on untouched dev in this checkout (4 failed, `Server.__init__() got an unexpected keyword argument 'on_list_tools'`): the local venv has a stale `mcp` package. ruff and the ratchet passed in the hook, and CI runs the full suite.
 
-- After the diff review: added three narrow contact alternatives (`message each other`, `message (other) users/people/members/friends`, `messaging app/feature/platform`) and two profiling alternatives (`mutual matches`, `match(es) you with` followed by users, people, members, friends or someone), with five positive and two negative test cases. The spec says the common social phrasing still counts, and the reviewer showed these forms were lost. Each new alternative needs a people, app or feature context. Diff review r2 caught two looser first versions (`matches you with` on its own, and `messaging platform`), which were narrowed before merge.
+- After the diff review: added three narrow contact alternatives (`message each other`, `message (other) users/people/members/friends`, `messaging app/feature`) and two profiling alternatives (`mutual matches`, `match(es) you with` followed by users, people, members, friends or someone), with five positive and two negative test cases. The spec says the common social phrasing still counts, and the reviewer showed these forms were lost. Each new alternative needs a people, app or feature context. Diff review r2 caught two looser first versions (`matches you with` on its own, and `messaging platform`), which were narrowed before merge.
 
 ## Evidence
 
@@ -113,3 +113,7 @@ Revert the squash commit on `dev`.
 - claude-diff r2 F4 "message users when the build fails" counts as contact => rejected: borderline, errs toward review
 - claude-diff r2 F5 "error message to users" still counts as contact (from the approved spec alternatives) => deferred: #1180
 - claude-diff r2 F6 evidence bullet out of order => fixed (moved)
+- claude-diff r3: 3 findings
+- claude-diff r3 F1 deviation still lists messaging platform => fixed (text)
+- claude-diff r3 F2 "message users when the build fails" counts as contact => rejected: borderline, errs toward review (as r2 F4)
+- claude-diff r3 F3 "error message to users" counts as contact => deferred: #1180
