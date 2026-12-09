@@ -1,4 +1,3 @@
-import { useCallback } from 'react';
 import { GitPullRequest, RefreshCw, ExternalLink, Settings } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useProjectStore } from '../../stores/project-store';
@@ -60,7 +59,7 @@ function EmptyState({ message }: { message: string }) {
   );
 }
 
-export function GitHubPRs({ onOpenSettings, isActive = false }: GitHubPRsProps) {
+export function GitHubPRs({ onOpenSettings, isActive: _isActive = false }: GitHubPRsProps) {
   const { t } = useTranslation('common');
   const projects = useProjectStore((state) => state.projects);
   const selectedProjectId = useProjectStore((state) => state.selectedProjectId);
@@ -72,33 +71,13 @@ export function GitHubPRs({ onOpenSettings, isActive = false }: GitHubPRsProps) 
     isInitialLoading,
     error,
     selectedPRNumber,
-    reviewResult,
-    reviewProgress,
-    isReviewing,
     selectPR,
-    runReview,
-    runFollowupReview,
-    checkNewCommits,
-    cancelReview,
-    postReview,
-    postComment,
-    approvePR,
-    mergePR,
-    assignPR,
     refresh,
     isConnected,
     repoFullName,
-    getReviewStateForPR,
   } = useGitHubPRs(selectedProject?.id);
 
   const selectedPR = prs.find(pr => pr.number === selectedPRNumber);
-
-  // Get previousResult and newCommitsCheck for follow-up review continuity
-  const selectedPRReviewState = selectedPRNumber
-    ? getReviewStateForPR(selectedPRNumber)
-    : null;
-  const previousReviewResult = selectedPRReviewState?.previousResult ?? null;
-  const storedNewCommitsCheck = selectedPRReviewState?.newCommitsCheck ?? null;
 
   // PR filtering
   const {
@@ -107,74 +86,9 @@ export function GitHubPRs({ onOpenSettings, isActive = false }: GitHubPRsProps) 
     filters,
     setSearchQuery,
     setContributors,
-    setStatuses,
     clearFilters,
     hasActiveFilters,
-  } = usePRFiltering(prs, getReviewStateForPR);
-
-  const handleRunReview = useCallback(() => {
-    if (selectedPRNumber) {
-      runReview(selectedPRNumber);
-    }
-  }, [selectedPRNumber, runReview]);
-
-  const handleRunFollowupReview = useCallback(() => {
-    if (selectedPRNumber) {
-      runFollowupReview(selectedPRNumber);
-    }
-  }, [selectedPRNumber, runFollowupReview]);
-
-  const handleCheckNewCommits = useCallback(async () => {
-    if (selectedPRNumber) {
-      return await checkNewCommits(selectedPRNumber);
-    }
-    return { hasNewCommits: false, newCommitCount: 0 };
-  }, [selectedPRNumber, checkNewCommits]);
-
-  const handleCancelReview = useCallback(() => {
-    if (selectedPRNumber) {
-      cancelReview(selectedPRNumber);
-    }
-  }, [selectedPRNumber, cancelReview]);
-
-  const handlePostReview = useCallback(async (selectedFindingIds?: string[]): Promise<boolean> => {
-    if (selectedPRNumber && reviewResult) {
-      return await postReview(selectedPRNumber, selectedFindingIds);
-    }
-    return false;
-  }, [selectedPRNumber, reviewResult, postReview]);
-
-  const handlePostComment = useCallback(async (body: string) => {
-    if (selectedPRNumber) {
-      await postComment(selectedPRNumber, body);
-    }
-  }, [selectedPRNumber, postComment]);
-
-  const handleApprovePR = useCallback(async (body: string): Promise<boolean> => {
-    if (selectedPRNumber) {
-      return await approvePR(selectedPRNumber, body);
-    }
-    return false;
-  }, [selectedPRNumber, approvePR]);
-
-  const handleMergePR = useCallback(async (mergeMethod?: 'merge' | 'squash' | 'rebase') => {
-    if (selectedPRNumber) {
-      await mergePR(selectedPRNumber, mergeMethod);
-    }
-  }, [selectedPRNumber, mergePR]);
-
-  const handleAssignPR = useCallback(async (username: string) => {
-    if (selectedPRNumber) {
-      await assignPR(selectedPRNumber, username);
-    }
-  }, [selectedPRNumber, assignPR]);
-
-  const handleGetLogs = useCallback(async () => {
-    if (selectedProjectId && selectedPRNumber) {
-      return await window.API.github.getPRLogs(selectedProjectId, selectedPRNumber);
-    }
-    return null;
-  }, [selectedProjectId, selectedPRNumber]);
+  } = usePRFiltering(prs);
 
   // Initial loading state - show while first connection check is in progress
   if (isInitialLoading) {
@@ -242,7 +156,6 @@ export function GitHubPRs({ onOpenSettings, isActive = false }: GitHubPRsProps) 
               hasActiveFilters={hasActiveFilters}
               onSearchChange={setSearchQuery}
               onContributorsChange={setContributors}
-              onStatusesChange={setStatuses}
               onClearFilters={clearFilters}
             />
             <PRList
@@ -250,32 +163,13 @@ export function GitHubPRs({ onOpenSettings, isActive = false }: GitHubPRsProps) 
               selectedPRNumber={selectedPRNumber}
               isLoading={isLoading}
               error={error}
-              getReviewStateForPR={getReviewStateForPR}
               onSelectPR={selectPR}
             />
           </div>
         }
         rightPanel={
           selectedPR ? (
-            <PRDetail
-              pr={selectedPR}
-              reviewResult={reviewResult}
-              previousReviewResult={previousReviewResult}
-              reviewProgress={reviewProgress}
-              isReviewing={isReviewing}
-              initialNewCommitsCheck={storedNewCommitsCheck}
-              isActive={isActive}
-              onRunReview={handleRunReview}
-              onRunFollowupReview={handleRunFollowupReview}
-              onCheckNewCommits={handleCheckNewCommits}
-              onCancelReview={handleCancelReview}
-              onPostReview={handlePostReview}
-              onPostComment={handlePostComment}
-              onApprovePR={handleApprovePR}
-              onMergePR={handleMergePR}
-              onAssignPR={handleAssignPR}
-              onGetLogs={handleGetLogs}
-            />
+            <PRDetail pr={selectedPR} />
           ) : (
             <EmptyState message={t('prReview.selectPRToView')} />
           )
