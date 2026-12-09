@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 1160
 intent: intent/2026-12-09-1160-remove-pr-review-trigger.md
 ---
@@ -22,7 +22,8 @@ Option (a) from the #1160 intent: delete the AI-review feature end to end. Resul
 - Tests:
   - trim the review classes and the `pr_review_service` reset from `tests/test_pr_endpoints.py`;
   - delete the `pr_review` lease test in `apps/web-server/tests/test_run_leases_routes.py`;
-  - remove `pr_review_service.py` from the tuple in `apps/web-server/tests/test_project_env_allowlist.py`.
+  - remove `pr_review_service.py` from the tuple in `apps/web-server/tests/test_project_env_allowlist.py`;
+  - delete `test_env_file_cannot_restore_a_stripped_name` in `tests/test_runner_env_strip.py`. It tests `_load_env_file`, which lives only in the deleted service. The other tests there keep guarding `make_subprocess_env`.
 
 **Frontend** (`apps/frontend-web/src`)
 - Delete:
@@ -51,4 +52,4 @@ Option (a) from the #1160 intent: delete the AI-review feature end to end. Resul
 
 - O1: `git grep` finds no `pr_review_service`, `runPRReview`, `pr-review-store`, `ReviewFindings` or `/review` route left in `apps/` or `tests/`.
 - O2: frontend typecheck, lint and `npm test` pass, including `src/__tests__/project-routing.test.tsx`, which mocks `GitHubPRs`.
-- O3: `tests/test_pr_endpoints.py` keeps its list, comment, approve, merge and assign tests, and they pass, with `apps/web-server/tests/test_run_leases_routes.py` and `test_project_env_allowlist.py`.
+- O3: `tests/test_pr_endpoints.py` keeps its list, comment, merge and assign tests (it has no approve tests), and they pass, with `tests/test_github_plan_review.py`, `tests/test_runner_env_strip.py`, `apps/web-server/tests/test_run_leases_routes.py` and `test_project_env_allowlist.py`. The approve route is unchanged code.
