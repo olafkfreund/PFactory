@@ -193,6 +193,11 @@ None yet.
 
 ### Evidence
 
+- 1: step 1 check (copy-table byte comparison) → `ok` (before the edit: AssertionError ('en', 'file is not the base plus exactly the planned edits'))
+- 1: `git diff --stat` → 3 files changed, 15 insertions(+), 15 deletions(-)
+- O1: step 1 check → ok for en, fr, pt-BR (five keys each)
+- O2: `npm run typecheck` → ok; `npm run lint` → 0 errors; `npm test` → 544 passed, 6 skipped (46 files)
+
 ### Review triage
 
 - codex-plan r1: 3 findings

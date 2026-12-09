@@ -11,12 +11,12 @@
     "skip": "Passer la configuration",
     "features": {
       "aiPowered": {
-        "title": "Développement assisté par IA",
-        "description": "Générez du code et construisez des fonctionnalités avec les agents Claude Code"
+        "title": "Planification assistée par IA",
+        "description": "Transformez un ticket en brouillon d'intention, de spécification et de plan à relire"
       },
       "specDriven": {
         "title": "Workflow basé sur les specs",
-        "description": "Définissez des tâches avec des spécifications claires et laissez PFactory gérer l'implémentation"
+        "description": "Approuvez chaque étape, puis confiez la mise en œuvre du plan approuvé à AIFactory"
       },
       "memory": {
         "title": "Mémoire & Contexte",
@@ -40,7 +40,7 @@
   },
   "completion": {
     "title": "Vous êtes prêt !",
-    "subtitle": "PFactory est prêt à vous aider à construire des logiciels incroyables",
+    "subtitle": "PFactory est prêt à vous aider à planifier votre prochain changement",
     "setupComplete": "Configuration terminée",
     "setupCompleteDescription": "Votre environnement est configuré et prêt. Vous pouvez commencer à créer des tâches immédiatement ou explorer l'application à votre rythme.",
     "whatsNext": "Et maintenant ?",
@@ -58,7 +58,7 @@
       "title": "Explorer la documentation",
       "description": "En savoir plus sur les fonctionnalités avancées, les bonnes pratiques et le dépannage."
     },
-    "finish": "Terminer et commencer à construire",
+    "finish": "Terminer et commencer à planifier",
     "rerunHint": "Vous pouvez toujours relancer cet assistant depuis Paramètres → Application"
   },
   "importCredentials": {
