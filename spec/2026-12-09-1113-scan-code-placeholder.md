@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 1113
 intent: intent/2026-12-09-1113-scan-code-placeholder.md
 ---
@@ -12,7 +12,7 @@ intent: intent/2026-12-09-1113-scan-code-placeholder.md
 
 In `apps/backend/plan/detect/content_scan.py`:
 
-1. Add a private `_CODE_SPAN_RE` that matches either a closed fenced block or an inline span. A fenced block has its opening and closing three backticks each at the start of a line (MULTILINE and DOTALL, non-greedy). An inline span is one backtick, then at least one character that is not a backtick or newline, then one backtick, with no backtick directly before or after it. Fences come first in the alternation.
+1. Add a private `_CODE_SPAN_RE` that matches either a closed fenced block or an inline span. A fenced block opens with three backticks at the start of a line, followed by an info string with no backticks. It closes with three backticks alone on a line, optionally followed by trailing spaces (MULTILINE and DOTALL, non-greedy). An inline span is one backtick, then at least one character that is not a backtick or newline, then one backtick, with no backtick directly before or after it. Fences come first in the alternation.
 2. Add a private `_DOTTED_ROLE_TAG_RE`, case-insensitive: a word character, a dot, the angle-bracket `system` tag (optional whitespace inside the brackets, as in today's pattern), a dot, then a word character. The tag is part of an identifier such as `packages.&lt;system&gt;.x`.
 3. Add a private `_mask_code_placeholders(text)`. Inside each `_CODE_SPAN_RE` match, it replaces each `_DOTTED_ROLE_TAG_RE` match with `.SYSTEM_PLACEHOLDER.`, and leaves all other text unchanged.
 4. `scan_text` runs the patterns over `_mask_code_placeholders(text)` instead of `text`. Its return value and signature do not change.
