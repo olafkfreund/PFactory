@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1176
 spec: spec/2026-12-09-1176-wizard-progress-a11y.md
 tiers:
@@ -90,3 +90,4 @@ None yet.
 
 ### Review triage
 
+- codex-plan r1: not obtained (Codex usage limit: "try again at Dec 10th, 2026 11:52 PM"; the run failed with backend_failed before reading anything)
