@@ -435,6 +435,7 @@ def test_every_compliance_escape_matches_the_way_people_write_it(
         "send a message to users on failure",
         "sends a notification message to users",
         "send messages to users when the export finishes",
+        "forward the message to another service",
     ],
 )
 def test_everyday_words_are_not_personal_data_signals(text: str) -> None:
@@ -480,6 +481,10 @@ def test_wordfreq_cli_has_no_blocking_compliance_finding() -> None:
         ("users exchange direct messages", "user-contact"),
         ("send messages to people nearby", "user-contact"),
         ("send messages to members of a group", "user-contact"),
+        ("users send messages to each other", "user-contact"),
+        ("send a message to another user", "user-contact"),
+        ("send a message to another person", "user-contact"),
+        ("message to another member", "user-contact"),
     ],
 )
 def test_people_messaging_and_matching_still_count(text: str, expected_class: str) -> None:
