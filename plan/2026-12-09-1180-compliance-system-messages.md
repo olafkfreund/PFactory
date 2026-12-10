@@ -79,8 +79,10 @@ Revert the squash commit on `dev`.
 - 1 red: `pytest tests/test_compliance_lens.py tests/test_compliance_contract.py -q` with the new tests on the old regex → 5 failed, 102 passed (the five new negatives; manager rerun)
 - 1: `pytest tests/test_compliance_lens.py tests/test_compliance_contract.py tests/test_skills_contract.py tests/test_skills_block.py -q` → 132 passed (manager rerun)
 - 1: `ruff check --config ruff.toml` and `ruff format --check --config ruff.toml` on both changed files → All checks passed, 2 files already formatted
+- 1 red: after the owner's amendment, the two new positives on the first regex → 2 failed, 107 passed (agy run; the regex then widened)
+- 1: after the amendment, `pytest tests/test_compliance_lens.py tests/test_compliance_contract.py tests/test_skills_contract.py tests/test_skills_block.py -q` → 134 passed; `scripts/ratchet_lint.py --base origin/dev` → PASSED (manager rerun)
 - O1: `pytest tests/test_compliance_lens.py -k everyday` → the five system-message phrases pass (in the 132 passed run)
-- O2: `pytest tests/test_compliance_lens.py tests/test_compliance_contract.py` → existing social fixtures unchanged plus four new positives pass (in the 132 passed run)
+- O2: `pytest tests/test_compliance_lens.py tests/test_compliance_contract.py` → existing social fixtures unchanged plus six new positives pass (in the 134 passed run)
 
 ## Review triage
 - agy-plan r1: not obtained (denied_actions: the prompt asked it to run the regex; read-only reviews deny commands)

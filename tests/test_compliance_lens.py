@@ -478,6 +478,8 @@ def test_wordfreq_cli_has_no_blocking_compliance_finding() -> None:
         ("messages between users", "user-contact"),
         ("message to other members", "user-contact"),
         ("users exchange direct messages", "user-contact"),
+        ("send messages to people nearby", "user-contact"),
+        ("send messages to members of a group", "user-contact"),
     ],
 )
 def test_people_messaging_and_matching_still_count(text: str, expected_class: str) -> None:
