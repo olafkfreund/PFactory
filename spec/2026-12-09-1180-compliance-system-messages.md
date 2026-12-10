@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 1180
 intent: intent/2026-12-09-1180-compliance-system-messages.md
 ---
@@ -8,9 +8,9 @@ intent: intent/2026-12-09-1180-compliance-system-messages.md
 
 ## Design
 
-Narrow two alternatives of `_CONTACT_RE` (`apps/backend/plan/review/lenses/compliance.py:75-82`). "To users" alone is how a system addresses its audience, so contact through "to" now needs a peer word:
-- `messag(?:es?|ing)\s+(?:between|with|to)\s+(?:other\s+)?(?:users|people|members|friends)` becomes `messag(?:es?|ing)\s+(?:(?:between|with)\s+(?:other\s+)?(?:users|people|members|friends)|to\s+(?:other\s+(?:users|people|members)|friends))`.
-- `send\s+messages?\s+to\s+(?:other\s+)?(?:users|people|members|friends)` becomes `send\s+messages?\s+to\s+(?:other\s+(?:users|people|members)|friends)`.
+Narrow two alternatives of `_CONTACT_RE` (`apps/backend/plan/review/lenses/compliance.py:75-82`). "To users" alone is how a system addresses its audience, so contact "to users" now needs "other". "To people", "to members" and "to friends" keep flagging with or without "other" (owner decision 2026-12-10, after the diff review: plain "to people" is usually real contact, and ambiguous wording keeps flagging):
+- `messag(?:es?|ing)\s+(?:between|with|to)\s+(?:other\s+)?(?:users|people|members|friends)` becomes `messag(?:es?|ing)\s+(?:(?:between|with)\s+(?:other\s+)?(?:users|people|members|friends)|to\s+(?:(?:other\s+)?(?:people|members)|other\s+users|friends))`.
+- `send\s+messages?\s+to\s+(?:other\s+)?(?:users|people|members|friends)` becomes `send\s+messages?\s+to\s+(?:(?:other\s+)?(?:people|members)|other\s+users|friends)`.
 
 Everything else stays: `chat`, direct, private and in-app messages, `dms`, "message (other) users" as a verb, "messaging each other", "messaging app/feature", `user-to-user`, "connect with", friend requests, and "contact (other) users". Ambiguous wording keeps flagging. The verb form "message users" is one example; the intent's "when ambiguous, keep flagging" constraint covers it.
 
@@ -37,5 +37,7 @@ Everything else stays: `chat`, direct, private and in-app messages, `dms`, "mess
   - "messages between users"
   - "message to other members"
   - "users exchange direct messages"
+  - "send messages to people nearby"
+  - "send messages to members of a group"
 
   The full `tests/test_compliance_lens.py` and `tests/test_compliance_contract.py` must pass.

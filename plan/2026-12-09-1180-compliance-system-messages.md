@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 1180
 spec: spec/2026-12-09-1180-compliance-system-messages.md
 coders:
@@ -24,9 +24,9 @@ PFactory, branch `fix/1180-compliance-system-messages`, base `dev` (c67843aa). S
 
 - In `apps/backend/plan/review/lenses/compliance.py`, `_CONTACT_RE` (lines 75-82), change exactly two alternatives:
   - `messag(?:es?|ing)\s+(?:between|with|to)\s+(?:other\s+)?(?:users|people|members|friends)` becomes
-    `messag(?:es?|ing)\s+(?:(?:between|with)\s+(?:other\s+)?(?:users|people|members|friends)|to\s+(?:other\s+(?:users|people|members)|friends))`
+    `messag(?:es?|ing)\s+(?:(?:between|with)\s+(?:other\s+)?(?:users|people|members|friends)|to\s+(?:(?:other\s+)?(?:people|members)|other\s+users|friends))`
   - `send\s+messages?\s+to\s+(?:other\s+)?(?:users|people|members|friends)` becomes
-    `send\s+messages?\s+to\s+(?:other\s+(?:users|people|members)|friends)`
+    `send\s+messages?\s+to\s+(?:(?:other\s+)?(?:people|members)|other\s+users|friends)`
 - Every other alternative stays as it is: `chat`, direct/private/in-app/instant messages, `dms`, "message (other) users" as a verb, "messaging each other", "messaging app/feature", `user-to-user`, "connect with", friend requests, "contact (other) users". Ambiguous wording keeps flagging.
 - No other code changes. `_PROFILING_RE` and the other patterns are untouched.
 
@@ -41,7 +41,7 @@ PFactory, branch `fix/1180-compliance-system-messages`, base `dev` (c67843aa). S
 
 1. Add the test cases to `tests/test_compliance_lens.py` and run them red, then change the two alternatives in `apps/backend/plan/review/lenses/compliance.py`.
    - Append to the `text` list of `test_everyday_words_are_not_personal_data_signals` (about line 424): "shows an error message to users", "returns a message to users", "send a message to users on failure", "sends a notification message to users", "send messages to users when the export finishes". The existing test body already asserts `processes_personal_data` is False and no profiling, contact, age or jurisdiction finding.
-   - Append to the cases of `test_people_messaging_and_matching_still_count` (about line 461), each with `"user-contact"`: "send a message to friends", "messages between users", "message to other members", "users exchange direct messages".
+   - Append to the cases of `test_people_messaging_and_matching_still_count` (about line 461), each with `"user-contact"`: "send a message to friends", "messages between users", "message to other members", "users exchange direct messages", "send messages to people nearby", "send messages to members of a group". Plain "to people" and "to members" keep flagging (owner decision 2026-12-10).
    - Today `detect_data_classes` returns `['user-contact']` and nothing else for all nine phrases (checked by the manager on c67843aa), so the five negatives fail before the change and pass after it, and the four positives pass both before and after.
 
    → verify by:
@@ -87,3 +87,6 @@ Revert the squash commit on `dev`.
 - agy-plan r2: 2 findings
 - agy-plan r2 F1 a 149-character regex literal would add an E501 violation => rejected: `ruff check --config ruff.toml` on compliance.py passes today with line 71 at 162 characters, so E501 is not enforced there
 - agy-plan r2 F2 whole-file ruff check fails on existing E501 lines => rejected: same command → "All checks passed!" (rc 0) on c67843aa
+- claude-diff r1: 2 findings
+- claude-diff r1 F1 the spec's regex also drops plain "to people" and "to members", missing real contact => fixed (owner decision 2026-12-10: spec and plan amended and re-approved; the "to" branch keeps optional "other" for people and members)
+- claude-diff r1 F2 "users send messages to each other" and "send a message to another user" match neither before nor after => deferred: #1183
