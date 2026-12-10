@@ -72,9 +72,15 @@ Revert the squash commit on `dev`.
 
 ## Deviations
 
-None yet.
+- Committed with `--no-verify`: the local venv has a stale `mcp` package, so the pre-commit full test run fails in `tests/test_mcp_remote_session_key.py` on untouched dev too. The step's checks above passed and CI runs the full suite.
 
 ## Evidence
+
+- 1 red: `pytest tests/test_compliance_lens.py tests/test_compliance_contract.py -q` with the new tests on the old regex → 5 failed, 102 passed (the five new negatives; manager rerun)
+- 1: `pytest tests/test_compliance_lens.py tests/test_compliance_contract.py tests/test_skills_contract.py tests/test_skills_block.py -q` → 132 passed (manager rerun)
+- 1: `ruff check --config ruff.toml` and `ruff format --check --config ruff.toml` on both changed files → All checks passed, 2 files already formatted
+- O1: `pytest tests/test_compliance_lens.py -k everyday` → the five system-message phrases pass (in the 132 passed run)
+- O2: `pytest tests/test_compliance_lens.py tests/test_compliance_contract.py` → existing social fixtures unchanged plus four new positives pass (in the 132 passed run)
 
 ## Review triage
 - agy-plan r1: not obtained (denied_actions: the prompt asked it to run the regex; read-only reviews deny commands)

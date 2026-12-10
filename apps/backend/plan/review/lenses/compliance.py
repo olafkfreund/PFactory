@@ -74,8 +74,8 @@ _PROFILING_RE = re.compile(
 )
 _CONTACT_RE = re.compile(
     r"(?i)\b(chat|(?:direct|private|in[\s-]app|instant)\s+messag(?:es?|ing)|dms?|"
-    r"messag(?:es?|ing)\s+(?:between|with|to)\s+(?:other\s+)?(?:users|people|members|friends)|"
-    r"send\s+messages?\s+to\s+(?:other\s+)?(?:users|people|members|friends)|"
+    r"messag(?:es?|ing)\s+(?:(?:between|with)\s+(?:other\s+)?(?:users|people|members|friends)|to\s+(?:other\s+(?:users|people|members)|friends))|"
+    r"send\s+messages?\s+to\s+(?:other\s+(?:users|people|members)|friends)|"
     r"messag(?:e|ing)\s+(?:each\s+other|(?:other\s+)?(?:users|people|members|friends))|"
     r"messaging\s+(?:app|feature)|"
     r"user[\s-]to[\s-]user|connect\s+with|friend\s+requests?|contact\s+(?:other\s+)?users)\b"
