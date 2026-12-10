@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1180
 spec: spec/2026-12-09-1180-compliance-system-messages.md
 coders:
