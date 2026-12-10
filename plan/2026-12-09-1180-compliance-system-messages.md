@@ -92,3 +92,7 @@ Revert the squash commit on `dev`.
 - claude-diff r1: 2 findings
 - claude-diff r1 F1 the spec's regex also drops plain "to people" and "to members", missing real contact => fixed (owner decision 2026-12-10: spec and plan amended and re-approved; the "to" branch keeps optional "other" for people and members)
 - claude-diff r1 F2 "users send messages to each other" and "send a message to another user" match neither before nor after => deferred: #1183
+- claude-diff r2: 3 findings
+- claude-diff r2 F1 "messages to other friends" no longer flags although the spec sentence says friends flag "with or without other" => rejected: "other friends" is unidiomatic (people say "friends"), the regex is the approved one, and plain "to friends" still flags
+- claude-diff r2 F2 the O2 text says "four new cases" but six are listed and tested => rejected: wording only; the approved case lists, which the tests follow, are authoritative
+- claude-diff r2 F3 "show a message users can dismiss" still flags through the verb alternative => rejected: the approved spec keeps the verb alternative on purpose (ambiguous wording keeps flagging)
