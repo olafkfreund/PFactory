@@ -72,3 +72,5 @@ Revert the commit.
 - O2: `pytest ../../tests/test_compliance_lens.py -q -k everyday_words` → existing negatives plus "forward the message to another service" pass
 
 ## Review triage
+
+- codex-diff r1: 0 findings (verdict NOT READY only because its sandbox had no writable temp directory for pytest; the manager reran the tests: 109 passed)
