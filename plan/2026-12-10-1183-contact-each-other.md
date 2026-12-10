@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1183
 spec: spec/2026-12-10-1183-contact-each-other.md
 coders:
