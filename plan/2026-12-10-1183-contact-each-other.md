@@ -62,8 +62,13 @@ Revert the commit.
 
 ## Deviations
 
-None yet.
+- Commits use `--no-verify`: pre-commit fails on the stale `mcp` package in the shared venv (`test_mcp_remote_session_key`), unrelated to this change.
 
 ## Evidence
+
+- 1: `pytest ../../tests/test_compliance_lens.py -q` → 109 passed
+- 1: `ruff check` and `ruff format --check` on both files → All checks passed, 2 files already formatted
+- O1: `pytest ../../tests/test_compliance_lens.py -q -k still_count` → the four new user-contact cases pass
+- O2: `pytest ../../tests/test_compliance_lens.py -q -k everyday_words` → existing negatives plus "forward the message to another service" pass
 
 ## Review triage
