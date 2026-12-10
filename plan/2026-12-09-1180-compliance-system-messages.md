@@ -77,3 +77,7 @@ None yet.
 ## Evidence
 
 ## Review triage
+- agy-plan r1: not obtained (denied_actions: the prompt asked it to run the regex; read-only reviews deny commands)
+- agy-plan r2: 2 findings
+- agy-plan r2 F1 a 149-character regex literal would add an E501 violation => rejected: `ruff check --config ruff.toml` on compliance.py passes today with line 71 at 162 characters, so E501 is not enforced there
+- agy-plan r2 F2 whole-file ruff check fails on existing E501 lines => rejected: same command → "All checks passed!" (rc 0) on c67843aa
