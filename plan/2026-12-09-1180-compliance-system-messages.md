@@ -1,0 +1,79 @@
+---
+status: draft
+issue: 1180
+spec: spec/2026-12-09-1180-compliance-system-messages.md
+coders:
+  1: agy # owner rule (2026-11-20, 2026-12-09): agy or Codex implement; Codex out of quota until 2026-12-10 23:52
+tiers:
+  1: "standard — two regex alternatives narrowed in one module, with regression tests over existing fixtures"
+reviewers:
+  - agy (plan) # agent-team: the step is not light; Codex (default plan reviewer) out of quota
+  - claude (diff) # a provider other than the implementer (agy)
+files:
+  - apps/backend/plan/review/lenses/compliance.py
+  - tests/test_compliance_lens.py
+  - plan/2026-12-09-1180-compliance-system-messages.md
+dependencies: []
+---
+
+# Plan: system messages to users are not user-to-user contact
+
+PFactory, branch `fix/1180-compliance-system-messages`, base `dev` (c67843aa). Step 1 is handed to agy.
+
+## Decisions carried from the spec
+
+- In `apps/backend/plan/review/lenses/compliance.py`, `_CONTACT_RE` (lines 75-82), change exactly two alternatives:
+  - `messag(?:es?|ing)\s+(?:between|with|to)\s+(?:other\s+)?(?:users|people|members|friends)` becomes
+    `messag(?:es?|ing)\s+(?:(?:between|with)\s+(?:other\s+)?(?:users|people|members|friends)|to\s+(?:other\s+(?:users|people|members)|friends))`
+  - `send\s+messages?\s+to\s+(?:other\s+)?(?:users|people|members|friends)` becomes
+    `send\s+messages?\s+to\s+(?:other\s+(?:users|people|members)|friends)`
+- Every other alternative stays as it is: `chat`, direct/private/in-app/instant messages, `dms`, "message (other) users" as a verb, "messaging each other", "messaging app/feature", `user-to-user`, "connect with", friend requests, "contact (other) users". Ambiguous wording keeps flagging.
+- No other code changes. `_PROFILING_RE` and the other patterns are untouched.
+
+## Done when
+
+| Outcome | Proven by | When |
+|---|---|---|
+| O1 Wording about the system sending messages to users does not set is_social | new cases in test_everyday_words_are_not_personal_data_signals | pre-merge |
+| O2 Real user-to-user contact still sets it, including every existing social fixture | existing tests in tests/test_compliance_lens.py and tests/test_compliance_contract.py pass unchanged, plus four new cases in test_people_messaging_and_matching_still_count | pre-merge |
+
+## Steps
+
+1. Add the test cases to `tests/test_compliance_lens.py` and run them red, then change the two alternatives in `apps/backend/plan/review/lenses/compliance.py`.
+   - Append to the `text` list of `test_everyday_words_are_not_personal_data_signals` (about line 424): "shows an error message to users", "returns a message to users", "send a message to users on failure", "sends a notification message to users", "send messages to users when the export finishes". The existing test body already asserts `processes_personal_data` is False and no profiling, contact, age or jurisdiction finding.
+   - Append to the cases of `test_people_messaging_and_matching_still_count` (about line 461), each with `"user-contact"`: "send a message to friends", "messages between users", "message to other members", "users exchange direct messages".
+   - Today `detect_data_classes` returns `['user-contact']` and nothing else for all nine phrases (checked by the manager on c67843aa), so the five negatives fail before the change and pass after it, and the four positives pass both before and after.
+
+   → verify by:
+   ```bash
+   (cd apps/backend && PYTHONPATH=. /mnt/code/Source-home/GitHub/PFactory/apps/backend/.venv/bin/pytest ../../tests/test_compliance_lens.py ../../tests/test_compliance_contract.py -q)
+   /mnt/code/Source-home/GitHub/PFactory/apps/backend/.venv/bin/ruff check --config ruff.toml apps/backend/plan/review/lenses/compliance.py tests/test_compliance_lens.py
+   /mnt/code/Source-home/GitHub/PFactory/apps/backend/.venv/bin/ruff format --check --config ruff.toml apps/backend/plan/review/lenses/compliance.py tests/test_compliance_lens.py
+   ```
+   Red run: the first command before the regex change → 5 failed (the five new negatives).
+   Deps: none
+   Traps:
+   - The worktree has no venv. Use `/mnt/code/Source-home/GitHub/PFactory/apps/backend/.venv/bin`.
+   - The pattern is `(?i)` and wrapped in `\b(...)\b`, split over adjacent string literals. Keep the wrapping and keep each literal ending in `|` where it does now.
+   - Do not touch the verb alternative `messag(?:e|ing)\s+(?:each\s+other|(?:other\s+)?(?:users|people|members|friends))`: it keeps "message users" flagging on purpose (ambiguous wording keeps flagging).
+   - Do not edit `tests/test_compliance_contract.py` or existing test cases. They prove O2.
+
+## Tests
+
+The step 1 commands. All pass.
+
+## Post-merge
+
+1. None. The next regular image build picks it up.
+
+## Rollback
+
+Revert the squash commit on `dev`.
+
+## Deviations
+
+None yet.
+
+## Evidence
+
+## Review triage
