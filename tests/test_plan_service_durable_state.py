@@ -304,7 +304,7 @@ async def test_cancelled_caller_keeps_renewing_until_the_worker_ends():
         release.set()
         await _wait_until(lambda: not svc._detached_runs)
         # Allow any in-flight heartbeat thread call to land before taking the baseline.
-        await asyncio.sleep(0.02)
+        await asyncio.sleep(0.1)
         count_after_done = len(store.heartbeats)
         await asyncio.sleep(0.06)
         assert len(store.heartbeats) == count_after_done, (

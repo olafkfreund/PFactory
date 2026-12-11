@@ -70,18 +70,23 @@ Revert the merge commit.
 
 ## Deviations
 
-None yet.
+- Step 1: the settle wait before the no-longer-grows baseline is 0.1 s (about ten intervals), not one interval, so an in-flight heartbeat thread on a slow CI runner cannot flake the check (Claude diff review r1 F1).
 
 ## Evidence
 
 - 1: `pytest tests/test_plan_service_durable_state.py tests/test_ingest_approved.py -q` → 29 passed; `ruff format --check` → clean; `ruff check` → no finding on changed lines (legacy debt only; CI's diff-scoped ratchet gates)
-- 1 red: `pytest tests/test_plan_service_durable_state.py -q -k cancelled_caller` (before the change) → 3 failed: lease renewal stopped while the worker thread was still running (assert 1 > 1)
+- 1 red: `pytest tests/test_plan_service_durable_state.py -q -k cancelled_caller` (before the change) → 3 failed: test_cancelled_caller_keeps_renewing_until_the_worker_ends with lease renewal stopped while the worker thread was still running (assert 1 > 1); the other two with AttributeError (no `_detached_runs`)
 - O1: `pytest tests/test_plan_service_durable_state.py -q -k keeps_renewing` → passed
 - O2: `pytest tests/test_plan_service_durable_state.py tests/test_ingest_approved.py -q` → 29 passed
 - O3: `pytest tests/test_plan_service_durable_state.py -q -k still_records` → passed
 
 ## Review triage
 
+- claude-diff r1: 4 findings
+- claude-diff r1 F1 the no-longer-grows baseline can flake on a slow machine => fixed (settle wait 0.1 s)
+- claude-diff r1 F2 red run: two tests failed with AttributeError, not on the status => fixed (Evidence line corrected)
+- claude-diff r1 F3 a caller cancelled while waiting for a slot can leave a granted slot with no work until the lease lapses => deferred: #1188
+- claude-diff r1 F4 closing the event loop cancels the work and its renewal => rejected: unchanged from before the change; noted in the PR
 - agy-plan r1: 4 findings
 - agy-plan r1 F1 [blocker] a blocking threading.Event can hang pytest teardown on a failed assertion => fixed (plan: bounded wait and try/finally event.set)
 - agy-plan r1 F2 [blocker] recwarn cannot see asyncio's never-retrieved report => fixed (plan: caplog on the asyncio logger plus gc.collect)
