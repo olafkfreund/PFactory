@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1168
 intent: intent/2026-12-11-1168-heartbeat-until-worker-ends.md
 ---
