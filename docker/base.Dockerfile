@@ -1,5 +1,8 @@
 # PFactory runtime base: install Wolfi packages before building the application.
-FROM cgr.dev/chainguard/python:latest-dev@sha256:b73b9e61fa9e0c6ec59c68ee2db1a08a4a61b969dbe03a39c309033749ef7f78 AS runtime
+# Held on the last Python 3.14 digest: the application does not build on 3.15
+# (real_ladybug has no cp315 wheel), see Factory#4000. The python-3.14 floors
+# below fail the build if the image changes minor.
+FROM cgr.dev/chainguard/python:latest-dev@sha256:96cb9c155159daf6b21e70555f244081909ff161c5589112ddf308624c1a1c77 AS runtime
 LABEL org.opencontainers.image.source="https://github.com/olafkfreund/PFactory"
 
 USER root
@@ -31,6 +34,8 @@ USER root
 #   libssl3 / libcrypto3 3.6.3-r3 — CVE-2026-14456 (HIGH), fixed in 3.6.3-r5.
 #                        Named together because they ship from the same openssl
 #                        origin and apk will not move one without the other.
+#   openssl-4.0-libcrypto / openssl-4.0-libssl 4.0.3-r2 — CVE-2026-107494 and
+#                        CVE-2026-124709 (HIGH, QUIC DoS), fixed in 4.0.4-r0.
 #   busybox 1.37.0-r61 — CVE-2026-38753 (DoS via crafted AWK in awk_sub) and
 #                        CVE-2026-38754 (heap overflow in ifsbreakup, shell/ash.c),
 #                        both HIGH, both fixed in 1.38.0-r0.
@@ -63,7 +68,7 @@ USER root
 # pins every installed package exactly in /etc/apk/world, so `apk upgrade`
 # cannot move any of them -- it was measured to upgrade nothing and has been
 # removed. Fixes arrive three ways:
-#   1. base digest bumps (Dependabot; green ones auto-merge, #735);
+#   1. base digest bumps (Dependabot; reviewed by a person, Factory#3880);
 #   2. the explicit floors below, which replace a package's base pin;
 #   3. this layer re-running weekly: SECURITY_REFRESH busts its cache, so the
 #      packages it installs (gh, curl, gnupg, ... have no base pin) and the
@@ -77,6 +82,8 @@ RUN echo "security refresh: ${SECURITY_REFRESH}" \
         "busybox>=1.38.0-r0" \
         "libcrypto3>=3.6.3-r5" \
         "libssl3>=3.6.3-r5" \
+        "openssl-4.0-libcrypto>=4.0.4-r0" \
+        "openssl-4.0-libssl>=4.0.4-r0" \
         bubblewrap \
         ca-certificates \
         "ca-certificates-bundle>=20260909-r3" \

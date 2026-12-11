@@ -11,7 +11,7 @@ Provides:
 
 import logging
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from jose import JWTError, jwt
@@ -90,16 +90,14 @@ class MessageResponse(BaseModel):
 def create_access_token(user: User) -> str:
     """Create a short-lived access token containing user claims."""
     settings = get_settings()
-    expires = datetime.now(timezone.utc) + timedelta(
-        minutes=settings.JWT_ACCESS_TOKEN_EXPIRE_MINUTES
-    )
+    expires = datetime.now(UTC) + timedelta(minutes=settings.JWT_ACCESS_TOKEN_EXPIRE_MINUTES)
     payload = {
         "sub": user.id,
         "email": user.email,
         "role": user.role,
         "type": "access",
         "exp": expires,
-        "iat": datetime.now(timezone.utc),
+        "iat": datetime.now(UTC),
     }
     return jwt.encode(payload, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
 
@@ -107,12 +105,12 @@ def create_access_token(user: User) -> str:
 def _create_refresh_token(user: User) -> str:
     """Create a long-lived refresh token containing only the user id."""
     settings = get_settings()
-    expires = datetime.now(timezone.utc) + timedelta(days=settings.JWT_REFRESH_TOKEN_EXPIRE_DAYS)
+    expires = datetime.now(UTC) + timedelta(days=settings.JWT_REFRESH_TOKEN_EXPIRE_DAYS)
     payload = {
         "sub": user.id,
         "type": "refresh",
         "exp": expires,
-        "iat": datetime.now(timezone.utc),
+        "iat": datetime.now(UTC),
     }
     return jwt.encode(payload, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
 
@@ -273,7 +271,11 @@ async def login(body: LoginRequest, db: AsyncSession = Depends(get_db)):
     result = await db.execute(select(User).where(User.email == body.email))
     user = result.scalar_one_or_none()
 
-    if user is None or not pwd_context.verify(body.password.get_secret_value(), user.password_hash):
+    if (
+        user is None
+        or not user.password_hash  # SSO-only account: "" is not a bcrypt hash
+        or not pwd_context.verify(body.password.get_secret_value(), user.password_hash)
+    ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password",
@@ -339,7 +341,8 @@ async def refresh(body: RefreshRequest, db: AsyncSession = Depends(get_db)):
     result = await db.execute(select(User).where(User.id == user_id))
     user = result.scalar_one_or_none()
 
-    if user is None or not user.is_active:
+    # A linked account refreshes only with a token its SSO login issued (those carry a jti).
+    if user is None or not user.is_active or (user.oidc_sub and not payload.get("jti")):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="User not found or inactive",

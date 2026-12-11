@@ -60,7 +60,7 @@ RUN mkdir -p apps/web-server/static \
 # digest as frontend-build, so both move together in one Dependabot bump.
 FROM docker.io/node:26-bookworm-slim@sha256:c8fedd782bcd1b68d8a7d1ed2577b5f820eba820871323f605292651ff11e3c6 AS node-runtime
 
-FROM ghcr.io/olafkfreund/pfactory-base:runtime-20261124-b9d7d8b@sha256:cff3da4affc1b5b16a083a2f35241671d9efc849fbc9d00a92f94b1740ba6e1d AS runtime
+FROM ghcr.io/olafkfreund/pfactory-base:runtime-20261208-7c806ac@sha256:81b3faa313f4582e3fd675a057792c9334948d9bb8d626dc87e5c5c48bbea196 AS runtime
 
 USER root
 
@@ -71,7 +71,24 @@ USER root
 # official binary needs GLIBC_2.28 and only libc/libm/libdl/libpthread/
 # libstdc++/libgcc_s/libatomic (all in the base); libuv/OpenSSL/ICU are bundled.
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
-COPY --from=node-runtime /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+# npm's bundled tar 7.5.22 carries 19 HIGH CVEs (CVE-2026-140230..140252), fixed
+# in tar 8.0.2, which no npm release bundles. Same fix as AIFactory#2290 and
+# TFactory#1738: patch in the copying layer so the original tar is absent from
+# runtime layers. The helper asserts the npm version and each patched file's hash.
+COPY docker/npm-tar-compat.cjs /tmp/npm-tar-compat.cjs
+RUN --mount=type=bind,from=node-runtime,source=/usr/local/lib/node_modules/npm,target=/tmp/npm-original \
+    M=/usr/local/lib/node_modules/npm \
+ && mkdir -p "$M" && cp -a /tmp/npm-original/. "$M/" \
+ && node "$M/bin/npm-cli.js" pack tar@8.0.2 --ignore-scripts --pack-destination /tmp --cache /tmp/npm-tar-cache >/dev/null \
+ && node -e "const fs=require('node:fs'), crypto=require('node:crypto'); require('node:assert/strict').equal(crypto.createHash('sha512').update(fs.readFileSync('/tmp/tar-8.0.2.tgz')).digest('base64'),'1keL/dBVXwzliTinVjILeV/qZ2K3NNVFpg4JM1h3REOUJFamSLZmzVbCJXS6mF91//NwSaCbQ0gqmNwzE+ExCA==')" \
+ && node /tmp/npm-tar-compat.cjs "$M" \
+ && rm -rf "$M/node_modules/tar" && mkdir "$M/node_modules/tar" \
+ && tar xzf /tmp/tar-8.0.2.tgz -C "$M/node_modules/tar" --strip-components=1 \
+ && node -e "require('node:assert/strict').equal(require(process.argv[1]).version,'8.0.2')" "$M/node_modules/tar/package.json" \
+ && rm -rf /tmp/npm-tar-cache /tmp/tar-8.0.2.tgz /tmp/npm-tar-compat.cjs
+# OpenSSL 4.0.3 carries CVE-2026-107494 and CVE-2026-124709 (HIGH), fixed in
+# 4.0.4-r0. docker/base.Dockerfile has the same floors; drop this line once the
+# pinned base above was built with them.
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 
@@ -212,9 +229,9 @@ RUN mkdir -p /home/nonroot/.npm-global \
 # because nothing asserted the CLI works. Full path, since PATH is set for the
 # runtime user rather than for RUN.
 RUN npm install -g \
-        @anthropic-ai/claude-code@2.1.325 \
-        @openai/codex@0.170.0 \
-        @google/gemini-cli@0.69.0 \
+        @anthropic-ai/claude-code@2.1.337 \
+        @openai/codex@0.174.0 \
+        @google/gemini-cli@0.72.0 \
  && node /home/nonroot/.npm-global/lib/node_modules/@anthropic-ai/claude-code/install.cjs \
  && /home/nonroot/.npm-global/bin/claude --version \
  && npm cache clean --force \

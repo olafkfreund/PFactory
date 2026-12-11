@@ -1,7 +1,7 @@
 {
   "hero": {
     "title": "Welcome to PFactory",
-    "subtitle": "Build software autonomously with AI-powered agents"
+    "subtitle": "Plan software with AI agents, then hand the approved plan to AIFactory"
   },
   "actions": {
     "newProject": "New Project",

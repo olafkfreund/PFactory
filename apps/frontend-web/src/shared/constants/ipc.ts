@@ -207,29 +207,14 @@ export const IPC_CHANNELS = {
   GITHUB_AUTOFIX_ANALYZE_PREVIEW_ERROR: 'github:autofix:analyzePreviewError',
   GITHUB_AUTOFIX_APPROVE_BATCHES: 'github:autofix:approveBatches',
 
-  // GitHub PR Review operations
+  // GitHub PR operations
   GITHUB_PR_LIST: 'github:pr:list',
   GITHUB_PR_GET: 'github:pr:get',
   GITHUB_PR_GET_DIFF: 'github:pr:getDiff',
-  GITHUB_PR_REVIEW: 'github:pr:review',
-  GITHUB_PR_REVIEW_CANCEL: 'github:pr:reviewCancel',
-  GITHUB_PR_GET_REVIEW: 'github:pr:getReview',
-  GITHUB_PR_POST_REVIEW: 'github:pr:postReview',
-  GITHUB_PR_DELETE_REVIEW: 'github:pr:deleteReview',
   GITHUB_PR_MERGE: 'github:pr:merge',
   GITHUB_PR_ASSIGN: 'github:pr:assign',
   GITHUB_PR_POST_COMMENT: 'github:pr:postComment',
   GITHUB_PR_FIX: 'github:pr:fix',
-  GITHUB_PR_FOLLOWUP_REVIEW: 'github:pr:followupReview',
-  GITHUB_PR_CHECK_NEW_COMMITS: 'github:pr:checkNewCommits',
-
-  // GitHub PR Review events (main -> renderer)
-  GITHUB_PR_REVIEW_PROGRESS: 'github:pr:reviewProgress',
-  GITHUB_PR_REVIEW_COMPLETE: 'github:pr:reviewComplete',
-  GITHUB_PR_REVIEW_ERROR: 'github:pr:reviewError',
-
-  // GitHub PR Logs (for viewing AI review logs)
-  GITHUB_PR_GET_LOGS: 'github:pr:getLogs',
 
   // GitHub Issue Triage operations
   GITHUB_TRIAGE_RUN: 'github:triage:run',

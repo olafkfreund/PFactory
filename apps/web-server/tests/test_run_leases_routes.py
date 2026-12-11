@@ -169,21 +169,6 @@ def test_recover_refuses_while_another_pod_still_runs_it(
     assert _stop_requested(db, "task", TASK_ID) is True
 
 
-@pytest.mark.usefixtures("project")
-def test_a_pr_review_on_another_pod_blocks_a_second_and_can_be_cancelled(
-    db: async_sessionmaker,  # type: ignore[type-arg]
-    client: TestClient,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _held_by_other_pod(monkeypatch, "pr_review", f"{PROJECT}:7")
-    r = client.post(f"/api/projects/{PROJECT}/github/prs/7/review")
-    assert r.status_code == 409, r.text
-    r = client.post(f"/api/projects/{PROJECT}/github/prs/7/cancel")
-    assert r.status_code == 200, r.text
-    assert r.json()["data"]["requested"] is True
-    assert _stop_requested(db, "pr_review", f"{PROJECT}:7") is True
-
-
 @pytest.mark.usefixtures("project", "db")
 def test_a_changelog_on_another_pod_blocks_a_second(
     client: TestClient,
