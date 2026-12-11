@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.9.10 — verified-email SSO bind, compliance and intake fixes (2026-12-11)
+
+- **SSO binds to an existing account only on a verified email (#1166, #1157).** An unverified email claim can no longer attach an SSO login to an existing account.
+- **The compliance lens is more accurate (#1179, #1184, #1185, #1135, #1180, #1183).** Messages "to each other" and "to another user" count as user-to-user contact, system messages to users do not, and everyday words are no longer read as personal data.
+- **The intake scan accepts the Nix dotted placeholder inside code (#1181, #1163, #1113).** The angle-bracket system match is documented and pinned.
+- **The AI PR review trigger that could not run is gone (#1182, #1169, #1160)**, with the dead PR-review leftovers from the TFactory fork.
+- Onboarding progress announces each step to screen readers (#1177, #1176); welcome and onboarding copy describe planning, not building, and project lists show no pod paths (#1175, #1174, #1162, #1116); captions and body text are larger (#1178, Factory#4015).
+- The runtime base builds again on Python 3.14, and the root Dockerfile may not touch the package index (#1167, #1172, #1173, Factory#3880).
+- Dependencies: cleared P0 supply-chain CVEs (#1164), cross-spawn and typescript-eslint with minimatch 11 (#1170), i18next 26 and react-i18next 16.6.6 (#1171), newer baked claude-code, gemini-cli and codex (#1112).
+
 ## 0.9.9 — contract toolchain carries exact versions (2026-11-26)
 
 ### Bug Fixes
