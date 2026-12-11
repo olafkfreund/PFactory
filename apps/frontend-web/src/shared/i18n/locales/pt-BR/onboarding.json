@@ -2,21 +2,23 @@
   "wizard": {
     "title": "Assistente de Configuração",
     "description": "Configure seu ambiente PFactory em poucos passos simples",
-    "helpText": "Este assistente ajudará você a configurar seu ambiente em apenas alguns passos. Você pode configurar seu token OAuth do Claude, ativar recursos de memória e criar sua primeira tarefa."
+    "helpText": "Este assistente ajudará você a configurar seu ambiente em apenas alguns passos. Você pode configurar seu token OAuth do Claude, ativar recursos de memória e criar sua primeira tarefa.",
+    "progressLabel": "Progresso da configuração",
+    "stepCompleted": "concluída"
   },
   "welcome": {
     "title": "Bem-vindo ao PFactory",
-    "subtitle": "Construa software de forma autônoma com agentes de IA",
+    "subtitle": "Planeje software com agentes de IA e depois entregue o plano aprovado ao AIFactory",
     "getStarted": "Começar",
     "skip": "Pular Configuração",
     "features": {
       "aiPowered": {
-        "title": "Desenvolvimento com IA",
-        "description": "Gere código e construa funcionalidades usando agentes Claude Code"
+        "title": "Planejamento com IA",
+        "description": "Transforme uma issue em um rascunho de intenção, especificação e plano para revisão"
       },
       "specDriven": {
         "title": "Fluxo Orientado a Specs",
-        "description": "Defina tarefas com especificações claras e deixe o PFactory cuidar da implementação"
+        "description": "Aprove cada etapa e envie o plano aprovado ao AIFactory para implementação"
       },
       "memory": {
         "title": "Memória e Contexto",
@@ -40,7 +42,7 @@
   },
   "completion": {
     "title": "Tudo Pronto!",
-    "subtitle": "PFactory está pronto para ajudá-lo a construir software incrível",
+    "subtitle": "PFactory está pronto para ajudá-lo a planejar sua próxima mudança",
     "setupComplete": "Configuração Completa",
     "setupCompleteDescription": "Seu ambiente está configurado e pronto. Você pode começar a criar tarefas imediatamente ou explorar o aplicativo no seu ritmo.",
     "whatsNext": "O Que Vem a Seguir?",
@@ -58,7 +60,7 @@
       "title": "Explorar Documentação",
       "description": "Aprenda mais sobre recursos avançados, melhores práticas e solução de problemas."
     },
-    "finish": "Finalizar e Começar a Construir",
+    "finish": "Finalizar e Começar a Planejar",
     "rerunHint": "Você sempre pode executar este assistente novamente em Configurações → Aplicativo"
   },
   "importCredentials": {

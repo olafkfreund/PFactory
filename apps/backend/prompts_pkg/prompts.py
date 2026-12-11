@@ -9,14 +9,7 @@ Supports Quick Mode for simplified prompts (~70% fewer tokens).
 
 import json
 import os
-import re
 from pathlib import Path
-
-from .project_context import (
-    detect_project_capabilities,
-    get_mcp_tools_for_project,
-    load_project_index,
-)
 
 # Directory containing prompt files
 # prompts/ is a sibling directory of prompts_pkg/, so go up one level first
@@ -312,120 +305,6 @@ def _load_prompt_file(filename: str) -> str:
     if not prompt_file.exists():
         raise FileNotFoundError(f"Prompt file not found: {prompt_file}")
     return prompt_file.read_text()
-
-
-def get_qa_reviewer_prompt(spec_dir: Path, project_dir: Path) -> str:
-    """
-    Load the QA reviewer prompt with project-specific MCP tools dynamically injected.
-
-    This function:
-    1. Loads the base QA reviewer prompt
-    2. Detects project capabilities from project_index.json
-    3. Injects only relevant MCP tool documentation (Electron, Puppeteer, DB, API)
-
-    This saves context window by excluding irrelevant tool docs.
-    For example, a CLI Python project won't get Electron validation docs.
-
-    Args:
-        spec_dir: Directory containing the spec files
-        project_dir: Root directory of the project
-
-    Returns:
-        The QA reviewer prompt with project-specific tools injected
-    """
-    # Quick Mode: Use simplified prompt (~70% fewer tokens)
-    # Note: Quick mode uses simplified prompt without MCP tool injection
-    if os.environ.get("QUICK_MODE") == "true":
-        quick_prompt_file = PROMPTS_DIR / "qa_reviewer_quick.md"
-        if quick_prompt_file.exists():
-            base_prompt = quick_prompt_file.read_text()
-            # Add basic spec context and return (skip MCP tool injection for speed)
-            spec_context = f"""## SPEC LOCATION
-
-Your spec and progress files are located at:
-- Spec: `{spec_dir}/spec.md`
-- Implementation plan: `{spec_dir}/test_plan.json`
-- QA report output: `{spec_dir}/qa_report.md`
-
-The project root is: `{project_dir}`
-
----
-
-"""
-            return spec_context + base_prompt
-
-    # Load base QA reviewer prompt (full mode with MCP tools)
-    base_prompt = _load_prompt_file("qa_reviewer.md")
-
-    # Load project index and detect capabilities
-    project_index = load_project_index(project_dir)
-    capabilities = detect_project_capabilities(project_index)
-
-    # Get list of MCP tool doc files to include
-    mcp_tool_files = get_mcp_tools_for_project(capabilities)
-
-    # Load and assemble MCP tool sections
-    mcp_sections = []
-    for tool_file in mcp_tool_files:
-        try:
-            section = _load_prompt_file(tool_file)
-            mcp_sections.append(section)
-        except FileNotFoundError:
-            # Skip missing files gracefully
-            pass
-
-    # Inject spec context at the beginning
-    spec_context = f"""## SPEC LOCATION
-
-Your spec and progress files are located at:
-- Spec: `{spec_dir}/spec.md`
-- Implementation plan: `{spec_dir}/test_plan.json`
-- Progress notes: `{spec_dir}/build-progress.txt`
-- QA report output: `{spec_dir}/qa_report.md`
-- Fix request output: `{spec_dir}/QA_FIX_REQUEST.md`
-
-The project root is: `{project_dir}`
-
----
-
-## PROJECT CAPABILITIES DETECTED
-
-"""
-
-    # Add capability summary for transparency
-    active_caps = [k for k, v in capabilities.items() if v]
-    if active_caps:
-        spec_context += "Based on project analysis, the following capabilities were detected:\n"
-        for cap in active_caps:
-            cap_name = cap.replace("is_", "").replace("has_", "").replace("_", " ").title()
-            spec_context += f"- {cap_name}\n"
-        spec_context += "\nRelevant validation tools have been included below.\n\n"
-    else:
-        spec_context += "No special project capabilities detected. Using standard validation.\n\n"
-
-    spec_context += "---\n\n"
-
-    # Find injection point in base prompt (after PHASE 4, before PHASE 5)
-    injection_marker = "<!-- PROJECT-SPECIFIC VALIDATION TOOLS WILL BE INJECTED HERE -->"
-
-    if mcp_sections and injection_marker in base_prompt:
-        # Replace marker with actual MCP tool sections
-        mcp_content = "\n\n---\n\n## PROJECT-SPECIFIC VALIDATION TOOLS\n\n"
-        mcp_content += (
-            "The following validation tools are available based on your project type:\n\n"
-        )
-        mcp_content += "\n\n---\n\n".join(mcp_sections)
-        mcp_content += "\n\n---\n"
-
-        # Replace the multi-line marker comment block
-        marker_pattern = r"<!-- PROJECT-SPECIFIC VALIDATION TOOLS WILL BE INJECTED HERE -->.*?<!-- - API validation \(for projects with API endpoints\) -->"
-        base_prompt = re.sub(marker_pattern, mcp_content, base_prompt, flags=re.DOTALL)
-    elif mcp_sections:
-        # Fallback: append at the end if marker not found
-        base_prompt += "\n\n---\n\n## PROJECT-SPECIFIC VALIDATION TOOLS\n\n"
-        base_prompt += "\n\n---\n\n".join(mcp_sections)
-
-    return spec_context + base_prompt
 
 
 def get_qa_fixer_prompt(spec_dir: Path, project_dir: Path) -> str:

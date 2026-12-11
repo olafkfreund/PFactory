@@ -2,172 +2,14 @@ import { GitPullRequest, User, Clock, FileDiff } from 'lucide-react';
 import { ScrollArea } from '../../ui/scroll-area';
 import { Badge } from '../../ui/badge';
 import { cn } from '../../../lib/utils';
-import type { PRData, PRReviewProgress, PRReviewResult } from '../hooks/useGitHubPRs';
-import type { NewCommitsCheck } from '../../../shared/types/github-api';
+import type { PRData } from '../hooks/useGitHubPRs';
 import { useTranslation } from 'react-i18next';
-
-/**
- * Status Flow Dots Component
- * Shows 3-dot progression with status label: ● ● ● Ready to Merge
- *
- * States:
- * - Not started: ○ ○ ○ (gray, no label)
- * - Reviewing: ● ○ ○ Reviewing (amber, animated)
- * - Reviewed (pending post): ● ● ○ Pending Post (blue)
- * - Posted: ● ● ● [Status] (final status color + label)
- */
-interface PRStatusFlowProps {
-  isReviewing: boolean;
-  hasResult: boolean;
-  hasPosted: boolean;
-  hasBlockingFindings: boolean;
-  hasNewCommits: boolean;
-  /** Whether commits happened AFTER findings were posted - for "Ready for Follow-up" status */
-  hasCommitsAfterPosting: boolean;
-  t: (key: string) => string;
-}
-
-type FlowState = 'not_started' | 'reviewing' | 'reviewed' | 'posted';
-type FinalStatus = 'success' | 'warning' | 'followup';
-
-function PRStatusFlow({
-  isReviewing,
-  hasResult,
-  hasPosted,
-  hasBlockingFindings,
-  hasNewCommits,
-  hasCommitsAfterPosting,
-  t,
-}: PRStatusFlowProps) {
-  // Determine flow state - prioritize more advanced states first
-  let flowState: FlowState = 'not_started';
-  if (hasPosted) {
-    // Posted is the most advanced state
-    flowState = 'posted';
-  } else if (hasResult) {
-    // Has result but not posted yet
-    flowState = 'reviewed';
-  } else if (isReviewing) {
-    // Currently reviewing (only if no result yet)
-    flowState = 'reviewing';
-  }
-
-  // Determine final status color for posted state
-  let finalStatus: FinalStatus = 'success';
-  // Only show "Ready for Follow-up" if there are commits AFTER findings were posted
-  // This prevents showing follow-up status for commits that happened during/before the review
-  // hasNewCommits tells us the commits are different, hasCommitsAfterPosting tells us if they're newer
-  if (hasNewCommits && hasCommitsAfterPosting) {
-    finalStatus = 'followup';
-  } else if (hasBlockingFindings) {
-    finalStatus = 'warning';
-  }
-
-  // Dot styles based on state
-  const getDotStyle = (dotIndex: 0 | 1 | 2) => {
-    const baseClasses = 'h-2 w-2 rounded-full transition-all duration-300';
-
-    // Not started - all gray
-    if (flowState === 'not_started') {
-      return cn(baseClasses, 'bg-muted-foreground/30');
-    }
-
-    // Reviewing - first dot amber and animated
-    if (flowState === 'reviewing') {
-      if (dotIndex === 0) {
-        return cn(baseClasses, 'bg-amber-400 animate-pulse');
-      }
-      return cn(baseClasses, 'bg-muted-foreground/30');
-    }
-
-    // Reviewed - first two dots filled
-    if (flowState === 'reviewed') {
-      if (dotIndex === 0) {
-        return cn(baseClasses, 'bg-amber-400');
-      }
-      if (dotIndex === 1) {
-        return cn(baseClasses, 'bg-blue-400');
-      }
-      return cn(baseClasses, 'bg-muted-foreground/30');
-    }
-
-    // Posted - all dots filled with final status color
-    if (flowState === 'posted') {
-      const statusColors = {
-        success: 'bg-emerald-400',
-        warning: 'bg-red-400',
-        followup: 'bg-cyan-400',
-      };
-      // First two dots stay with their process colors
-      if (dotIndex === 0) {
-        return cn(baseClasses, 'bg-amber-400');
-      }
-      if (dotIndex === 1) {
-        return cn(baseClasses, 'bg-blue-400');
-      }
-      // Third dot shows final status
-      return cn(baseClasses, statusColors[finalStatus]);
-    }
-
-    return cn(baseClasses, 'bg-muted-foreground/30');
-  };
-
-  // Get status label and styling
-  const getStatusDisplay = (): { label: string; textColor: string } | null => {
-    if (flowState === 'not_started') {
-      return null; // No label for not started
-    }
-    if (flowState === 'reviewing') {
-      return { label: t('prReview.reviewing'), textColor: 'text-amber-400' };
-    }
-    if (flowState === 'reviewed') {
-      return { label: t('prReview.pendingPost'), textColor: 'text-blue-400' };
-    }
-    if (flowState === 'posted') {
-      const statusConfig = {
-        success: { label: t('prReview.readyToMerge'), textColor: 'text-emerald-400' },
-        warning: { label: t('prReview.changesRequested'), textColor: 'text-red-400' },
-        followup: { label: t('prReview.readyForFollowup'), textColor: 'text-cyan-400' },
-      };
-      return statusConfig[finalStatus];
-    }
-    return null;
-  };
-
-  const statusDisplay = getStatusDisplay();
-
-  return (
-    <div className="flex items-center gap-1.5">
-      {/* Dots */}
-      <div className="flex items-center gap-1">
-        <div className={getDotStyle(0)} />
-        <div className={getDotStyle(1)} />
-        <div className={getDotStyle(2)} />
-      </div>
-      {/* Label */}
-      {statusDisplay && (
-        <span className={cn('text-xs font-medium', statusDisplay.textColor)}>
-          {statusDisplay.label}
-        </span>
-      )}
-    </div>
-  );
-}
-
-interface PRReviewInfo {
-  isReviewing: boolean;
-  progress: PRReviewProgress | null;
-  result: PRReviewResult | null;
-  error: string | null;
-  newCommitsCheck?: NewCommitsCheck | null;
-}
 
 interface PRListProps {
   prs: PRData[];
   selectedPRNumber: number | null;
   isLoading: boolean;
   error: string | null;
-  getReviewStateForPR: (prNumber: number) => PRReviewInfo | null;
   onSelectPR: (prNumber: number) => void;
 }
 
@@ -191,7 +33,7 @@ function formatDate(dateString: string): string {
   return date.toLocaleDateString();
 }
 
-export function PRList({ prs, selectedPRNumber, isLoading, error, getReviewStateForPR, onSelectPR }: PRListProps) {
+export function PRList({ prs, selectedPRNumber, isLoading, error, onSelectPR }: PRListProps) {
   const { t } = useTranslation('common');
 
   if (isLoading && prs.length === 0) {
@@ -230,10 +72,6 @@ export function PRList({ prs, selectedPRNumber, isLoading, error, getReviewState
     <ScrollArea className="flex-1">
       <div className="divide-y divide-border">
         {prs.map((pr) => {
-          const reviewState = getReviewStateForPR(pr.number);
-          const isReviewingPR = reviewState?.isReviewing ?? false;
-          const hasReviewResult = reviewState?.result !== null && reviewState?.result !== undefined;
-
           return (
             <button
               key={pr.number}
@@ -251,36 +89,6 @@ export function PRList({ prs, selectedPRNumber, isLoading, error, getReviewState
                     <Badge variant="outline" className="text-xs">
                       {pr.headRefName}
                     </Badge>
-                    {/* Review status flow dots + label */}
-                    <PRStatusFlow
-                      isReviewing={isReviewingPR}
-                      hasResult={hasReviewResult}
-                      hasPosted={
-                        Boolean(reviewState?.result?.reviewId) ||
-                        Boolean(reviewState?.result?.hasPostedFindings) ||
-                        Boolean(reviewState?.result?.postedFindingIds?.length) ||
-                        // Follow-up review with no new findings to post is effectively "posted"
-                        (Boolean(reviewState?.result?.isFollowupReview) && reviewState?.result?.findings?.length === 0)
-                      }
-                      hasBlockingFindings={
-                        // For follow-up reviews, check actual remaining findings (not stale overallStatus)
-                        reviewState?.result?.isFollowupReview
-                          ? Boolean(reviewState?.result?.findings?.some(
-                              f => f.severity === 'critical' || f.severity === 'high'
-                            ))
-                          : (
-                            // Use overallStatus from review result as source of truth
-                            reviewState?.result?.overallStatus === 'request_changes' ||
-                            // Fallback to checking findings severity
-                            Boolean(reviewState?.result?.findings?.some(
-                              f => f.severity === 'critical' || f.severity === 'high'
-                            ))
-                          )
-                      }
-                      hasNewCommits={Boolean(reviewState?.newCommitsCheck?.hasNewCommits)}
-                      hasCommitsAfterPosting={reviewState?.newCommitsCheck?.hasCommitsAfterPosting ?? false}
-                      t={t}
-                    />
                   </div>
                   <h3 className="font-medium text-sm truncate">{pr.title}</h3>
                   <div className={cn("flex items-center gap-3 mt-2 text-xs", selectedPRNumber === pr.number ? "text-accent-foreground/70" : "text-muted-foreground")}>

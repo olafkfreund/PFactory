@@ -115,3 +115,40 @@ def test_runner_upgrade_layers_can_be_rebuilt():
             frozen.append(f.parent.name)
 
     assert not frozen, f"runner upgrade layer with no cache-bust: {frozen}"
+
+
+# --- application image (Factory#3880) ------------------------------------
+# Release builds must not pull from Chainguard. Wolfi packages are installed
+# in docker/base.Dockerfile; the root Dockerfile starts from the GHCR base.
+_PACKAGE_INDEX = re.compile(
+    r"\bapk\s+(?:add|upgrade|del)\b|^\s*FROM\s+(?:--\S+\s+)*cgr\.dev/",
+    re.M | re.I,
+)
+
+
+def _instructions(dockerfile: str) -> str:
+    """The Dockerfile without comment lines, continuations joined."""
+    lines = [ln for ln in dockerfile.splitlines() if not ln.lstrip().startswith("#")]
+    return re.sub(r"\\[ \t]*\n", " ", "\n".join(lines))
+
+
+def test_the_application_dockerfile_does_not_touch_the_package_index():
+    # Not vacuous: the pattern matches each form, and the scan read a real file.
+    for bad in (
+        "RUN apk add --no-cache curl\n",
+        "RUN apk \\\n    # why\n    add curl\n",
+        "RUN apk upgrade\n",
+        "RUN apk del pip\n",
+        "FROM cgr.dev/chainguard/python:latest-dev AS runtime\n",
+        "FROM --platform=$BUILDPLATFORM cgr.dev/chainguard/python AS runtime\n",
+    ):
+        assert _PACKAGE_INDEX.search(_instructions(bad)), bad
+    assert not _PACKAGE_INDEX.search(_instructions("# RUN apk add curl\n"))
+    text = _instructions((_ROOT / "Dockerfile").read_text())
+    assert re.search(r"^FROM \S+ AS runtime$", text, re.M)
+
+    hits = [m.group(0).strip() for m in _PACKAGE_INDEX.finditer(text)]
+    assert not hits, (
+        f"root Dockerfile touches the Chainguard package index: {hits}. "
+        "Install packages in docker/base.Dockerfile (Factory#3880)."
+    )
