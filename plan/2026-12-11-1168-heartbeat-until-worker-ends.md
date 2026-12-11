@@ -74,6 +74,12 @@ None yet.
 
 ## Evidence
 
+- 1: `pytest tests/test_plan_service_durable_state.py tests/test_ingest_approved.py -q` → 29 passed; `ruff format --check` → clean; `ruff check` → no finding on changed lines (legacy debt only; CI's diff-scoped ratchet gates)
+- 1 red: `pytest tests/test_plan_service_durable_state.py -q -k cancelled_caller` (before the change) → 3 failed: lease renewal stopped while the worker thread was still running (assert 1 > 1)
+- O1: `pytest tests/test_plan_service_durable_state.py -q -k keeps_renewing` → passed
+- O2: `pytest tests/test_plan_service_durable_state.py tests/test_ingest_approved.py -q` → 29 passed
+- O3: `pytest tests/test_plan_service_durable_state.py -q -k still_records` → passed
+
 ## Review triage
 
 - agy-plan r1: 4 findings
