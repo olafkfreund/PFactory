@@ -374,7 +374,26 @@
       "description": "Entrées du registre, modèles de plan et adaptateurs de fournisseur",
       "registry": "Registre",
       "templates": "Modèles",
-      "providers": "Fournisseurs"
+      "providers": "Fournisseurs",
+      "providersPanel": {
+        "loading": "Chargement des fournisseurs…",
+        "llmProviders": "Fournisseurs LLM ({{count}})",
+        "noProviders": "Aucun fournisseur configuré.",
+        "infraAdapters": "Adaptateurs d'infrastructure ({{count}})",
+        "noInfraAdapters": "Aucun adaptateur d'infrastructure configuré.",
+        "knowledgeConnectors": "Connecteurs de connaissances ({{count}})",
+        "noKnowledgeConnectors": "Aucun connecteur de connaissances configuré.",
+        "status": {
+          "on": "Activé",
+          "offForProject": "Désactivé pour ce projet",
+          "notEnabled": "Non activé dans ce déploiement"
+        },
+        "toggleAriaLabel": "Activer ou désactiver {{source}}",
+        "nextProcessingNote": "Les modifications s'appliquent à partir du prochain traitement. Les résultats précédents d'une source désactivée sont conservés.",
+        "save": "Enregistrer",
+        "saving": "Enregistrement…",
+        "saved": "Enregistré"
+      }
     }
   },
   "agentProfile": {

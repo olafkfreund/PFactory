@@ -5,7 +5,8 @@
  *
  * Covers every endpoint: listSessions, ingestText, ingestFile,
  * getSession, processSession, approveSession (+ 409), rejectSession,
- * emitSession, getRegistry, getTemplates, getProviders, getAdapters.
+ * emitSession, getRegistry, getTemplates, getProviders, getAdapters,
+ * setDisabledPlanSources.
  *
  * Uses the fetchFn injection pattern — no MSW or fetch-mock.
  */
@@ -26,6 +27,7 @@ import {
   getTemplates,
   getProviders,
   getAdapters,
+  setDisabledPlanSources,
 } from '../planning-api';
 
 // Stub auth — getAuthHeaders reads localStorage (JSDOM-backed in vitest).
@@ -247,7 +249,7 @@ describe('getProviders', () => {
 // ── getAdapters ───────────────────────────────────────────────────────
 
 describe('getAdapters', () => {
-  it('GETs /api/plan/meta/adapters', async () => {
+  it('GETs /api/plan/meta/adapters when projectId is omitted', async () => {
     const fetchFn = makeFetch({
       jsonBody: { infra_adapters: ['github'], knowledge_connectors: ['confluence'] },
     });
@@ -256,5 +258,65 @@ describe('getAdapters', () => {
     expect(result.knowledge_connectors).toEqual(['confluence']);
     const [url] = (fetchFn as ReturnType<typeof vi.fn>).mock.calls[0] as [string];
     expect(url).toBe('/api/plan/meta/adapters');
+  });
+
+  it('GETs /api/plan/meta/adapters?project_id= when projectId is provided', async () => {
+    const payload = {
+      infra_adapters: ['aws', 'kubernetes'],
+      knowledge_connectors: ['best-practices', 'confluence'],
+      enabled: { adapters: ['aws', 'kubernetes'], connectors: ['best-practices'] },
+      disabled: { adapters: ['kubernetes'], connectors: [] },
+      can_edit: true,
+    };
+    const fetchFn = makeFetch({ jsonBody: payload });
+    const result = await getAdapters({ fetchFn, projectId: 'proj/1' });
+    expect(result).toEqual(payload);
+    const [url, init] = (fetchFn as ReturnType<typeof vi.fn>).mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('/api/plan/meta/adapters?project_id=proj%2F1');
+    expect(init.method).toBe('GET');
+  });
+});
+
+// ── setDisabledPlanSources ────────────────────────────────────────────
+
+describe('setDisabledPlanSources', () => {
+  it('PATCHes /api/projects/{id}/settings with disabledPlanSources body', async () => {
+    const fetchFn = makeFetch({
+      jsonBody: { success: true, message: 'Settings updated' },
+    });
+    const result = await setDisabledPlanSources(
+      'proj-42',
+      { adapters: ['kubernetes'], connectors: ['best-practices'] },
+      { fetchFn },
+    );
+    expect(result).toEqual({ success: true, message: 'Settings updated' });
+    const [url, init] = (fetchFn as ReturnType<typeof vi.fn>).mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('/api/projects/proj-42/settings');
+    expect(init.method).toBe('PATCH');
+    expect((init.headers as Record<string, string>)['Content-Type']).toBe('application/json');
+    expect((init.headers as Record<string, string>)['Authorization']).toContain('Bearer');
+    expect(JSON.parse(init.body as string)).toEqual({
+      disabledPlanSources: {
+        adapters: ['kubernetes'],
+        connectors: ['best-practices'],
+      },
+    });
+  });
+
+  it('throws PlanApiError on 403 / 422 responses', async () => {
+    const fetchFn = makeFetch({
+      ok: false,
+      status: 422,
+      statusText: 'Unprocessable Entity',
+      jsonBody: { detail: 'Unknown plan source: bogus' },
+    });
+    const err = (await setDisabledPlanSources(
+      'proj-42',
+      { adapters: ['bogus'], connectors: [] },
+      { fetchFn },
+    ).catch((e: unknown) => e)) as PlanApiError;
+    expect(err).toBeInstanceOf(PlanApiError);
+    expect(err.status).toBe(422);
+    expect(err.message).toBe('Unknown plan source: bogus');
   });
 });
