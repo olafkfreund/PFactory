@@ -600,6 +600,7 @@ async def _pull_clone_if_any(project_id: str) -> None:
         from .project_workspace_service import (
             GitOperationError,
             clone_or_update,
+            pod_github_credential,
         )
 
         await clone_or_update(
@@ -607,6 +608,7 @@ async def _pull_clone_if_any(project_id: str) -> None:
             branch=proj.get("clonedBranch"),
             slug=project_path.name,
             root=project_path.parent,
+            credential=pod_github_credential(git_url),
         )
         logger.debug("[auto_fix] pulled %s before poll", sanitize_log(project_path))
     except GitOperationError as e:
