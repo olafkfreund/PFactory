@@ -1356,7 +1356,20 @@ class PlanService:
             async def _drop_after_insert() -> None:
                 with suppress(BaseException):  # the insert may still be in flight
                     await insert
+                # #1199: a detached release writes `failed`; delete after it, not before.
+                pending = [
+                    t for t in self._detached_runs if t.get_name() == f"release-grant:{job_id}"
+                ]
+                if pending:
+                    await asyncio.wait(pending)
                 await asyncio.to_thread(_drop_ticket)
+
+            async def _drop_shielded() -> None:
+                drop = asyncio.ensure_future(_drop_after_insert())
+                self._detached_runs.add(drop)
+                drop.add_done_callback(self._detached_runs.discard)
+                with suppress(Exception):
+                    await asyncio.shield(drop)
 
             try:
                 await asyncio.shield(insert)
@@ -1366,13 +1379,11 @@ class PlanService:
                 )
             except asyncio.CancelledError:
                 if not granted.is_set():  # #1199: once granted, the ticket ends with the worker.
-                    with suppress(Exception):
-                        await asyncio.shield(_drop_after_insert())
+                    await _drop_shielded()
                 raise
             except BaseException:
                 if not started.is_set():  # failed before the worker ran
-                    with suppress(Exception):
-                        await asyncio.shield(_drop_after_insert())
+                    await _drop_shielded()
                 raise
         sem = self._admission_semaphore()
         if sem is None:
@@ -1928,7 +1939,9 @@ class PlanService:
         next grant reclaims the row. Nothing here has to run for that to work —
         that is the point. A cancelled caller leaves the work and its renewal
         running until the thread ends (#1168). A caller cancelled during the
-        grant releases any slot it acquired (#1188).
+        grant releases any slot it acquired (#1188). That release runs detached,
+        so a second cancellation cannot skip it, and ``on_granted`` fires once
+        the slot is held (#1199).
 
         An ``operation`` owns its row's end state: nothing is written here for
         it, because a ``failed`` upsert after the operation deleted its row
@@ -1952,7 +1965,14 @@ class PlanService:
                 await asyncio.shield(grant)
                 break
             except asyncio.CancelledError:
-                await self._release_cancelled_grant(store, session_id, grant)
+                # #1199: detached, so a second cancellation cannot skip the release.
+                release = asyncio.create_task(
+                    self._release_cancelled_grant(store, session_id, grant),
+                    name=f"release-grant:{session_id}",
+                )
+                self._detached_runs.add(release)
+                release.add_done_callback(self._detached_runs.discard)
+                await asyncio.shield(release)
                 raise
             except SlotDenied:
                 await asyncio.sleep(delay)
