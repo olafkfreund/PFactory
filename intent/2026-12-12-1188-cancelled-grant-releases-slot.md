@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 1188
 author: olafkfreund
 ---
@@ -13,7 +13,7 @@ author: olafkfreund
 ## Proposed outcome
 
 - **O1.** When the caller is cancelled while the grant thread runs and the grant succeeds, the row leaves `running` at once (marked `failed` with a reason), and the caller still sees `CancelledError`.
-- **O2.** When the grant fails (`SlotDenied`) or the caller is not cancelled, behaviour is unchanged.
+- **O2.** When the grant fails (`SlotDenied`), when the grant only returned a job that was already running, or when the caller is not cancelled, nothing is released and behaviour is unchanged.
 
 ## Affected users and systems
 
@@ -21,7 +21,7 @@ PFactory backend: `process_async` and `ingest_approved_async` callers in durable
 
 ## Constraints
 
-- No change to the store API or the lease reclaim.
+- No change to the lease reclaim. The store's `try_start` may say whether this call made the grant (an additive key in its returned dict), because a second caller of the same running job gets the existing row back and must never release it.
 - The release is best-effort and must never mask the `CancelledError`.
 
 ## Open questions
