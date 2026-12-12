@@ -59,27 +59,19 @@ def pytest_ignore_collect(collection_path: Path, config: Any) -> bool | None:  #
 
 
 @pytest.fixture(autouse=True)
-def _projects_registry_off_home(tmp_path_factory, monkeypatch):
-    """No test reads or writes the real ``~/.pfactory/projects.json`` (#1208).
+def _projects_data_dir_off_home(tmp_path_factory, monkeypatch):
+    """No test reads or writes the real ``~/.pfactory`` data directory (#1208).
 
-    Writers take the registry path from ``get_projects_file``; a test that
-    replaces only ``load_projects`` / ``save_projects`` by name would otherwise
-    reach the developer's own registry.
+    Set on the settings object, so every module that resolves the registry
+    (``get_projects_file`` imported by name included) lands in a temporary
+    directory. A test that points ``PROJECTS_DATA_DIR`` elsewhere keeps its own.
     """
     try:
-        from server.services import project_paths  # noqa: PLC0415 - optional in backend-only runs
-    except ImportError:  # backend-only environment: no web-server registry
+        from server.config import get_settings  # noqa: PLC0415 - optional in backend-only runs
+    except ImportError:  # backend-only environment: no web-server settings
         return
-    real = project_paths.get_projects_file
+    settings = get_settings()
     home = Path.home() / ".pfactory"
-    safe: list[Path] = []
-
-    def _guarded() -> Path:
-        path = real()
-        if path.parent != home:
-            return path  # the test pointed the registry somewhere itself
-        if not safe:
-            safe.append(tmp_path_factory.mktemp("registry") / "projects.json")
-        return safe[0]
-
-    monkeypatch.setattr(project_paths, "get_projects_file", _guarded)
+    current = Path(settings.PROJECTS_DATA_DIR)
+    if current == home or home in current.parents:
+        monkeypatch.setattr(settings, "PROJECTS_DATA_DIR", str(tmp_path_factory.mktemp("pfactory")))

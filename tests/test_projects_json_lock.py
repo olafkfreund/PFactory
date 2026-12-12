@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 from agents.tools_pkg.tools import task_control
+from server.config import get_settings
 from server.routes import context as context_routes
 from server.routes import projects as projects_routes
 from server.services import auto_fix_service, project_paths
@@ -202,3 +203,19 @@ def test_add_project_still_appends_in_the_list_shape(tmp_path: Path) -> None:
     task_control._add_project(_ENTRY, "list", tmp_path)
     after = json.loads((tmp_path / "projects.json").read_text())
     assert [p["id"] for p in after["projects"]] == ["p1", "p2"]
+
+
+def test_no_module_resolves_the_registry_under_the_real_home() -> None:
+    # The conftest guard works at the settings level, so a module that imported
+    # get_projects_file by name is covered too (claude-diff r1 F1).
+    from server.services import plan_sources  # noqa: PLC0415
+
+    real = Path.home() / ".pfactory"
+    for resolve in (
+        plan_sources.get_projects_file,
+        projects_routes.get_projects_file,
+        project_paths.get_projects_file,
+    ):
+        path = resolve()
+        assert real not in path.parents, path
+        assert path.parent == Path(get_settings().PROJECTS_DATA_DIR)

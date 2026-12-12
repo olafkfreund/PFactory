@@ -143,6 +143,7 @@ Revert the merge commit. No data migration: the file format is unchanged, and a 
 - Step 1: `ensure_tracked_project` gets the registry path through the module (`project_paths.get_projects_file()`), not the name imported into `routes/projects.py`, so a test that redirects the registry in `project_paths` also redirects this writer's lock and write.
 - Step 1: in `initialize_project` the entry is updated in place inside the block (`projects[project_id][...]`); the earlier `project_data` local is gone.
 - Step 1: the `ensure_tracked_project` no-rewrite test lives in `tests/test_projects_json_lock.py`, not in `apps/web-server/tests/test_ensure_tracked_project.py`: that file's helpers are untyped, and a typed test calling them adds a mypy error under the ratchet. The old file is unchanged.
+- Diff review: the two test files that still replaced `save_projects` by name had those replacements deleted (claude-diff r1 F2), and the conftest guard moved from `get_projects_file` to the settings object (F1). The guard covers `PROJECTS_DATA_DIR` only: importing the web server still creates `data.db`, `.token`, `.jwt_secret` and `logs/` in the home data directory, as on `origin/dev`.
 
 ## Evidence
 
@@ -152,6 +153,8 @@ Revert the merge commit. No data migration: the file format is unchanged, and a 
 - 2: `pytest tests/test_projects_json_lock.py tests/test_mcp_project_create.py tests/test_mcp_task_control.py`: 16 passed, 1 skipped.
 - 3: `grep -c "projects registry (#1208)" CHANGELOG.md` prints `1`.
 - All steps: `pytest apps/web-server/tests tests -k "project or registry or auto_fix or context or plan_source or mcp"`: 890 passed, 7 skipped, 4 failed. The four failures are all in `tests/test_mcp_remote_session_key.py` and fail the same way on a clean `origin/dev` checkout (4 failed there too). `~/.pfactory/projects.json` size and mtime unchanged by the run. Ratchet PASSED.
+- F1 red: `pytest tests/test_projects_json_lock.py -k real_home` against the old guard: 1 failed (`plan_sources.get_projects_file()` resolved under the home `.pfactory`).
+- F1 to F4: with `HOME` set to an empty scratch directory, `pytest apps/web-server/tests tests -k "project or registry or auto_fix or context or plan_source or mcp or settings"`: 915 passed, 7 skipped, 4 failed (the same four in `tests/test_mcp_remote_session_key.py` that fail on `origin/dev`). No `projects.json` was created under the scratch home's `.pfactory`; the developer's real registry is unchanged. Ratchet PASSED.
 
 ## Review triage
 
@@ -164,3 +167,9 @@ Revert the merge commit. No data migration: the file format is unchanged, and a 
 - claude-plan r2: 2 findings
 - claude-plan r2 F1 only initialize_project has a concurrency case among the projects routes => rejected: the other routes share the helper, and the diff review checks that each one raises before mutating
 - claude-plan r2 F2 green is not shown yet => rejected: green is proven during implementation
+- claude-diff r1: 4 findings
+- claude-diff r1 F1 the test guard patched only `project_paths.get_projects_file`, so `plan_sources.save_disabled_sources` and `routes.projects._update_checkout_settings`, which import the name, could still write the real `~/.pfactory` => fixed (this commit): the guard now sets `PROJECTS_DATA_DIR` on the settings object in both conftests; `test_no_module_resolves_the_registry_under_the_real_home` proves it for `plan_sources`, `routes.projects` and `project_paths`.
+- claude-diff r1 F2 dead `save_projects` patches in `tests/test_project_clone_pod_token.py` and `tests/test_fleet_provider_propagation.py` => fixed (this commit): deleted.
+- claude-diff r1 F3 unrelated reformat of `tests/conftest.py` => fixed (this commit): the file is `origin/dev` plus the fixture only.
+- claude-diff r1 F4 the `registry` fixture patches only `project_paths.get_projects_file` => fixed (this commit): covered by F1; a name imported elsewhere now resolves to the guard's temporary directory.
+
