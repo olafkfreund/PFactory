@@ -21,8 +21,9 @@ files:
   - apps/web-server/server/routes/projects.py
   - apps/web-server/server/routes/plan_meta.py
   - apps/web-server/server/services/plan_sources.py # new: validation, storage, audit, resolver
-  - apps/web-server/server/main.py # resolver wiring, if the service is built there
-  - apps/web-server/server/routes/plan*.py # resolver wiring where the PlanService is built
+  - apps/web-server/server/main.py # resolver wiring onto the SERVICE singleton at startup
+  - apps/web-server/server/mcp_stdio/router.py # MCP proxy routes for the two tools
+  - apps/backend/plan/enrich/sources.py # new: one registration step and the known-source sets
   - apps/backend/plan/service.py
   - apps/backend/agents/tools_pkg/tools/plan_control.py
   - apps/web-server/tests/test_project_authz_routes.py
@@ -32,7 +33,12 @@ files:
   - apps/frontend-web/src/components/planning/ProvidersPanel.tsx
   - apps/frontend-web/src/components/planning/__tests__/ProvidersPanel.test.tsx # new
   - apps/frontend-web/src/lib/planning-api.ts
-  - apps/frontend-web/src/i18n/**  # new strings, if the panel uses i18n
+  - apps/frontend-web/src/lib/__tests__/planning-api.test.ts
+  - apps/frontend-web/src/components/settings/sections/SectionRouter.tsx # passes the project id
+  - apps/frontend-web/src/shared/i18n/locales/en/settings.json
+  - apps/frontend-web/src/shared/i18n/locales/fr/settings.json
+  - apps/frontend-web/src/shared/i18n/locales/pt-BR/settings.json
+  - tests/test_plan_mcp_proxy_sources.py # new, if proxy tests do not fit test_plan_sources.py
 dependencies: []
 ---
 
@@ -40,93 +46,114 @@ dependencies: []
 
 PFactory, branch `feat/1124-plan-source-toggles`, base `dev`.
 - Codex does steps 1-3 in one session.
-- agy does step 4 in parallel.
+- agy does step 4 in parallel, against the contract below.
 - The manager does step 5.
+- Revised after plan review r1 (10 findings, see `## Review triage`).
 
 ## Decisions carried from the spec
 
-- **Storage.** The project entry in `projects.json` gets the key `disabledPlanSources: {"adapters": [str], "connectors": [str]}`. A missing key means nothing is disabled. It is written only through `PATCH /api/projects/{project_id}/settings` (admin), and it is not written to `.pfactory/.env`.
-- **Validation.** Names must be registered adapters or connectors (the set `GET /api/plan/meta/adapters` returns); otherwise 422. Store the lists de-duplicated and sorted.
-- **Audit.** A change calls `log_audit_event` (`apps/web-server/server/services/audit_service.py:117`) with the actor, the project id, and the `before` and `after` lists. No other settings values go in the event, and no event is written when the lists are unchanged.
-- **Processing.**
-  - The plan service takes an injectable resolver `disabled_sources_for(project_id: str) -> tuple[set[str], set[str]]`; the default returns empty sets.
-  - The web server wires it to `load_projects()` (`apps/web-server/server/services/project_paths.py:37`).
-  - The service resolves once per process from `session.project_id`, before `_enrich()` (`apps/backend/plan/service.py:2258`), then removes disabled names from the env-chosen adapter and connector lists.
-  - The narrowing runs only that way: a disabled name never adds anything.
+- **Known sources.** A new `apps/backend/plan/enrich/sources.py` holds the registration step for all built-in sources:
+  - `register_builtin_sources()` imports every adapter module (kubernetes, openshift, azure, aws, gcp) and every connector module (git_markdown, backstage, confluence, gitbook, notion, best_practices), each in try/except as today;
+  - `known_sources() -> tuple[list[str], list[str]]` returns the adapters and connectors after registration.
+  - `GET /api/plan/meta/adapters`, the settings validation and `_enrich` all use them, so `best-practices` is listed, accepted and filtered consistently (review F7).
+- **Storage.**
+  - The key is `projects.json` → `projects[project_id]["settings"]["disabledPlanSources"] = {"adapters": [...], "connectors": [...]}`, both lists sorted and de-duplicated. A missing key means nothing is disabled.
+  - The key is never written to `.pfactory/.env`.
+  - A PATCH whose only field is `disabledPlanSources` takes a registry-only path. It does not read, create or write the checkout's `.pfactory/` (review F5).
+- **Validation.** Names must be in `known_sources()`; an unknown name gives 422 and saves nothing.
+- **PATCH response.** Unchanged: `{"success": true, "message": ...}`. The frontend refetches the scoped GET after a save (review F6).
+- **Audit** (review F4).
+  - The handler binds the principal that the existing `require_project_access("admin")` checker returns, plus a `get_db` session.
+  - A change calls `log_audit_event` (`apps/web-server/server/services/audit_service.py:117`) with the actor (the user id, or `apikey:<key id>` for a key without a user), the project id, and the `before` and `after` lists. It then commits the session.
+  - No event is written when the lists are unchanged.
+  - No other settings values go into the event.
+- **Processing** (review F2).
+  - `PlanService` gains `set_disabled_sources_resolver(fn)`, where `fn(project_id) -> tuple[set[str], set[str]]`. With no resolver, nothing is disabled.
+  - The web server sets it on the existing `plan.service.SERVICE` singleton at startup, in `apps/web-server/server/main.py` next to `attach_stores_after_migrations` (`:263-267`). No route constructs or replaces the service.
+  - The resolver in `apps/web-server/server/services/plan_sources.py` reads `load_projects()` (`apps/web-server/server/services/project_paths.py:37`).
+  - `process` resolves once from `session.project_id` before the `_enrich` call (`apps/backend/plan/service.py:2037`), and `_enrich` removes the disabled names from the env-chosen lists.
+  - The narrowing runs only that way: disabling never adds a source.
   - A session without `project_id` is unchanged.
-  - If the resolver raises, log a warning and use empty sets.
-  - Earlier enrichment findings of a source that is now disabled are kept, not re-run.
-- **Read API.**
-  - `GET /api/plan/meta/adapters` without a parameter keeps today's response.
-  - With `?project_id=X` it adds `enabled: {"adapters": [...], "connectors": [...]}` (the env lists) and `disabled: {...}` (the project's lists).
-  - That form requires viewer access to X through `require_project_access("viewer")`, applied to the request only when `project_id` is given.
-- **MCP.**
-  - `plan_sources_get(project_id)` calls the meta route with `project_id`.
-  - `plan_sources_set(project_id, disabled_adapters, disabled_connectors)` calls the settings PATCH through `http_client`, like `plan_emit` (`plan_control.py:296`), so the server applies authz.
-- **UI.**
-  - `ProvidersPanel` shows each source as "on", "off for this project" or "not enabled in this deployment".
-  - Admins get toggles for the enabled ones and a Save that calls the PATCH.
-  - Others see the state read-only.
-  - A note says changes apply from the next processing.
+  - If the resolver raises, it logs a warning and nothing is disabled.
+  - Earlier findings of a source that is now disabled are kept.
+- **Read API** (review F3, F8).
+  - `GET /api/plan/meta/adapters` without parameters keeps today's response.
+  - With `?project_id=X`, the handler calls `authorize_project(user, X, db, "viewer")` (`project_authz.py:489`) only when the parameter is given. It is not a dependency, so the plain GET never answers 422.
+  - The scoped response adds `enabled`, `disabled` and `can_edit`. `can_edit` is true when an admin-level check for X passes.
+  - An outsider or an unknown project gets 404, matching the matrix at `test_project_authz_routes.py:558-573`.
+- **MCP** (review F1).
+  - `http_client` rewrites `/api/...` to `/api/mcp-stdio/...`, so `apps/web-server/server/mcp_stdio/router.py` gains two proxy routes:
+    - `GET /plan/meta/adapters`: `_Read` scope, plus `authorize_project(principal, project_id, db, "viewer")` when `project_id` is given;
+    - `PATCH /projects/{project_id}/plan-sources`: `_PlanWrite` scope, plus `authorize_project(principal, project_id, db, "admin")`. It accepts only `{"disabledPlanSources": ...}` and calls the same service function as the REST route, with the same audit.
+  - `plan_sources_get(project_id)` and `plan_sources_set(project_id, disabled_adapters, disabled_connectors)` in `plan_control.py` call those routes in the `plan_emit` style.
+- **UI** (review F3, F9, F10).
+  - `SectionRouter.tsx:176` passes `projectId={project.id}` to `ProvidersPanel`.
+  - The panel calls `getAdapters({ fetchFn, projectId })`, keeping the options-object signature.
+  - It shows each source as "on", "off for this project" or "not enabled in this deployment".
+  - When `can_edit` is true, it shows toggles for the enabled sources, Save (via `setDisabledPlanSources`), and the note that changes apply from the next processing. When it is false, everything is read-only with no toggles.
+  - It refetches when `projectId` changes and after a save.
+  - All new strings use translation keys in `shared/i18n/locales/{en,fr,pt-BR}/settings.json`.
 
 **API contract** (fixed here so step 4 can run in parallel):
-- `GET /api/plan/meta/adapters?project_id=X` → `{"infra_adapters": [...], "knowledge_connectors": [...], "enabled": {"adapters": [...], "connectors": [...]}, "disabled": {"adapters": [...], "connectors": [...]}}`.
-- `PATCH /api/projects/X/settings` with body `{"disabledPlanSources": {"adapters": [...], "connectors": [...]}}` → 200 with the saved settings, 403 for a non-admin, 422 for an unknown name.
-- The panel learns admin rights from the existing project role the frontend already has. If none is available, it shows the toggles, and a 403 on save shows "Only project admins can change plan sources".
+- `GET /api/plan/meta/adapters?project_id=X` → 200 `{"infra_adapters": [...], "knowledge_connectors": [...], "enabled": {"adapters": [...], "connectors": [...]}, "disabled": {"adapters": [...], "connectors": [...]}, "can_edit": bool}`. An outsider or unknown project gets 404.
+- `PATCH /api/projects/X/settings` with body `{"disabledPlanSources": {"adapters": [...], "connectors": [...]}}` → 200 `{"success": true, "message": "..."}`. A member gets 403, and an unknown name gets 422.
+- `getAdapters(options: FetchOptions & { projectId?: string })`; `setDisabledPlanSources(projectId, {adapters, connectors}, options?)`.
 
 ## Done when
 
 | Outcome | Proven by | When |
 |---|---|---|
-| O1 Admin turns a deployment-enabled source off for one project; the next processing for that project skips it; other projects unaffected | tests/test_plan_source_filter.py two-project test; PATCH persistence test | pre-merge |
-| O2 Plan sources shows per project what the deployment enables and what the project turned off | meta route test with project_id; ProvidersPanel component test of the three states | pre-merge |
-| O3 Non-admin gets 403; each change is audited with actor, project, before and after | authz matrix row; audit payload test | pre-merge |
-| O4 The same read and change through the PFactory MCP server | tests/test_plan_control_sources.py get, set, and server-refused set | pre-merge |
+| O1 Admin turns a deployment-enabled source off for one project; the next processing for that project skips it; other projects unaffected | tests/test_plan_source_filter.py: PATCH through the REST route, then process through the wired SERVICE for A and B, including best-practices on a cold registry | pre-merge |
+| O2 Plan sources shows per project what the deployment enables and what the project turned off | scoped meta route test with best-practices listed; ProvidersPanel tests for admin, read-only viewer and project switch | pre-merge |
+| O3 Non-admin gets 403; each change is audited with actor, project, before and after | member 403 and outsider 404 rows; audit row read from a fresh session | pre-merge |
+| O4 The same read and change through the PFactory MCP server | proxy route tests through the rewritten URLs with an authorized key and a denied write; tool tests | pre-merge |
 
 ## Steps
 
-1. Settings write. Add `disabledPlanSources` to `ProjectSettingsUpdate` and persist it in the route (`apps/web-server/server/routes/projects.py:969`). Put the validation, the persistence helper and the audit call in a new `apps/web-server/server/services/plan_sources.py`, and call it from the route.
+1. Known sources and the settings write. Create `apps/backend/plan/enrich/sources.py` as decided, and use it in `plan_meta.py`'s adapters handler. In `apps/web-server/server/services/plan_sources.py`, add validation, the registry-only save and the audit call. Extend `ProjectSettingsUpdate` and the PATCH route (`projects.py:969`): bind the principal and `get_db`, take the registry-only path for a sources-only body, and keep the response shape.
    Tests in `apps/web-server/tests/test_plan_sources.py`:
-   - admin PATCH persists sorted, de-duplicated lists;
-   - an unknown name gives 422 and nothing is saved;
-   - the audit event has exactly the actor, project, before and after;
-   - no event is written when nothing changed.
-   Also add a member 403 row for the field to `test_contract_matrix_roles_and_scope_ceiling` (`apps/web-server/tests/test_project_authz_routes.py:555`).
-   Red first for the persistence test.
+   - admin PATCH persists sorted, de-duplicated lists under `settings.disabledPlanSources`;
+   - a sources-only PATCH works with no checkout directory present;
+   - an unknown name gives 422 and saves nothing;
+   - `best-practices` is accepted on a fresh registry;
+   - the audit row read from a fresh session has exactly the actor, project, before and after; an API-key actor is `apikey:<id>`;
+   - no row is written when nothing changed.
+   Add a member 403 case for the field to the matrix (`test_project_authz_routes.py:555`). Red first for the persistence test.
    → verify by `pytest -q apps/web-server/tests/test_plan_sources.py apps/web-server/tests/test_project_authz_routes.py`, all green.
    Deps: none
-   Traps:
-   - Do not write the key to `.pfactory/.env`.
-   - The settings dict passed to the audit event must contain only this field.
+   Traps: the audit event holds only this field; a body with env-backed fields keeps today's `.env` behaviour.
 
-2. Processing filter. Add the resolver to the plan service constructor (`apps/backend/plan/service.py:733`, keyword-only, default returns empty sets). Apply it before `_enrich()` as decided. Wire the web server's PlanService construction to a resolver in `plan_sources.py` that reads `load_projects()`.
-   Tests in `tests/test_plan_source_filter.py`, with `PFACTORY_ENRICH_ADAPTERS=kubernetes,aws` and fake adapters registered:
-   - project A, which disables `kubernetes`, runs only `aws`;
-   - project B runs both;
-   - no `project_id` runs both;
-   - a raising resolver runs both and logs a warning;
-   - a disabled connector is skipped the same way.
-   Red first for the A case.
+2. Processing filter on the singleton. Add `set_disabled_sources_resolver` to `PlanService`. Apply it in `process` before the `_enrich` call (`service.py:2037`), and make `_enrich` take the disabled sets and use `register_builtin_sources()`. Wire the resolver onto `SERVICE` in `main.py` startup.
+   Tests in `tests/test_plan_source_filter.py`, with `PFACTORY_ENRICH_ADAPTERS=kubernetes,aws`, `PFACTORY_ENRICH_CONNECTORS=best-practices` and fakes registered:
+   - (a) through the wired production resolver: PATCH project A to disable `kubernetes` and `best-practices`, then process a cloud-relevant plan for A and for B. A runs only `aws`; B runs all three.
+   - (b) no `project_id` runs all;
+   - (c) a raising resolver runs all and logs a warning.
+   Red first for (a).
    → verify by `pytest -q tests/test_plan_source_filter.py tests/test_enrich*.py`, all green.
-   Deps: none (the storage key is fixed above)
-   Traps: the cloud-relevance gate stays as it is; the project filter is applied on top of it.
+   Deps: 1
+   Traps: the cloud-relevance gate stays as it is, with the project filter applied on top.
 
 3. Read API and MCP.
-   - Add `project_id` to `GET /api/plan/meta/adapters` as decided, checking viewer access only when it is given. Update the existing authz route table entry at `apps/web-server/tests/test_project_authz_routes.py:139` if it needs the new form.
-   - Add `plan_sources_get` and `plan_sources_set` to `apps/backend/agents/tools_pkg/tools/plan_control.py`, after `plan_categories`, in the `plan_emit` style, with the same error handling.
+   - Add the scoped GET (`enabled`, `disabled`, `can_edit`) with in-handler authorization when `project_id` is given.
+   - Add the two proxy routes in `mcp_stdio/router.py` and the two tools in `plan_control.py` after `plan_categories`.
    Tests:
-   - in `apps/web-server/tests/test_plan_sources.py`, the meta route with and without `project_id`, and a viewer-less 403;
-   - `tests/test_plan_control_sources.py` covers both tools with a mocked `http_client`, including an HTTP 403 surfaced as an error.
-   → verify by `pytest -q apps/web-server/tests/test_plan_sources.py tests/test_plan_control_sources.py`, all green.
+   - plain GET unchanged;
+   - scoped GET for a viewer has `can_edit: false`, and for an admin `true`;
+   - an outsider and an unknown project get 404;
+   - proxy GET and PATCH through the rewritten `/api/mcp-stdio/...` URLs with an authorized key, a viewer key's PATCH refused, and an audit row written;
+   - tool tests with a mocked `http_client`, including an HTTP 403 surfaced as an error.
+   → verify by `pytest -q apps/web-server/tests/test_plan_sources.py tests/test_plan_control_sources.py tests/test_plan_mcp_proxy_sources.py`, all green.
    Deps: 1
 
-4. Frontend. In `apps/frontend-web/src/lib/planning-api.ts`, `getAdapters(projectId?)` passes `project_id`, and a new `setDisabledPlanSources(projectId, lists)` calls the PATCH. `ProvidersPanel.tsx` renders the three states, admin toggles, Save, and the next-processing note, per the API contract above. Component test `ProvidersPanel.test.tsx` covers:
-   - the three states render;
-   - Save sends the right body;
-   - a 403 shows the admin message.
-   → verify by `cd apps/frontend-web && npx vitest run src/components/planning/__tests__/ProvidersPanel.test.tsx && npx tsc --noEmit -p .`, all green.
+4. Frontend.
+   - `planning-api.ts`: `getAdapters` accepts `projectId` in its options and adds `?project_id=`; add `setDisabledPlanSources`.
+   - Extend `lib/__tests__/planning-api.test.ts` for the scoped and unscoped URLs and the PATCH body.
+   - `ProvidersPanel.tsx` takes `projectId`; `SectionRouter.tsx:176` passes it.
+   - Render per the UI decisions, with i18n keys in all three locales.
+   - `components/planning/__tests__/ProvidersPanel.test.tsx` covers: three states; admin toggles and Save body, with a refetch after save; a read-only viewer sees no toggles; changing `projectId` refetches.
+   → verify by `cd apps/frontend-web && npx vitest run src/components/planning src/lib/__tests__/planning-api.test.ts && npx tsc --noEmit -p .`, all green.
    Deps: none (works against the contract)
-   Traps: follow the panel's existing i18n and styling; no new dependency.
+   Traps: no new dependency; the existing `getAdapters({ fetchFn })` callers keep working.
 
 5. Whole-change check and PR notes. Run `## Tests` plus ruff and the ratchet on the changed Python files.
    → verify by all commands green.
@@ -135,13 +162,13 @@ PFactory, branch `feat/1124-plan-source-toggles`, base `dev`.
 ## Post-merge
 
 1. Open a PFactory follow-up issue: editing provider settings (URLs, credentials) with secrets kept outside the UI.
-2. Release and deploy PFactory, then toggle one source off in a test project and confirm the next processed plan's enrichment has no entry for it.
+2. Release and deploy PFactory, then turn one source off in a test project and confirm that the next processed plan's enrichment has no entry for it.
 
 ## Tests
 
 ```bash
-pytest -q apps/web-server/tests/test_plan_sources.py apps/web-server/tests/test_project_authz_routes.py tests/test_plan_source_filter.py tests/test_plan_control_sources.py tests/test_enrich*.py
-cd apps/frontend-web && npx vitest run src/components/planning && npx tsc --noEmit -p .
+pytest -q apps/web-server/tests/test_plan_sources.py apps/web-server/tests/test_project_authz_routes.py tests/test_plan_source_filter.py tests/test_plan_control_sources.py tests/test_plan_mcp_proxy_sources.py tests/test_enrich*.py
+cd apps/frontend-web && npx vitest run src/components/planning src/lib/__tests__/planning-api.test.ts && npx tsc --noEmit -p .
 ```
 
 ## Rollback
@@ -155,3 +182,15 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- codex-plan r1: 10 findings
+- codex-plan r1 F1 [blocker] the MCP tools hit /api/mcp-stdio/ routes that do not exist => fixed (MCP decision and step 3 proxy routes with authz tests)
+- codex-plan r1 F2 [blocker] no route constructs PlanService; the resolver must go on the SERVICE singleton, with an end-to-end test => fixed (Processing decision, step 2 test a)
+- codex-plan r1 F3 [blocker] the panel has no project id or edit capability => fixed (can_edit in the scoped GET, SectionRouter passes projectId)
+- codex-plan r1 F4 the audit actor and the session commit are unbound => fixed (Audit decision; fresh-session row test)
+- codex-plan r1 F5 a sources-only PATCH still writes the checkout .env => fixed (registry-only path and its test)
+- codex-plan r1 F6 returning saved settings would leak gitToken => fixed (response unchanged, frontend refetches)
+- codex-plan r1 F7 best-practices is not registered for listing or validation => fixed (plan/enrich/sources.py)
+- codex-plan r1 F8 a query guard as a dependency makes the plain GET 422, and outsiders get 404 => fixed (in-handler authorize_project; 404 tests)
+- codex-plan r1 F9 getAdapters takes an options object => fixed (projectId added to the options)
+- codex-plan r1 F10 locale files are outside the files list => fixed (three settings.json files listed; i18n keys required)
