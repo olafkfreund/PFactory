@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1190
 intent: intent/2026-12-12-1190-private-repo-clone-token.md
 ---
