@@ -62,12 +62,12 @@ class FakeStore:
         with self._lock:
             row = self.rows.setdefault(job_id, {})
             if row.get("service_status") == "processing":
-                return row
+                return {**row, "granted": False}
             running = sum(1 for r in self.rows.values() if r.get("service_status") == "processing")
             if self.max_concurrent > 0 and running >= self.max_concurrent:
                 raise FakeStore.SlotDenied("cap reached")
             row["service_status"] = "processing"
-            return row
+            return {**row, "granted": True}
 
     def heartbeat(self, job_id, *, ttl_seconds=None) -> bool:
         """Renew a running row's lease; False when there is nothing running."""
@@ -375,3 +375,75 @@ async def test_cancelled_caller_still_records_failure(caplog):
             )
         finally:
             release.set()
+
+
+class BlockingGrantStore(FakeStore):
+    def __init__(self, outcome="grant"):
+        super().__init__()
+        self.outcome = outcome
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def try_start(self, job_id):
+        self.entered.set()
+        assert self.release.wait(timeout=5.0)
+        if self.outcome == "denied":
+            raise self.SlotDenied("cap reached")
+        if self.outcome == "error":
+            raise RuntimeError("grant failed")
+        return super().try_start(job_id)
+
+
+async def _cancel_during_grant(store):
+    svc = PlanService(persist=False, job_store=store)
+    ran = threading.Event()
+    try:
+        task = asyncio.create_task(svc._durable_admit("j", operation=ran.set))
+        await _wait_until(store.entered.is_set)
+        task.cancel()
+        store.release.set()
+        (result,) = await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 5)
+        assert isinstance(result, asyncio.CancelledError)
+        assert not ran.is_set()
+    finally:
+        store.release.set()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_during_grant_releases_the_slot():
+    store = BlockingGrantStore()
+    await _cancel_during_grant(store)
+    await _wait_until(lambda: "j" in store.rows)
+    assert store.rows["j"]["service_status"] == "failed"
+    assert "#1188" in store.rows["j"]["error"]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_during_denied_grant_writes_nothing():
+    store = BlockingGrantStore("denied")
+    await _cancel_during_grant(store)
+    assert not store.upsert_calls
+
+
+@pytest.mark.asyncio
+async def test_cancelled_second_caller_leaves_the_running_job():
+    store = BlockingGrantStore()
+    store.rows["j"] = {"service_status": "processing"}
+    await _cancel_during_grant(store)
+    assert store.rows["j"]["service_status"] == "processing"
+    assert not store.upsert_calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["grant", "upsert"])
+async def test_cancelled_grant_errors_still_raise_cancelled(failure, monkeypatch, caplog):
+    store = BlockingGrantStore("error" if failure == "grant" else "grant")
+    if failure == "upsert":
+
+        def fail_upsert(*_args, **_kwargs):
+            raise RuntimeError("upsert failed")
+
+        monkeypatch.setattr(store, "upsert", fail_upsert)
+    with caplog.at_level(logging.WARNING, logger="plan.service"):
+        await _cancel_during_grant(store)
+    assert any(r.name == "plan.service" and r.levelno == logging.WARNING for r in caplog.records)
