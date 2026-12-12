@@ -207,6 +207,13 @@ def test_try_start_is_idempotent(make_store):
     assert store.running_count() == 1
 
 
+def test_try_start_reports_whether_it_granted(make_store):
+    store = make_store(max_concurrent=1)
+    store.upsert("only", service_status="ingested")
+    assert store.try_start("only")["granted"] is True
+    assert store.try_start("only")["granted"] is False
+
+
 def test_unlimited_cap_never_denies(make_store):
     store = make_store(max_concurrent=0)
     for jid in ("x", "y", "z"):

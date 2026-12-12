@@ -16,11 +16,14 @@ A lightweight in-process fake store stands in for the real SQLAlchemy-backed
 from __future__ import annotations
 
 import asyncio
+import gc
 import logging
+import sys
 import threading
 import time
 
 import pytest
+
 from plan.service import PlanService
 
 
@@ -59,12 +62,12 @@ class FakeStore:
         with self._lock:
             row = self.rows.setdefault(job_id, {})
             if row.get("service_status") == "processing":
-                return row
+                return {**row, "granted": False}
             running = sum(1 for r in self.rows.values() if r.get("service_status") == "processing")
             if self.max_concurrent > 0 and running >= self.max_concurrent:
                 raise FakeStore.SlotDenied("cap reached")
             row["service_status"] = "processing"
-            return row
+            return {**row, "granted": True}
 
     def heartbeat(self, job_id, *, ttl_seconds=None) -> bool:
         """Renew a running row's lease; False when there is nothing running."""
@@ -258,3 +261,191 @@ async def test_renew_lease_survives_a_store_hiccup():
     assert not task.done(), "a renewal hiccup must not end the renewal loop"
     task.cancel()
     assert len(store.heartbeats) >= 1
+
+
+# ── cancelled caller keeps the lease alive until the worker ends (#1168) ─────
+
+
+async def _wait_until(predicate, *, step: float = 0.005) -> None:
+    for _ in range(400):
+        if predicate():
+            return
+        await asyncio.sleep(step)
+    raise AssertionError("timed out waiting for condition")
+
+
+@pytest.mark.asyncio
+async def test_cancelled_caller_keeps_renewing_until_the_worker_ends():
+    """Cancelling the caller must not stop lease renewal while the thread runs (#1168)."""
+    sys.modules["server.jobstore"].lease_heartbeat_interval = lambda: 0.01
+    store = FakeStore()
+    svc = PlanService(persist=False, job_store=store)
+    release = threading.Event()
+
+    def op():
+        release.wait(timeout=5.0)
+        return "done"
+
+    try:
+        task = asyncio.create_task(svc._durable_admit("j", operation=op))
+        await _wait_until(lambda: len(store.heartbeats) >= 1)
+
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert not release.is_set()
+
+        count_after_cancel = len(store.heartbeats)
+        await asyncio.sleep(0.06)
+        assert len(store.heartbeats) > count_after_cancel, (
+            "lease renewal stopped while the worker thread was still running"
+        )
+
+        release.set()
+        await _wait_until(lambda: not svc._detached_runs)
+        # Allow any in-flight heartbeat thread call to land before taking the baseline.
+        await asyncio.sleep(0.1)
+        count_after_done = len(store.heartbeats)
+        await asyncio.sleep(0.06)
+        assert len(store.heartbeats) == count_after_done, (
+            "lease renewal kept firing after the worker thread ended"
+        )
+    finally:
+        release.set()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_caller_still_records_emitted():
+    """A cancelled caller's worker still ends its own row on completion (#1168, #1115)."""
+    sys.modules["server.jobstore"].lease_heartbeat_interval = lambda: 0.01
+    store = FakeStore()
+    svc = PlanService(persist=False, job_store=store)
+    release = threading.Event()
+
+    def op():
+        release.wait(timeout=5.0)
+        store.rows.pop("j", None)  # an operation owns its row's end state (#1115)
+        return "done"
+
+    try:
+        task = asyncio.create_task(svc._durable_admit("j", operation=op))
+        await _wait_until(lambda: len(store.heartbeats) >= 1)
+
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert not release.is_set()
+
+        release.set()
+        await _wait_until(lambda: not svc._detached_runs)
+        assert "j" not in store.rows  # nothing written after the operation ended it
+    finally:
+        release.set()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_caller_still_records_failure(caplog):
+    """A cancelled caller's failing worker leaves no row and no unretrieved logs (#1168, #1115)."""
+    sys.modules["server.jobstore"].lease_heartbeat_interval = lambda: 0.01
+    store = FakeStore()
+    svc = PlanService(persist=False, job_store=store)
+    release = threading.Event()
+
+    def op():
+        release.wait(timeout=5.0)
+        store.rows.pop("j", None)  # an operation owns its row's end state (#1115)
+        raise RuntimeError("boom")
+
+    with caplog.at_level(logging.WARNING, logger="asyncio"):
+        try:
+            task = asyncio.create_task(svc._durable_admit("j", operation=op))
+            await _wait_until(lambda: len(store.heartbeats) >= 1)
+
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert not release.is_set()
+
+            release.set()
+            await _wait_until(lambda: not svc._detached_runs)
+            assert "j" not in store.rows  # no failed row recreated after the delete
+            await asyncio.sleep(0)
+            gc.collect()
+            assert not any(
+                "exception was never retrieved" in record.getMessage().lower()
+                for record in caplog.records
+            )
+        finally:
+            release.set()
+
+
+class BlockingGrantStore(FakeStore):
+    def __init__(self, outcome="grant"):
+        super().__init__()
+        self.outcome = outcome
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def try_start(self, job_id):
+        self.entered.set()
+        assert self.release.wait(timeout=5.0)
+        if self.outcome == "denied":
+            raise self.SlotDenied("cap reached")
+        if self.outcome == "error":
+            raise RuntimeError("grant failed")
+        return super().try_start(job_id)
+
+
+async def _cancel_during_grant(store):
+    svc = PlanService(persist=False, job_store=store)
+    ran = threading.Event()
+    try:
+        task = asyncio.create_task(svc._durable_admit("j", operation=ran.set))
+        await _wait_until(store.entered.is_set)
+        task.cancel()
+        store.release.set()
+        (result,) = await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 5)
+        assert isinstance(result, asyncio.CancelledError)
+        assert not ran.is_set()
+    finally:
+        store.release.set()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_during_grant_releases_the_slot():
+    store = BlockingGrantStore()
+    await _cancel_during_grant(store)
+    await _wait_until(lambda: "j" in store.rows)
+    assert store.rows["j"]["service_status"] == "failed"
+    assert "#1188" in store.rows["j"]["error"]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_during_denied_grant_writes_nothing():
+    store = BlockingGrantStore("denied")
+    await _cancel_during_grant(store)
+    assert not store.upsert_calls
+
+
+@pytest.mark.asyncio
+async def test_cancelled_second_caller_leaves_the_running_job():
+    store = BlockingGrantStore()
+    store.rows["j"] = {"service_status": "processing"}
+    await _cancel_during_grant(store)
+    assert store.rows["j"]["service_status"] == "processing"
+    assert not store.upsert_calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["grant", "upsert"])
+async def test_cancelled_grant_errors_still_raise_cancelled(failure, monkeypatch, caplog):
+    store = BlockingGrantStore("error" if failure == "grant" else "grant")
+    if failure == "upsert":
+
+        def fail_upsert(*_args, **_kwargs):
+            raise RuntimeError("upsert failed")
+
+        monkeypatch.setattr(store, "upsert", fail_upsert)
+    with caplog.at_level(logging.WARNING, logger="plan.service"):
+        await _cancel_during_grant(store)
+    assert any(r.name == "plan.service" and r.levelno == logging.WARNING for r in caplog.records)

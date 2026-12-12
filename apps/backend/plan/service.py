@@ -754,6 +754,10 @@ class PlanService:
         self._emit_locks: dict[str, threading.Lock] = {}
         # shortcut: does not survive a restart, single-process dev only (#968).
         self._org_stamps: dict[str, str] = {}
+        # Strong references to shielded durable-admit tasks so a cancelled
+        # caller cannot let the GC drop an in-flight worker before its thread
+        # ends (#1168).
+        self._detached_runs: set[asyncio.Task[Any]] = set()
         # Monotonic sequence counter (RFC-0016 #217). Was derived as
         # ``len(_sessions)+1`` at each call — a TOCTOU race under concurrent
         # ingests (two readers see the same length → identical seq → identical
@@ -1852,6 +1856,34 @@ class PlanService:
                 self.process, session_id, external_runner=external_runner, llm=llm
             )
 
+    @staticmethod
+    async def _release_cancelled_grant(
+        store: Any, session_id: str, grant: asyncio.Future[Any]
+    ) -> None:
+        from server.jobstore import SlotDenied  # noqa: PLC0415
+
+        try:
+            result = await grant
+        except SlotDenied:
+            return
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "durable grant failed for cancelled caller %s", session_id, exc_info=True
+            )
+            return
+        if isinstance(result, dict) and result.get("granted") is True:
+            try:
+                await asyncio.to_thread(
+                    store.upsert,
+                    session_id,
+                    service_status="failed",
+                    error="caller cancelled before work started (#1188)",
+                )
+            except Exception:  # noqa: BLE001
+                logger.warning(
+                    "failed to release cancelled grant for %s", session_id, exc_info=True
+                )
+
     async def _durable_admit(
         self,
         session_id: str,
@@ -1880,7 +1912,9 @@ class PlanService:
         grant stamps an expiry, ``_renew_lease`` below refreshes it from this
         (free) event loop, and if this pod dies the lease simply lapses and the
         next grant reclaims the row. Nothing here has to run for that to work —
-        that is the point.
+        that is the point. A cancelled caller leaves the work and its renewal
+        running until the thread ends (#1168). A caller cancelled during the
+        grant releases any slot it acquired (#1188).
 
         An ``operation`` owns its row's end state: nothing is written here for
         it, because a ``failed`` upsert after the operation deleted its row
@@ -1896,12 +1930,16 @@ class PlanService:
         store = cast(Any, self._job_store)
         delay = 0.05
         while True:
+            grant = asyncio.ensure_future(asyncio.to_thread(store.try_start, session_id))
             try:
                 # Grant happens in a worker thread (the store's sync API drives
                 # its own loop via asyncio.run; calling it on the event loop
                 # would conflict), so run it via to_thread.
-                await asyncio.to_thread(store.try_start, session_id)
+                await asyncio.shield(grant)
                 break
+            except asyncio.CancelledError:
+                await self._release_cancelled_grant(store, session_id, grant)
+                raise
             except SlotDenied:
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, 1.0)  # bounded exponential backoff
@@ -1911,18 +1949,21 @@ class PlanService:
         renew = asyncio.create_task(
             self._renew_lease(store, session_id, lease_heartbeat_interval())
         )
-        try:
-            if operation is not None:
-                return await asyncio.to_thread(operation)
-            return await asyncio.to_thread(
-                self.process, session_id, external_runner=external_runner, llm=llm
-            )
-        except Exception as exc:
-            # A crashed run must not leak its concurrency slot: mark the durable
-            # row failed (terminal, off `running`) with a reason so the cap
-            # frees and never-overclaim holds. Best-effort; re-raise the
-            # original error so the caller's contract is unchanged.
-            if operation is None:
+
+        async def _run() -> Any:
+            try:
+                if operation is not None:
+                    return await asyncio.to_thread(operation)
+                return await asyncio.to_thread(
+                    self.process, session_id, external_runner=external_runner, llm=llm
+                )
+            except Exception as exc:
+                # A crashed run must not leak its concurrency slot: mark the durable
+                # row failed (terminal, off `running`) with a reason so the cap
+                # frees and never-overclaim holds. Best-effort; re-raise the
+                # original error so the caller's contract is unchanged.
+                if operation is not None:
+                    raise
                 try:
                     await asyncio.to_thread(
                         store.upsert,
@@ -1935,9 +1976,18 @@ class PlanService:
                         "failed to mark durable job %s failed after process() raised",
                         session_id,
                     )
-            raise
-        finally:
+                raise
+
+        def _finish(t: asyncio.Task[Any]) -> None:
             renew.cancel()
+            self._detached_runs.discard(t)
+            if not t.cancelled():
+                t.exception()
+
+        work = asyncio.create_task(_run())
+        self._detached_runs.add(work)
+        work.add_done_callback(_finish)
+        return await asyncio.shield(work)
 
     @staticmethod
     async def _renew_lease(store, job_id: str, interval: float) -> None:

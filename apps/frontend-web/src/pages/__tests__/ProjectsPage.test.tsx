@@ -33,6 +33,13 @@ describe('ProjectsPage', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
+  it('shows the slug but not the project path', () => {
+    render(<ProjectsPage {...props} />);
+    expect(screen.queryByText('/code/alpha')).toBeNull();
+    expect(screen.queryByTitle('/code/alpha')).toBeNull();
+    expect(screen.getByText('alpha-app')).toBeInTheDocument();
+  });
+
   it('opens and adds projects through the supplied callbacks', () => {
     props.onAdd.mockClear();
     props.onOpen.mockClear();

@@ -39,12 +39,12 @@
   --f-font-sans: 'Hanken Grotesk', ui-sans-serif, system-ui, -apple-system, sans-serif;
   --f-font-mono: 'JetBrains Mono', ui-monospace, 'SFMono-Regular', 'Menlo', monospace;
 
-  --f-text-caption: 0.75rem; /* 12px */
-  --f-leading-caption: 1rem; /* 16px */
-  --f-text-data: 0.8125rem; /* 13px */
-  --f-leading-data: 1.125rem; /* 18px */
-  --f-text-body: 0.875rem; /* 14px */
-  --f-leading-body: 1.25rem; /* 20px */
+  --f-text-caption: 0.8125rem; /* 13px */
+  --f-leading-caption: 1.125rem; /* 18px */
+  --f-text-data: 0.875rem; /* 14px */
+  --f-leading-data: 1.25rem; /* 20px */
+  --f-text-body: 0.9375rem; /* 15px */
+  --f-leading-body: 1.375rem; /* 22px */
   --f-text-body-lg: 1rem; /* 16px */
   --f-leading-body-lg: 1.5rem; /* 24px */
   --f-text-title: 1.125rem; /* 18px */

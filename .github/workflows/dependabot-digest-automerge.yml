@@ -10,6 +10,8 @@
 # Dependabot (a human pushing to its branch disables this), in the `docker`
 # ecosystem, and touch nothing but Dockerfiles. npm/pip/actions bumps are
 # untouched.
+# Bumps of docker/base.Dockerfile are left for a person: no required check
+# builds that file (Factory#3880, Factory#4000).
 name: dependabot digest auto-merge
 
 on:
@@ -47,7 +49,7 @@ jobs:
           files="$(gh pr diff "$PR_URL" --name-only)"
           echo "changed: $files"
           # Anything that is not a Dockerfile keeps the PR on the human path.
-          if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -qvE '(^|/)(Dockerfile[^/]*|[^/]+\.Dockerfile)$'; then
+          if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -qvE '(^|/)Dockerfile[^/]*$'; then
             echo "ok=true" >> "$GITHUB_OUTPUT"
           fi
 

@@ -8,16 +8,8 @@ import { useState, useMemo, useRef, useCallback } from 'react';
 import {
   Search,
   Users,
-  Sparkles,
-  CheckCircle2,
-  Send,
-  AlertCircle,
-  CheckCheck,
-  RefreshCw,
   X,
-  Filter,
   Check,
-  Loader2
 } from 'lucide-react';
 import { Input } from '../../ui/input';
 import { Badge } from '../../ui/badge';
@@ -29,7 +21,7 @@ import {
   DropdownMenuTrigger,
 } from '../../ui/dropdown-menu';
 import { useTranslation } from 'react-i18next';
-import type { PRFilterState, PRStatusFilter } from '../hooks/usePRFiltering';
+import type { PRFilterState } from '../hooks/usePRFiltering';
 import { cn } from '../../../lib/utils';
 
 interface PRFilterBarProps {
@@ -38,26 +30,8 @@ interface PRFilterBarProps {
   hasActiveFilters: boolean;
   onSearchChange: (query: string) => void;
   onContributorsChange: (contributors: string[]) => void;
-  onStatusesChange: (statuses: PRStatusFilter[]) => void;
   onClearFilters: () => void;
 }
-
-// Status options
-const STATUS_OPTIONS: Array<{
-  value: PRStatusFilter;
-  labelKey: string;
-  icon: typeof Sparkles;
-  color: string;
-  bgColor: string;
-}> = [
-  { value: 'reviewing', labelKey: 'prReview.reviewing', icon: Loader2, color: 'text-amber-400', bgColor: 'bg-amber-500/20' },
-  { value: 'not_reviewed', labelKey: 'prReview.notReviewed', icon: Sparkles, color: 'text-slate-500', bgColor: 'bg-slate-500/20' },
-  { value: 'reviewed', labelKey: 'prReview.reviewed', icon: CheckCircle2, color: 'text-blue-400', bgColor: 'bg-blue-500/20' },
-  { value: 'posted', labelKey: 'prReview.posted', icon: Send, color: 'text-purple-400', bgColor: 'bg-purple-500/20' },
-  { value: 'changes_requested', labelKey: 'prReview.changesRequested', icon: AlertCircle, color: 'text-red-400', bgColor: 'bg-red-500/20' },
-  { value: 'ready_to_merge', labelKey: 'prReview.readyToMerge', icon: CheckCheck, color: 'text-emerald-400', bgColor: 'bg-emerald-500/20' },
-  { value: 'ready_for_followup', labelKey: 'prReview.readyForFollowup', icon: RefreshCw, color: 'text-cyan-400', bgColor: 'bg-cyan-500/20' },
-];
 
 /**
  * Modern Filter Dropdown Component
@@ -285,14 +259,9 @@ export function PRFilterBar({
   hasActiveFilters,
   onSearchChange,
   onContributorsChange,
-  onStatusesChange,
   onClearFilters,
 }: PRFilterBarProps) {
   const { t } = useTranslation('common');
-
-  // Get status option by value
-  const getStatusOption = (value: PRStatusFilter) =>
-    STATUS_OPTIONS.find((opt) => opt.value === value);
 
   return (
     <div className="px-4 py-2 border-b border-border/40 bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60">
@@ -341,54 +310,6 @@ export function PRFilterBar({
                  </div>
                  <span className="truncate text-sm">{contributor}</span>
                </div>
-            )}
-          />
-        </div>
-
-        {/* Status Filter */}
-        <div className="flex-1 max-w-[240px]">
-          <FilterDropdown
-            title={t('prReview.allStatuses')}
-            icon={Filter}
-            items={STATUS_OPTIONS.map((opt) => opt.value)}
-            selected={filters.statuses}
-            onChange={onStatusesChange}
-            selectedCountLabel={t('prReview.selectedCount', { count: filters.statuses.length })}
-            noResultsLabel={t('prReview.noResultsFound')}
-            clearLabel={t('prReview.clearFilters')}
-            renderItem={(status) => {
-              const option = getStatusOption(status);
-              if (!option) return null;
-              const Icon = option.icon;
-              return (
-                <div className="flex items-center gap-2">
-                  <div className={cn("p-1 rounded-full", option.bgColor)}>
-                     <Icon className={cn("h-3 w-3", option.color)} />
-                  </div>
-                  <span className="text-sm">{t(option.labelKey)}</span>
-                </div>
-              );
-            }}
-            renderTrigger={(selected) => (
-              selected.map(status => {
-                const option = getStatusOption(status);
-                if (!option) return null;
-                const Icon = option.icon;
-                return (
-                  <Badge
-                    variant="secondary"
-                    key={status}
-                    className={cn(
-                      "rounded-sm px-1 font-normal gap-1",
-                      option.bgColor,
-                      option.color
-                    )}
-                  >
-                    <Icon className="h-3 w-3" />
-                    <span className="truncate max-w-[80px]">{t(option.labelKey)}</span>
-                  </Badge>
-                );
-              })
             )}
           />
         </div>
