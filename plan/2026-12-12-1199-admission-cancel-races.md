@@ -118,9 +118,26 @@ Revert the merge commit.
 
 ## Deviations
 
-None yet.
+- **Rebase.** `origin/dev` moved to `a03f45a1` (#1195, which also touches `service.py`) after step 1 was first committed. The unpushed branch was rebased onto it without conflicts, so the approval commit is now `3202c53c`. The line hints in this plan are from `aaf8f01f` and sit about 8 lines lower now.
+- **Step 1: Evidence written late.** Step 1's lines below were written in the commit that finishes step 2, not in step 1's own commit: the ratchet could only run once the code was committed, and it first failed against the stale base.
+- **Step 1: the test's `SlotDenied` import is inside the test function** with `# noqa: PLC0415`, because `apps/web-server` is put on `sys.path` by the `job_store` fixture, not at collection.
+- **Step 2: the `asyncio.wait` wrapper is installed just before the second cancel,** not at the start of the test, so nothing earlier can set `drop_waiting`. The test waits are bounded at 30 seconds, not 10, because the machine was heavily loaded during the run.
+- **Step 2: `_drop_shielded`** is the local helper's name; it holds the `suppress(Exception)` too, so both `except` blocks call one line.
 
 ## Evidence
+
+- 1: `$T tests/test_admission_cancel_races.py tests/test_ingest_approved.py tests/test_plan_service_durable_state.py tests/test_jobstore_state.py` (step 1 code only, before the rebase) → 75 passed
+- 1: 0f2f17d5
+- 1 red: `$T tests/test_admission_cancel_races.py -k before_worker_start` (before the service.py change) → 1 failed: AssertionError: None, assert (None is not None): the ticket was deleted
+- 2: `$T tests/test_admission_cancel_races.py tests/test_ingest_approved.py tests/test_plan_service_durable_state.py tests/test_jobstore_state.py` → 77 passed
+- 2: `PATH=$V:$PATH env -u PYTHONPATH $V/python scripts/ratchet_lint.py --base origin/dev --package apps/backend --package apps/web-server --package scripts` → ratchet PASSED: no changed file regressed (ruff + mypy); new violations: none
+- 2: 51542357
+- 2 red: `$T tests/test_admission_cancel_races.py -k second_cancel_while_releasing` (step 1 code only) → 1 failed: assert 1 == 0 where 1 = running_count(); the row is still running
+- O1: `$T tests/test_admission_cancel_races.py -k before_worker_start` → passed
+- O2: `$T tests/test_admission_cancel_races.py -k second_cancel_while_releasing` → passed
+- O3: `$T tests/test_admission_cancel_races.py -k twice_cancelled` → passed
+- O3: `$T tests/test_admission_cancel_races.py -k twice_cancelled` (detached release applied, ordering lines absent) → 1 failed: the ticket row exists again after the delete (assert {...} is None)
+- O4: `$T tests/test_ingest_approved.py tests/test_plan_service_durable_state.py tests/test_jobstore_state.py` (part of the 77) → passed with no change to those files
 
 ## Review triage
 
