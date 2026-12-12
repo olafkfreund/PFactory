@@ -79,13 +79,17 @@ Revert the merge commit.
 
 ## Evidence
 
-- 1: `pytest tests/test_plan_service_durable_state.py tests/test_ingest_approved.py tests/test_jobstore_state.py -q` → 63 passed; `ruff format --check` → clean; `ruff check` → no finding on changed lines
+- 1: `pytest tests/test_plan_service_durable_state.py tests/test_ingest_approved.py tests/test_jobstore_state.py -q` → 63 passed; `ruff format --check` → service.py and the durable-state test clean, `tests/test_jobstore_state.py` reports lines from 545 that are unchanged and fail the same way on origin/dev; `ruff check` → no finding on changed lines
 - 1 red: `pytest tests/test_plan_service_durable_state.py::test_cancelled_during_grant_releases_the_slot -q` (before the change) → AssertionError: assert 'processing' == 'failed'
 - O1: `pytest tests/test_plan_service_durable_state.py -q -k releases_the_slot` → passed
 - O2: `pytest tests/test_plan_service_durable_state.py tests/test_jobstore_state.py -q -k "denied_grant or second_caller or reports_whether or errors_still"` → passed
 
 ## Review triage
 
+- claude-diff r1: 3 findings
+- claude-diff r1 F1 a second cancel while waiting on the grant cancels the grant future and leaves a granted slot to the lease => rejected: accepted in the spec (a second cancel may propagate; the lease TTL bounds it, as before this change)
+- claude-diff r1 F2 a concurrent second caller of the same session could get granted: False between our grant and our release upsert => rejected: millisecond window that needs duplicate concurrent processing, which already misbehaves today; the plan's case (a non-granting caller never writes) is handled and tested
+- claude-diff r1 F3 Evidence claimed ruff format clean, but tests/test_jobstore_state.py has pre-existing unformatted lines => fixed (Evidence corrected)
 - codex-plan r1: 4 findings
 - codex-plan r1 F1 [blocker] the idempotent try_start path returns another caller's running row; releasing it would kill that job => fixed (intent/spec/plan: release only when try_start reports granted)
 - codex-plan r1 F2 test waits could block the loop or hang on a regression => fixed (plan: _wait_until, wait_for bound, release gate asserted)
