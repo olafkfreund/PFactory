@@ -93,15 +93,24 @@ Revert the merge commit.
 - Step 1 (agy): the askpass `if` branch is split over several lines to stay within the 100-column limit; same POSIX semantics.
 - Step 1 (manager): the host match uses `(?ai:github\.com)` (ASCII-only case folding) with a `gıthub.com` regression case. `(?i:...)` folds the dotless i under Unicode rules and accepted that distinct host, which the TFactory implementation (#1777) caught. Checked: `re.fullmatch(r'https://(?i:github\.com)/o/r', 'https://gıthub.com/o/r')` → True; with `(?ai:` → False.
 
+- Step 1 (manager, after the diff reviews): the askpass password is bound only for a github.com repository URL (`_bound_prompt_host`), with the host spelled as the URL writes it and only for a username git does not percent-encode; other URLs keep the unbound answer. The spec said `host=urlsplit(git_url).hostname` binds stored credentials too, but git's prompt keeps the URL's case, port and scheme, so that broke stored credentials on ports, `http://`, mixed-case hosts and encoded usernames, and pod-token clones of `https://GitHub.com/...` (found on TFactory#1777 and here). The match is now exact (`"$GIT_PASS_PROMPT: "`), and the helper reset goes into `GIT_CONFIG_PARAMETERS` (`_no_credential_helper_env`): `'credential.helper=' 'credential.useHttpPath=false'` appended after any inherited parameters. Git reads those last, so an inherited helper cannot come back, inherited settings are kept, and `useHttpPath=false` keeps the repository path out of the prompt the binding matches. This replaces the plan's `GIT_CONFIG_COUNT=1` entries.
+
 ## Evidence
 
 - 1: `pytest tests/test_project_clone_pod_token.py tests/test_auto_fix_pull_on_poll.py tests/test_git_credentials.py -q` → 19 passed; `ruff format --check` → clean; `ruff check` → no finding on changed lines
 - 1 red: `pytest tests/test_project_clone_pod_token.py -k test_create_project_uses_pod_token -q` (before the change) → 2 failed: AssertionError: assert None == ('x-access-token', 'tok')
 - O1: `pytest tests/test_project_clone_pod_token.py -q -k uses_pod_token` → passed
-- O2: `pytest tests/test_project_clone_pod_token.py -q -k "url_table or askpass or stored_credential"` → passed
+- O2: `pytest tests/test_project_clone_pod_token.py -q -k "url_table or askpass or stored_credential or bound_prompt or credential_helper"` → passed
 - O3: `pytest tests/test_project_clone_pod_token.py -q -k pull_clone` → passed
 
 ## Review triage
+
+- codex-diff r1: 5 findings
+- codex-diff r1 F1 [blocker] an inherited GIT_CONFIG_PARAMETERS helper is read after GIT_CONFIG_* and comes back => fixed (reset appended to GIT_CONFIG_PARAMETERS; test reads git's effective config)
+- codex-diff r1 F2 GIT_CONFIG_COUNT=1 discarded inherited indexed settings => fixed (GIT_CONFIG_* untouched; parameters appended)
+- codex-diff r1 F3 urlsplit().hostname lowercases and drops the port, so git's prompt did not match => fixed (bind only github.com, host as written)
+- codex-diff r1 F4 credential.useHttpPath=true adds the path to the prompt => fixed (pinned to false in the same parameters)
+- codex-diff r1 F5 Auto-Fix refresh ignores a stored gitCredentialId => rejected: unchanged from before (it passed no credential); out of this plan's scope
 
 - codex-plan r1: 5 findings
 - codex-plan r1 F1 [blocker] the URL check does not bind the password to git's effective destination (redirect, rewrite, other remote) => fixed (spec/plan: askpass answers only the bound host's prompt)

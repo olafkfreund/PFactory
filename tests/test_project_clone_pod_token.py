@@ -18,7 +18,9 @@ if str(_WEB_SERVER) not in sys.path:
 from server.routes.projects import ProjectCreate, create_project  # noqa: E402
 from server.services import auto_fix_service  # noqa: E402
 from server.services.project_workspace_service import (  # noqa: E402
+    _bound_prompt_host,
     _git_askpass_env,
+    _no_credential_helper_env,
     pod_github_credential,
 )
 
@@ -153,12 +155,13 @@ def test_askpass_answers_only_the_bound_host(monkeypatch: pytest.MonkeyPatch) ->
         assert unbound.stdout == "tok"
 
 
-def test_askpass_env_disables_credential_helpers() -> None:
+def test_askpass_env_disables_credential_helpers(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("GIT_CONFIG_PARAMETERS", raising=False)
     for kwargs in ({}, {"host": "github.com"}):
         with _git_askpass_env("x-access-token", "tok", **kwargs) as env:
-            assert env["GIT_CONFIG_COUNT"] == "1"
-            assert env["GIT_CONFIG_KEY_0"] == "credential.helper"
-            assert env["GIT_CONFIG_VALUE_0"] == ""
+            assert env["GIT_CONFIG_PARAMETERS"] == (
+                "'credential.helper=' 'credential.useHttpPath=false'"
+            )
 
 
 @pytest.mark.asyncio
@@ -199,3 +202,44 @@ async def test_pull_clone_uses_pod_token(tmp_path: Path, monkeypatch: pytest.Mon
         await auto_fix_service._pull_clone_if_any("proj-gl")
         assert mock_clone.await_args is not None
         assert mock_clone.await_args.kwargs["credential"] is None
+
+
+def test_bound_prompt_host_follows_git_spelling():
+    """The bound host is spelled as git prints it; other URLs stay unbound (diff review r1)."""
+    assert _bound_prompt_host("https://github.com/o/r.git", "x-access-token") == "github.com"
+    assert _bound_prompt_host("https://GitHub.com/o/r/", "x-access-token") == "GitHub.com"
+    assert _bound_prompt_host("https://git.example.com:8443/o/r", "u") is None
+    assert _bound_prompt_host("http://host.test/o/r", "u") is None
+    assert _bound_prompt_host("https://github.com/o/r", "a+b") is None
+
+
+def test_askpass_matches_the_exact_prompt():
+    """Only git's exact prompt gets the password, for a mixed-case host too."""
+    with _git_askpass_env("x-access-token", "tok", host="GitHub.com") as env:
+        assert (
+            _run_askpass(env, "Password for 'https://x-access-token@GitHub.com': ").stdout == "tok"
+        )
+        longer = _run_askpass(env, "Password for 'https://x-access-token@GitHub.com.evil.test': ")
+        assert (longer.stdout, longer.returncode) == ("", 1)
+
+
+def test_credential_helper_reset_wins_over_inherited_git_config(monkeypatch, tmp_path):
+    """Git's effective config: an inherited helper is reset last; useHttpPath is off."""
+    monkeypatch.setenv(
+        "GIT_CONFIG_PARAMETERS", "'credential.helper=cache' 'credential.useHttpPath=true'"
+    )
+    env = {**os.environ, **_no_credential_helper_env()}
+
+    def git_config(*args: str) -> list[str]:
+        out = subprocess.run(  # noqa: S603 - fixed git argv in a test
+            ["git", "config", *args],  # noqa: S607 - git from PATH, as the service runs it
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return out.stdout.splitlines()
+
+    assert git_config("--get-all", "credential.helper")[-1] == ""
+    assert git_config("--get", "credential.useHttpPath") == ["false"]

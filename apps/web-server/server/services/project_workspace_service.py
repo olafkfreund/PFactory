@@ -36,7 +36,7 @@ import stat
 import tempfile
 from collections.abc import Iterator
 from pathlib import Path
-from urllib.parse import urlparse, urlsplit
+from urllib.parse import urlparse
 
 from factory_common.logsafe import sanitize_log
 from server.services.git_utils import safe_spec_component
@@ -144,6 +144,33 @@ def pod_github_credential(git_url: str) -> tuple[str, str] | None:
     return ("x-access-token", token) if token else None
 
 
+def _bound_prompt_host(git_url: str, username: str) -> str | None:
+    """The host to bind the askpass password to, spelled as git prints it.
+
+    Only for a github.com repository URL (the pod-token form) and a username
+    git does not percent-encode; other URLs keep the unbound answer, because
+    git's prompt keeps the URL's own case, port and scheme.
+    """
+    if not _GITHUB_HTTPS_URL_RE.fullmatch(git_url) or not re.fullmatch(
+        r"[A-Za-z0-9._~-]+", username
+    ):
+        return None
+    return git_url[len("https://") : len("https://github.com")]
+
+
+def _no_credential_helper_env() -> dict[str, str]:
+    """Reset git credential helpers and pin a host-only password prompt.
+
+    Appended to ``GIT_CONFIG_PARAMETERS``, which git reads after config files
+    and ``GIT_CONFIG_*`` entries, so an inherited helper cannot come back and
+    inherited settings are kept. ``useHttpPath=false`` keeps the repository path
+    out of the prompt the askpass binding matches.
+    """
+    ours = "'credential.helper=' 'credential.useHttpPath=false'"
+    inherited = os.environ.get("GIT_CONFIG_PARAMETERS", "").strip()
+    return {"GIT_CONFIG_PARAMETERS": f"{inherited} {ours}" if inherited else ours}
+
+
 # Tiny POSIX askpass helper. git invokes it as ``<script> "<prompt>"`` and
 # reads the answer from stdout. We branch on the prompt: git asks for the
 # username first ("Username for '...'"), then the password. Both values come
@@ -158,7 +185,7 @@ case "$1" in
       printf '%s' "$GIT_PASS"
     else
       case "$1" in
-        "$GIT_PASS_PROMPT"*) printf '%s' "$GIT_PASS" ;;
+        "$GIT_PASS_PROMPT: ") printf '%s' "$GIT_PASS" ;;
         *) exit 1 ;;
       esac
     fi
@@ -196,9 +223,7 @@ def _git_askpass_env(
             "GIT_TERMINAL_PROMPT": "0",
             "GIT_USER": username,
             "GIT_PASS": token,
-            "GIT_CONFIG_COUNT": "1",
-            "GIT_CONFIG_KEY_0": "credential.helper",
-            "GIT_CONFIG_VALUE_0": "",
+            **_no_credential_helper_env(),
         }
         if host:
             env["GIT_PASS_PROMPT"] = f"Password for 'https://{username}@{host}'"
@@ -260,7 +285,7 @@ async def clone_or_update(
     if credential is not None:
         username, token = credential
         fetch_url = _inject_credential(git_url, username)
-        askpass_ctx = _git_askpass_env(username, token, host=urlsplit(git_url).hostname)
+        askpass_ctx = _git_askpass_env(username, token, host=_bound_prompt_host(git_url, username))
     else:
         askpass_ctx = contextlib.nullcontext({})
 
