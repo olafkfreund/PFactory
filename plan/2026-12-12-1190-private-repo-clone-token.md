@@ -41,11 +41,11 @@ PFactory, branch `fix/1190-private-repo-clone-token` off `dev`. The PR says `Clo
    - `test_stored_credential_wins`: monkeypatch `_resolve_git_credential` to return `("user", "stored")`, pass `gitCredentialId`, env token set; the fake receives `("user", "stored")`.
    → verify by:
    ```bash
-   cd apps/web-server && /mnt/code/Source-home/GitHub/PFactory/apps/backend/.venv/bin/pytest ../../tests/test_project_clone_pod_token.py ../../tests/test_auto_fix_pull_on_poll.py ../../tests/test_git_credentials.py -q
+   /mnt/code/Source-home/GitHub/PFactory/apps/backend/.venv/bin/pytest tests/test_project_clone_pod_token.py tests/test_auto_fix_pull_on_poll.py tests/test_git_credentials.py -q
    /mnt/code/Source-home/GitHub/PFactory/apps/backend/.venv/bin/ruff check apps/web-server/server/routes/projects.py tests/test_project_clone_pod_token.py
    /mnt/code/Source-home/GitHub/PFactory/apps/backend/.venv/bin/ruff format --check apps/web-server/server/routes/projects.py tests/test_project_clone_pod_token.py
    ```
-   (If the tests run from the repo root in this repo's CI, use that instead; check `pytest.ini`/`pyproject.toml` and the CI workflow for the working directory and `PYTHONPATH`.)
+   Run from the worktree root, as CI does (`apps/backend/.venv/bin/pytest tests/ ...`).
    Red run: `test_create_project_uses_pod_token` fails before the change (credential is `None`).
    Deps: none
    Traps:
