@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1124
 spec: spec/2026-12-12-1124-plan-source-toggles.md
 coders:
