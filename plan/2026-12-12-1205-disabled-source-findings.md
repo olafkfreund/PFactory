@@ -150,3 +150,6 @@ None yet.
 ## Review triage
 
 None yet.
+- claude-diff r1: 2 findings
+- claude-diff r1 F1 files: omits the intent and spec files in the diff => rejected: workflow artifacts outside files:
+- claude-diff r1 F2 the filter also runs for the default (set(), set()) and makes one no-op copy => rejected: behaviour is correct; no change needed
