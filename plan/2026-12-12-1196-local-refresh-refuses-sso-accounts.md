@@ -25,26 +25,28 @@ PFactory, branch `fix/1196-local-refresh-sso-revocation` off `dev`. The PR says 
 - Fix: the local route refuses every account with `oidc_sub` set. No session lookup is added to it.
 - The check at about lines 344-350 becomes two checks, in this order:
   1. `if user is None or not user.is_active:` raise the existing 401 (`detail="User not found or inactive"`, `headers={"WWW-Authenticate": "Bearer"}`), unchanged.
-  2. `if user.oidc_sub:` raise `HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="This account signs in with SSO; refresh through /api/auth/oidc/refresh", headers={"WWW-Authenticate": "Bearer"})`.
+  2. `if user.oidc_sub:` first `logger.warning("local refresh refused for SSO-linked user id=%s (#1196)", user.id)` (the user id only, never the email), then raise `HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="This account signs in with SSO; refresh through /api/auth/oidc/refresh", headers={"WWW-Authenticate": "Bearer"})`. `logger` already exists in the module (line 28).
 - Replace the comment above the old check (`# A linked account refreshes only with a token its SSO login issued ...`) with one line on the new check: `# Only /api/auth/oidc/refresh checks the SSO session, so a revoked one must not refresh here (#1196).`
 - Nothing else changes: token formats, `/api/auth/oidc/refresh`, login, bind (#1166), schema, settings.
-- Why refuse instead of looking up the session here: a linked account's password is cleared at bind, so it only holds SSO-issued tokens; those belong on the OIDC route, which also does the IdP liveness check. No client in this repository sends a linked account's token to the local route.
+- Why refuse instead of looking up the session here: a linked account's tokens belong on the OIDC route, which also does the IdP liveness check. A bind from #1166 on clears the password, so such an account only holds SSO-issued tokens; an older bind kept its password, and its tokens without a `jti` are already refused here since #1166. No client in this repository sends a linked account's token to the local route.
 
 ## Done when
 
 | Outcome | Proven by | When |
 |---|---|---|
-| O1 For an account with oidc_sub set, /api/auth/refresh answers 401 for every refresh token, with or without a jti, with or without a live SSO session row | new test test_local_refresh_refuses_a_linked_account (three token cases) and the updated test_local_refresh_token_stops_at_bind | pre-merge |
+| O1 For an account with oidc_sub set, /api/auth/refresh answers 401 for every refresh token, with or without a jti, with or without a live SSO session row | new test test_local_refresh_refuses_a_linked_account (three token cases, a logged warning without the email, and an inactive linked account keeping the old answer) and the updated test_local_refresh_token_stops_at_bind | pre-merge |
 | O2 An account without oidc_sub refreshes on /api/auth/refresh as before, and /api/auth/oidc/refresh is unchanged | the first assertion of test_local_refresh_token_stops_at_bind (unlinked user refreshes) and tests/oidc green without edits | pre-merge |
 
 ## Steps
 
 1. Red first, then the fix, then the changelog.
-   - `apps/web-server/tests/test_oidc_email_bind.py`, after `test_local_refresh_token_stops_at_bind` (ends at line 229): add `test_local_refresh_refuses_a_linked_account() -> None`. Inside `async with _session() as db:` seed a linked user with `await _seed_user(db, sub=SUB, password_hash="")` and load it with `db.get(User, ...)`. Build three tokens:
+   - `apps/web-server/tests/test_oidc_email_bind.py`, after `test_local_refresh_token_stops_at_bind` (ends at line 229): add `test_local_refresh_refuses_a_linked_account(caplog: pytest.LogCaptureFixture) -> None`, with `caplog.set_level(logging.DEBUG, logger="server")` first, as the bind test at line 61 does. Inside `async with _session() as db:` seed a linked user with `await _seed_user(db, sub=SUB, password_hash="")` and load it with `db.get(User, ...)`. Build three tokens:
      - local: `auth_routes._create_refresh_token(user)` (no `jti`);
      - revoked SSO: `oidc_routes._create_refresh_token(user, jti="revoked")`, with no `OidcRefreshSession` row;
      - live SSO: `oidc_routes._create_refresh_token(user, jti="live")`, after adding and committing `OidcRefreshSession(user_id=user.id, jti="live", oidc_sub=SUB, expires_at=datetime.utcnow() + timedelta(hours=1))` (the model is already imported in this file; import `datetime` and `timedelta`, and add `# noqa: DTZ003` only if ruff asks, matching `oidc_routes.py`).
      For each token: `with pytest.raises(HTTPException) as excinfo: await auth_routes.refresh(auth_routes.RefreshRequest(refresh_token=token), db=db)`; assert `excinfo.value.status_code == 401` and `"/api/auth/oidc/refresh" in excinfo.value.detail`.
+     Then the check order: set `user.is_active = False`, commit, and call `refresh` with the live SSO token; it raises 401 with `detail == "User not found or inactive"`.
+     After `asyncio.run(run())`: some `caplog` record's message contains `"#1196"` and the user's id, exactly three such records exist (none for the inactive call), and no record's message contains `EMAIL`.
    - Run the new test before touching `auth_routes.py` and record the failure for the `- 1 red:` Evidence line (expected: `Failed: DID NOT RAISE <class 'fastapi.exceptions.HTTPException'>` on the revoked SSO token).
    - `apps/web-server/server/routes/auth_routes.py`, about lines 344-350: apply the two checks and the comment from the decisions above.
    - `apps/web-server/tests/test_oidc_email_bind.py`, `test_local_refresh_token_stops_at_bind` (lines 212-229): keep everything up to and including the 401 assertion for the local token after the bind. Replace the last block (comment `# A token the SSO login issued (it carries a jti) still refreshes here.` and the `assert (await auth_routes.refresh(sso, db=db)).access_token`) with: the SSO-issued token (`jti="any"`) is refused too, `pytest.raises(HTTPException)` with status 401.
@@ -61,6 +63,7 @@ PFactory, branch `fix/1196-local-refresh-sso-revocation` off `dev`. The PR says 
    - The worktree has no venv; use the main checkout's `apps/backend/.venv` as above. Set `TMPDIR=/tmp/claude-1000/s/923992629301/scratchpad` if tmp space complains.
    - New test functions need `-> None` and typed arguments (mypy strict in the ratchet).
    - Keep the inactive check first: an inactive linked account must keep the "User not found or inactive" answer.
+   - Log the user id only. `test_oidc_email_bind.py` asserts that emails never reach the log.
    - Do not touch `oidc_routes.py`, `provisioning.py` or the token helpers.
    - The local pre-commit hook cannot pass in this venv (stale `mcp`); commit with `--no-verify`, CI gates.
    - Stage only the files in `files:`; check `git status` before each commit.
@@ -84,3 +87,9 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- claude-plan r1: 4 findings
+- claude-plan r1 F1 log the refusal with the user id only and assert it with caplog => fixed (plan)
+- claude-plan r1 F2 add an inactive linked account case to prove the check order => fixed (plan)
+- claude-plan r1 F3 "password is cleared at bind" holds only for binds from #1166 on => fixed (plan)
+- claude-plan r1 F4 the diff reviewer is the implementer's provider => rejected: owner directed Opus subagents for reviews this session (2026-12-12)
