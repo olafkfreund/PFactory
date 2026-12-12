@@ -55,7 +55,10 @@ beforeEach(() => {
 });
 
 describe('<ProvidersPanel>', () => {
-  it('renders the three states, toggles enabled sources for an admin, saves via PATCH, and refetches', async () => {
+  it.each([
+    { scenario: 'current', adapters: ['kubernetes'], connectors: [] },
+    { scenario: 'stale', adapters: ['kubernetes', 'gcp'], connectors: ['confluence'] },
+  ])('saves only deployment-enabled sources and refetches with $scenario disabled lists', async ({ adapters, connectors }) => {
     let adaptersPayload: AdaptersResponse = {
       infra_adapters: ['aws', 'kubernetes', 'gcp'],
       knowledge_connectors: ['best-practices', 'confluence'],
@@ -63,10 +66,7 @@ describe('<ProvidersPanel>', () => {
         adapters: ['aws', 'kubernetes'],
         connectors: ['best-practices'],
       },
-      disabled: {
-        adapters: ['kubernetes'],
-        connectors: [],
-      },
+      disabled: { adapters, connectors },
       can_edit: true,
     };
 

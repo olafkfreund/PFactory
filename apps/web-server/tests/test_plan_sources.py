@@ -1,5 +1,7 @@
 """Project plan source settings persist independently of the checkout."""
 
+import asyncio
+import fcntl
 import json
 import sqlite3
 import sys
@@ -8,7 +10,9 @@ import pytest
 from test_project_authz_routes import matrix_env  # noqa: F401
 
 from plan.enrich.knowledge import base as knowledge
-from server.services.project_paths import load_projects, save_projects
+from server.routes import project_authz, projects
+from server.services.plan_sources import DisabledPlanSources, save_disabled_sources
+from server.services.project_paths import get_projects_file, load_projects, save_projects
 
 URL = "/api/projects/proj-a/settings"
 EMPTY: dict[str, list[str]] = {"adapters": [], "connectors": []}
@@ -104,3 +108,57 @@ def test_mixed_settings_keep_env_and_audit_separate(matrix_env, tmp_path):  # no
     with sqlite3.connect(tmp_path / "matrix.db") as db:
         [(details,)] = db.execute("SELECT details_json FROM audit_logs").fetchall()
     assert json.loads(details) == {"actor": "owner-a", "before": EMPTY, "after": disabled}
+
+
+def test_general_settings_save_preserves_panel_save(matrix_env, tmp_path):  # noqa: F811
+    client, _, _ = matrix_env
+    disabled = {"adapters": ["aws"], "connectors": []}
+    assert client.patch(URL, json={"disabledPlanSources": disabled}).status_code == 200
+    settings = client.get("/api/projects/proj-a").json()["settings"]
+    assert "disabledPlanSources" not in settings
+    newer = {"adapters": ["kubernetes"], "connectors": ["best-practices"]}
+    assert client.patch(URL, json={"disabledPlanSources": newer}).status_code == 200
+    assert client.patch(URL, json={**settings, "mainBranch": "release"}).status_code == 200
+    stored = load_projects()["proj-a"]["settings"]
+    assert stored["mainBranch"] == "release"
+    assert stored["disabledPlanSources"] == newer
+    with sqlite3.connect(tmp_path / "matrix.db") as db:
+        assert db.execute(
+            "SELECT count(*) FROM audit_logs WHERE action = 'project.plan_sources.updated'"
+        ).fetchone() == (2,)
+
+
+@pytest.mark.usefixtures("matrix_env")
+def test_missing_actor_preserves_registry():
+    before = load_projects()
+    sources = DisabledPlanSources(adapters=["aws"], connectors=[])
+    with pytest.raises(ValueError, match="audit actor"):
+        asyncio.run(save_disabled_sources("proj-a", sources, {}, None))
+    assert load_projects() == before
+
+
+def test_can_edit_with_auth_disabled(matrix_env, monkeypatch):  # noqa: F811
+    client, _, _ = matrix_env
+    monkeypatch.setattr(project_authz, "_auth_disabled", lambda: True)
+    headers = {"X-Principal": "anonymous"}
+    assert (
+        client.patch(URL, json={"disabledPlanSources": EMPTY}, headers=headers).status_code == 200
+    )
+    response = client.get("/api/plan/meta/adapters?project_id=proj-a", headers=headers)
+    assert response.json()["can_edit"] is True
+
+
+@pytest.mark.usefixtures("matrix_env")
+def test_checkout_settings_lock_before_registry_read(monkeypatch):
+    def read_under_lock():
+        with (
+            get_projects_file().with_suffix(".json.lock").open("a") as probe,
+            pytest.raises(BlockingIOError),
+        ):
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return load_projects()
+
+    monkeypatch.setattr(projects, "load_projects", read_under_lock)
+    projects._update_checkout_settings(
+        "proj-a", projects.ProjectSettingsUpdate(mainBranch="release")
+    )

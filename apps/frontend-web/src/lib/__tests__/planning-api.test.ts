@@ -303,6 +303,16 @@ describe('setDisabledPlanSources', () => {
     });
   });
 
+  it('joins FastAPI validation messages on PATCH', async () => {
+    const fetchFn = makeFetch({
+      ok: false,
+      status: 422,
+      jsonBody: { detail: [{ msg: 'Unknown adapter' }, { msg: 'Unknown connector' }] },
+    });
+    await expect(setDisabledPlanSources('proj-a', { adapters: [], connectors: [] }, { fetchFn }))
+      .rejects.toThrow('Unknown adapter; Unknown connector');
+  });
+
   it('throws PlanApiError on 403 / 422 responses', async () => {
     const fetchFn = makeFetch({
       ok: false,

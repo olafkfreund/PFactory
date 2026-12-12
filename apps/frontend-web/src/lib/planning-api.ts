@@ -141,6 +141,12 @@ async function _patch<T>(
       if (data && typeof data === 'object' && 'detail' in data) {
         const d = (data as Record<string, unknown>).detail;
         if (typeof d === 'string') detail = d;
+        else if (Array.isArray(d)) {
+          detail = d.flatMap((entry: unknown) =>
+            entry && typeof entry === 'object' && 'msg' in entry && typeof entry.msg === 'string'
+              ? [entry.msg] : []
+          ).join('; ');
+        }
       }
     } catch {
       // Non-JSON body

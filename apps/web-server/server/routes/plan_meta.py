@@ -9,12 +9,12 @@ import sys
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from plan.enrich.sources import deployment_sources, known_sources
 from server.database.engine import get_db
-from server.routes.project_authz import authorize_project, visible_project_ids
+from server.routes.project_authz import authorize_project
 from server.services.plan_sources import resolve_disabled_sources
 
 _BACKEND_DIR = Path(__file__).resolve().parents[3] / "backend"
@@ -85,12 +85,17 @@ async def adapters(
         await authorize_project(user, project_id, db, "viewer")
         enabled_adapters, enabled_connectors = deployment_sources()
         disabled_adapters, disabled_connectors = resolve_disabled_sources(project_id)
+        try:
+            await authorize_project(user, project_id, db, "admin")
+            can_edit = True
+        except HTTPException:
+            can_edit = False
         result.update(
             enabled={"adapters": enabled_adapters, "connectors": enabled_connectors},
             disabled={
                 "adapters": sorted(disabled_adapters),
                 "connectors": sorted(disabled_connectors),
             },
-            can_edit=project_id in await visible_project_ids(user, db, "admin"),
+            can_edit=can_edit,
         )
     return result

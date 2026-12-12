@@ -54,11 +54,14 @@ async def save_disabled_sources(
         before = _disabled(project)
         if before == after:
             return
+        user_id = principal.get("id")
+        key_id = principal.get("api_key_id")
+        if not user_id and not key_id:
+            raise ValueError("Plan source update requires an audit actor")
+        actor = user_id or f"apikey:{key_id}"
         project.setdefault("settings", {})["disabledPlanSources"] = after
         write_project_registry(path, projects)
 
-    user_id = principal.get("id")
-    actor = user_id or f"apikey:{principal['api_key_id']}"
     await log_audit_event(
         db,
         user_id=user_id if user_id != "default" else None,

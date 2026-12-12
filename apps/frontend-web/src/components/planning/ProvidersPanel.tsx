@@ -152,8 +152,8 @@ export function ProvidersPanel({ projectId, fetchFn }: Props) {
       await setDisabledPlanSources(
         targetProjectId,
         {
-          adapters: [...draftDisabledAdapters].sort(),
-          connectors: [...draftDisabledConnectors].sort(),
+          adapters: [...draftDisabledAdapters].filter((name) => enabledAdapters.has(name)).sort(),
+          connectors: [...draftDisabledConnectors].filter((name) => enabledConnectors.has(name)).sort(),
         },
         { fetchFn },
       );

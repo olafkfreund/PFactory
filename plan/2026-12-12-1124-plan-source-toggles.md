@@ -201,6 +201,14 @@ Revert the merge. Saved `disabledPlanSources` keys are then ignored, which is to
 - 5: `scripts/ratchet_lint.py --base origin/dev --package apps/backend --package apps/web-server --package scripts` → ratchet PASSED, no new violations
 - O2: apps/frontend-web/src/components/planning/__tests__/ProvidersPanel.test.tsx
 
+- 1 red: `pytest -q apps/web-server/tests/test_plan_sources.py -k 'general_settings or missing_actor or can_edit_with_auth_disabled or lock_before_registry_read'` → 4 failed. F1 returned disabledPlanSources in general settings. F2 changed the registry before failing attribution. F3 reported can_edit false for a caller permitted to PATCH. F4 allowed a second exclusive lock at the registry read.
+- 1: `pytest -q apps/web-server/tests/test_plan_sources.py -k 'general_settings or missing_actor or can_edit_with_auth_disabled or lock_before_registry_read'` → 4 passed.
+- 4 red: `npx vitest run src/components/planning/__tests__/ProvidersPanel.test.tsx src/lib/__tests__/planning-api.test.ts` → 2 failed, 23 passed. F5 returned “422 OK” for a validation error list. F6 sent stale gcp and confluence entries.
+- 4: `npx vitest run src/components/planning src/lib/__tests__/planning-api.test.ts && npx tsc --noEmit -p .` → 108 tests passed in 11 files, TypeScript exited 0.
+- 5: `env -u PYTHONPATH PYTHONPATH=apps/backend:apps/web-server /mnt/code/Source-home/GitHub/PFactory/apps/backend/.venv/bin/python -m pytest -q apps/web-server/tests/test_plan_sources.py apps/web-server/tests/test_project_authz_routes.py tests/test_plan_source_filter.py tests/test_plan_control_sources.py tests/test_plan_mcp_proxy_sources.py tests/test_enrich*.py` → 47 passed, 1 deprecation warning.
+- 5: `ruff format --check $(git diff --name-only origin/dev -- '*.py')` → 13 files already formatted.
+- 5: `ruff check --statistics $(git diff --name-only origin/dev -- '*.py')` → 209 findings across the PR. The four Python files touched in r1 have the same findings by rule and message as their committed versions (90 total).
+
 ## Review triage
 
 - codex-plan r1: 10 findings
@@ -214,3 +222,11 @@ Revert the merge. Saved `disabledPlanSources` keys are then ignored, which is to
 - codex-plan r1 F8 a query guard as a dependency makes the plain GET 422, and outsiders get 404 => fixed (in-handler authorize_project; 404 tests)
 - codex-plan r1 F9 getAdapters takes an options object => fixed (projectId added to the options)
 - codex-plan r1 F10 locale files are outside the files list => fixed (three settings.json files listed; i18n keys required)
+
+- claude-diff r1: 6 findings
+- claude-diff r1 F1 general project responses exposed disabledPlanSources to stale page saves => fixed (apps/web-server/server/routes/projects.py)
+- claude-diff r1 F2 source changes could precede audit attribution => fixed (apps/web-server/server/services/plan_sources.py)
+- claude-diff r1 F3 scoped can_edit used a different rule from the PATCH gate => fixed (apps/web-server/server/routes/plan_meta.py)
+- claude-diff r1 F4 checkout settings read the registry before taking the writer lock => fixed (apps/web-server/server/routes/projects.py)
+- claude-diff r1 F5 PATCH errors lost FastAPI validation messages => fixed (apps/frontend-web/src/lib/planning-api.ts)
+- claude-diff r1 F6 panel saves retained deployment-disabled sources => fixed (apps/frontend-web/src/components/planning/ProvidersPanel.tsx)
