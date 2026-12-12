@@ -575,7 +575,8 @@ class JobStateStore:
         Raises :class:`SlotDenied` when the cap is full (the caller queues/
         retries) and is idempotent for a row already ``running`` (returns it
         without consuming a second slot). An unlimited cap (``<= 0``) skips the
-        count and starts immediately.
+        count and starts immediately. The returned ``granted`` flag is true only
+        when this call acquired the slot.
         """
         return self._run(self._try_start_async(job_id))
 
@@ -619,7 +620,7 @@ class JobStateStore:
 
             # Idempotent: already running -> return without a second slot.
             if me.lifecycle_state == "running":
-                return _to_dict(me)
+                return {**_to_dict(me), "granted": False}
 
             # Count running jobs under the advisory lock — a plain COUNT is
             # accurate here because no other grant can run concurrently.
@@ -644,7 +645,7 @@ class JobStateStore:
             # Refresh so the onupdate-bumped updated_at is loaded before
             # serialising (avoids a lazy refresh outside the greenlet).
             await session.refresh(me)
-            return _to_dict(me)
+            return {**_to_dict(me), "granted": True}
 
     def close(self) -> None:
         """Dispose the engine and stop the background loop (tests / shutdown)."""
