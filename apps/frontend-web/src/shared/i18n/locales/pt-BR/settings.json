@@ -290,7 +290,26 @@
       "description": "Entradas de registro, modelos de plano e adaptadores de provedor",
       "registry": "Registro",
       "templates": "Modelos",
-      "providers": "Provedores"
+      "providers": "Provedores",
+      "providersPanel": {
+        "loading": "Carregando provedores…",
+        "llmProviders": "Provedores LLM ({{count}})",
+        "noProviders": "Nenhum provedor configurado.",
+        "infraAdapters": "Adaptadores de infraestrutura ({{count}})",
+        "noInfraAdapters": "Nenhum adaptador de infraestrutura configurado.",
+        "knowledgeConnectors": "Conectores de conhecimento ({{count}})",
+        "noKnowledgeConnectors": "Nenhum conector de conhecimento configurado.",
+        "status": {
+          "on": "Ativo",
+          "offForProject": "Desativado para este projeto",
+          "notEnabled": "Não habilitado nesta implantação"
+        },
+        "toggleAriaLabel": "Alternar {{source}}",
+        "nextProcessingNote": "As alterações entram em vigor a partir do próximo processamento. Os achados anteriores de uma fonte desativada são mantidos.",
+        "save": "Salvar",
+        "saving": "Salvando…",
+        "saved": "Salvo"
+      }
     }
   },
   "agentProfile": {

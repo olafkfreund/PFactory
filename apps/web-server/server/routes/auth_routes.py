@@ -341,11 +341,18 @@ async def refresh(body: RefreshRequest, db: AsyncSession = Depends(get_db)):
     result = await db.execute(select(User).where(User.id == user_id))
     user = result.scalar_one_or_none()
 
-    # A linked account refreshes only with a token its SSO login issued (those carry a jti).
-    if user is None or not user.is_active or (user.oidc_sub and not payload.get("jti")):
+    if user is None or not user.is_active:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="User not found or inactive",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    # Only /api/auth/oidc/refresh checks the SSO session: a revoked one must not pass here (#1196).
+    if user.oidc_sub:
+        logger.warning("local refresh refused for SSO-linked user id=%s (#1196)", user.id)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="This account signs in with SSO; refresh through /api/auth/oidc/refresh",
             headers={"WWW-Authenticate": "Bearer"},
         )
 

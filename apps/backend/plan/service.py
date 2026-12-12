@@ -47,11 +47,13 @@ from plan.detect.source_inspector import inspect_source
 from plan.detect.target_classifier import apply as detect_apply, classify_plan
 from plan.emit.contract_sync import ContractSyncState, SyncError, fold_event
 from plan.emit.signing import _canonical
+from plan.enrich.sources import deployment_sources, register_builtin_sources
 from plan.ingest.artifacts import ingest_artifacts
 from plan.ingest.channels import ingest_bytes, ingest_text
 from plan.models import Criterion, NormalizedPlan, slugify
 from plan.plan_types import apply as plan_type_apply, select_for
 from plan.recon import classify_change_mode, reconnoiter
+from plan.recon.org_context import read_org_context
 from plan.review.approval import (
     approve as approve_review,
     is_valid as approval_is_valid,
@@ -738,6 +740,7 @@ class PlanService:
         job_store: object | None = None,
         session_store: SessionStore | None = None,
     ) -> None:
+        self._disabled_sources_resolver: Callable[[str], tuple[set[str], set[str]]] | None = None
         self._sessions: dict[str, PlanSession] = {}
         # RFC-0016 (#217): process() now runs in a worker thread (see
         # `process_async`), so concurrent offloaded runs mutate the shared
@@ -1659,6 +1662,11 @@ class PlanService:
 
     # ── process (the pipeline core) ────────────────────────────────────
 
+    def set_disabled_sources_resolver(
+        self, resolver: Callable[[str], tuple[set[str], set[str]]]
+    ) -> None:
+        self._disabled_sources_resolver = resolver
+
     def process(self, session_id: str, *, external_runner=None, llm=None) -> PlanSession:
         """Detect → plan-type → enrich → decompose → synthesize → review gates.
 
@@ -2034,7 +2042,13 @@ class PlanService:
         )
         if resolved_tier is not None and resolved_tier != detected.autonomy_tier:
             detected = detected.model_copy(update={"autonomy_tier": resolved_tier})
-        plan = self._enrich(plan_type_apply(detected))
+        disabled: tuple[set[str], set[str]] = (set(), set())
+        if session.project_id and self._disabled_sources_resolver:
+            try:
+                disabled = self._disabled_sources_resolver(session.project_id)
+            except Exception:  # noqa: BLE001 - resolver failure must leave processing available
+                logger.warning("Could not resolve disabled plan sources", exc_info=True)
+        plan = self._enrich(plan_type_apply(detected), disabled)
         descriptor = select_for(plan)
         return plan, descriptor
 
@@ -2131,6 +2145,16 @@ class PlanService:
             )
         return "\n".join(lines)
 
+    def _org_context(self, session: PlanSession, plan: NormalizedPlan, llm: object) -> str:
+        """The repository's org context pack for the LLM decompose prompt (#1198).
+
+        Read only when an LLM will see it and reconnaissance read the repository:
+        a non-software plan or a failed recon must not clone again.
+        """
+        if llm is None or plan.repo_map is None or not plan.repo_map.available:
+            return ""
+        return read_org_context(session.repo, session.base_ref)
+
     def _decompose(
         self, session: PlanSession, plan: NormalizedPlan, descriptor: object, *, llm=None
     ) -> EpicPlan:
@@ -2144,6 +2168,7 @@ class PlanService:
             llm=llm,
             usage_sink=usage_sink,
             history=self.outcome_history(session) if llm is not None else "",
+            org_context=self._org_context(session, plan, llm),
         )
         for u in usage_sink:
             session.record_usage(u)
@@ -2255,7 +2280,9 @@ class PlanService:
                 }
         return plan.model_copy(update=update)
 
-    def _enrich(self, plan: NormalizedPlan) -> NormalizedPlan:
+    def _enrich(
+        self, plan: NormalizedPlan, disabled: tuple[set[str], set[str]] | None = None
+    ) -> NormalizedPlan:
         """Attach live infra context from the adapters named in
         ``PFACTORY_ENRICH_ADAPTERS`` (comma-separated, e.g. ``aws``).
 
@@ -2282,11 +2309,12 @@ class PlanService:
         cloud_relevant = is_cloud_relevant(plan)
 
         # ── infra adapters (probe AWS / k8s / …) ───────────────────────
-        adapters = [
-            n.strip()
-            for n in os.environ.get("PFACTORY_ENRICH_ADAPTERS", "").split(",")
-            if n.strip()
-        ]
+        adapters, connectors = deployment_sources()
+        if disabled:
+            adapters = [name for name in adapters if name not in disabled[0]]
+            connectors = [name for name in connectors if name not in disabled[1]]
+        if adapters or connectors:
+            register_builtin_sources()
         if adapters:
             # Only probe cloud/cluster infra when the plan actually targets it.
             cloud_adapters = {"aws", "azure", "gcp", "kubernetes", "openshift"}
@@ -2294,11 +2322,6 @@ class PlanService:
         if adapters:
             from plan.enrich.base import get_adapter
 
-            for mod in ("kubernetes", "openshift", "azure", "aws", "gcp"):
-                try:
-                    __import__(f"plan.enrich.adapters.{mod}")
-                except Exception:
-                    pass
             # Replace prior snapshots so a re-process doesn't multiply findings.
             infra = [
                 e
@@ -2320,26 +2343,10 @@ class PlanService:
         # and EKS network management — matched out of its own OUT-OF-SCOPE
         # sentence ("Out of scope: ... a database") — under a `why` string that
         # asserts "the plan should follow it" (#386).
-        connectors = [
-            n.strip()
-            for n in os.environ.get("PFACTORY_ENRICH_CONNECTORS", "").split(",")
-            if n.strip() and (n.strip() != "best-practices" or cloud_relevant)
-        ]
+        connectors = [name for name in connectors if name != "best-practices" or cloud_relevant]
         if connectors:
             from plan.enrich.knowledge.base import get_connector
 
-            for mod in (
-                "git_markdown",
-                "backstage",
-                "confluence",
-                "gitbook",
-                "notion",
-                "best_practices",
-            ):
-                try:
-                    __import__(f"plan.enrich.knowledge.{mod}")
-                except Exception:
-                    pass
             wiki_root = os.environ.get("PFACTORY_WIKI_ROOT")
             knowledge = [
                 k

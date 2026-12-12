@@ -47,7 +47,7 @@ from plan.ingest.artifacts import ArtifactIngestError
 from plan.service import SERVICE, EmitInProgressError, PlanInputError, PlanServiceError
 from server.database.engine import get_db
 from server.routes.organizations import ROLE_LEVELS
-from server.routes.plan_meta import categories as plan_categories
+from server.routes.plan_meta import adapters as plan_adapters, categories as plan_categories
 from server.routes.plan_pipeline import (
     ApproveBody,
     EmitContractBody,
@@ -83,6 +83,7 @@ from server.services.audit_service import (
     ACTION_MCP_PLAN_PROCESS,
     ACTION_MCP_PLAN_REJECT,
 )
+from server.services.plan_sources import DisabledPlanSources, save_disabled_sources
 from server.tenancy import resolve_tenant
 
 from ..mcp_remote.auth import AuthenticatedKey
@@ -685,6 +686,35 @@ async def proxy_plan_audit_pack(
 @router.get("/plan/meta/categories")
 async def proxy_plan_categories(_: _Read) -> dict[str, Any]:
     return await plan_categories()
+
+
+@router.get("/plan/meta/adapters")
+async def proxy_plan_adapters(
+    request: FastAPIRequest,
+    key: _Read,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    project_id: str | None = None,
+) -> dict[str, Any]:
+    request.state.user = _principal(key)
+    return await plan_adapters(request, db, project_id)
+
+
+class PlanSourcesUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    disabled_plan_sources: DisabledPlanSources = Field(alias="disabledPlanSources")
+
+
+@router.patch("/projects/{project_id}/plan-sources")
+async def proxy_set_plan_sources(
+    project_id: str,
+    body: PlanSourcesUpdate,
+    key: _PlanWrite,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict[str, Any]:
+    principal = _principal(key)
+    await authorize_project(principal, project_id, db, "admin")
+    await save_disabled_sources(project_id, body.disabled_plan_sources, principal, db)
+    return {"success": True, "message": "Project settings updated successfully"}
 
 
 @router.post("/plan/sessions/ingest-text")

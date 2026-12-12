@@ -414,6 +414,7 @@ service itself, but honored where present.
 | `DEBUG_LEVEL` | `1` | Backend debug verbosity level. | `core/debug.py` |
 | `DEBUG_LOG_FILE` | none | File to write backend debug logs to. | `core/debug.py` |
 | `USE_CLAUDE_MD` | off | On (`true`): load `CLAUDE.md` project context. | `core/client.py` |
+| `PFACTORY_ORG_CONTEXT` | off | On (`true`): add the repository's org context pack (CONTRIBUTING, CODEOWNERS, AGENTS.md, CLAUDE.md, PR and issue templates, ADRs) to the Decompose prompt as reference material. Costs one more read-only clone per LLM decompose. `CLAUDE.md` is included whatever `USE_CLAUDE_MD` says, cut at 16,000 bytes, redacted and tag-escaped, and framed as reference material. | `plan/recon/org_context.py` |
 | `ENABLE_FANCY_UI` | `true` | Toggle rich CLI UI. | `ui/capabilities.py` |
 | `NO_COLOR` | unset | Standard: disable colored output. | `ui/capabilities.py`, `cli/mcp_commands.py` |
 | `FORCE_COLOR` | unset | Standard: force colored output. | `ui/capabilities.py` |

@@ -36,13 +36,16 @@ from server.routes.project_authz import (
 )
 from server.services import task_log_store
 from server.services.git_utils import confine_to_workspace, git_run, safe_spec_component
+from server.services.plan_sources import DisabledPlanSources, save_disabled_sources
 from server.services.project_paths import (
     NO_LOCAL_CLONE_DETAIL,
     get_projects_file,
     load_projects,
+    locked_projects_file,
     resolve_project_path,
     resolve_project_path_or_error,
     save_projects,
+    write_project_registry,
 )
 from server.services.project_workspace_service import (
     GitOperationError,
@@ -356,7 +359,8 @@ def project_to_response(
         "useClaudeMd": True,
     }
     # Merge saved settings from projects.json (written by update_project_settings)
-    saved_settings = project_data.get("settings", {})
+    saved_settings = project_data.get("settings", {}).copy()
+    saved_settings.pop("disabledPlanSources", None)
     if not include_secrets:
         secret_keys = ("token", "secret", "password", "credential", "apikey", "api_key")
         saved_settings = {
@@ -929,6 +933,9 @@ class ProjectSettingsUpdate(BaseModel):
 
     model_config = ConfigDict(populate_by_name=True)
 
+    disabled_plan_sources: DisabledPlanSources | None = Field(
+        default=None, alias="disabledPlanSources"
+    )
     model: str | None = None
     # BUG-1.2-003: Validate memoryBackend against allowed values
     memoryBackend: MemoryBackendType | None = None
@@ -966,106 +973,121 @@ class ProjectSettingsUpdate(BaseModel):
         return v
 
 
-@router.patch("/{project_id}/settings", dependencies=[Depends(require_project_access("admin"))])
-async def update_project_settings(project_id: str, settings: ProjectSettingsUpdate):
+@router.patch("/{project_id}/settings")
+async def update_project_settings(
+    project_id: str,
+    settings: ProjectSettingsUpdate,
+    principal: Annotated[dict[str, Any], Depends(require_project_access("admin"))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict[str, Any]:
     """Update project settings."""
-    projects = load_projects()
-    if project_id not in projects:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Project not found",
-        )
+    if settings.model_fields_set != {"disabled_plan_sources"}:
+        _update_checkout_settings(project_id, settings)
+    if settings.disabled_plan_sources is not None:
+        await save_disabled_sources(project_id, settings.disabled_plan_sources, principal, db)
+    return {"success": True, "message": "Project settings updated successfully"}
 
+
+def _update_checkout_settings(project_id: str, settings: ProjectSettingsUpdate) -> None:
+    path = get_projects_file()
     try:
-        project_data = projects[project_id]
-        project_path = Path(project_data["path"])
-        env_path = project_path / ".pfactory" / ".env"
+        with locked_projects_file(path):
+            projects = load_projects()
+            if project_id not in projects:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Project not found",
+                )
 
-        # Read existing .env or start fresh
-        existing = {}
-        if env_path.exists():
-            for line in env_path.read_text().split("\n"):
-                line = line.strip()
-                if line and not line.startswith("#") and "=" in line:
-                    key, value = line.split("=", 1)
-                    existing[key.strip()] = value.strip()
+            project_data = projects[project_id]
+            project_path = Path(project_data["path"])
+            env_path = project_path / ".pfactory" / ".env"
 
-        # Map ProjectSettingsUpdate fields to environment variables
-        # Only update non-None values
-        settings_dict = settings.model_dump(exclude_none=True)
+            # Read existing .env or start fresh
+            existing = {}
+            if env_path.exists():
+                for line in env_path.read_text().split("\n"):
+                    line = line.strip()
+                    if line and not line.startswith("#") and "=" in line:
+                        key, value = line.split("=", 1)
+                        existing[key.strip()] = value.strip()
 
-        env_mapping = {
-            "model": "AI_FACTORY_MODEL",
-            "memoryBackend": "MEMORY_BACKEND",
-            "graphitiMcpUrl": "GRAPHITI_MCP_URL",
-            "mainBranch": "MAIN_BRANCH",
-            "gitProvider": "GIT_PROVIDER",
-            "gitToken": "GIT_TOKEN",
-            "gitBaseUrl": "GIT_BASE_URL",
-            "gitOrg": "GIT_ORG",
-            "gitProject": "GIT_PROJECT",
-            "gitRepo": "GIT_REPO",
-        }
+            # Map ProjectSettingsUpdate fields to environment variables
+            # Only update non-None values
+            settings_dict = settings.model_dump(
+                exclude_none=True, exclude={"disabled_plan_sources"}
+            )
 
-        # Handle boolean settings with "true"/"false" string values
-        bool_mapping = {
-            "graphitiMcpEnabled": "GRAPHITI_ENABLED",
-            "useClaudeMd": "USE_CLAUDE_MD",
-            "remoteControlByDefault": "REMOTE_CONTROL_BY_DEFAULT",
-            "delegateByDefault": "DELEGATE_BY_DEFAULT",
-        }
+            env_mapping = {
+                "model": "AI_FACTORY_MODEL",
+                "memoryBackend": "MEMORY_BACKEND",
+                "graphitiMcpUrl": "GRAPHITI_MCP_URL",
+                "mainBranch": "MAIN_BRANCH",
+                "gitProvider": "GIT_PROVIDER",
+                "gitToken": "GIT_TOKEN",
+                "gitBaseUrl": "GIT_BASE_URL",
+                "gitOrg": "GIT_ORG",
+                "gitProject": "GIT_PROJECT",
+                "gitRepo": "GIT_REPO",
+            }
 
-        # Update string/value settings
-        for settings_key, env_key in env_mapping.items():
-            if settings_key in settings_dict:
-                existing[env_key] = str(settings_dict[settings_key])
+            # Handle boolean settings with "true"/"false" string values
+            bool_mapping = {
+                "graphitiMcpEnabled": "GRAPHITI_ENABLED",
+                "useClaudeMd": "USE_CLAUDE_MD",
+                "remoteControlByDefault": "REMOTE_CONTROL_BY_DEFAULT",
+                "delegateByDefault": "DELEGATE_BY_DEFAULT",
+            }
 
-        # Mirror for backwards compatibility
-        if settings_dict.get("gitToken"):
-            existing["GITHUB_TOKEN"] = str(settings_dict["gitToken"])
-        if settings_dict.get("gitRepo"):
-            existing["GITHUB_REPO"] = str(settings_dict["gitRepo"])
+            # Update string/value settings
+            for settings_key, env_key in env_mapping.items():
+                if settings_key in settings_dict:
+                    existing[env_key] = str(settings_dict[settings_key])
 
-        # Update boolean settings
-        for settings_key, env_key in bool_mapping.items():
-            if settings_key in settings_dict:
-                existing[env_key] = "true" if settings_dict[settings_key] else "false"
+            # Mirror for backwards compatibility
+            if settings_dict.get("gitToken"):
+                existing["GITHUB_TOKEN"] = str(settings_dict["gitToken"])
+            if settings_dict.get("gitRepo"):
+                existing["GITHUB_REPO"] = str(settings_dict["gitRepo"])
 
-        # Ensure .pfactory directory exists
-        env_path.parent.mkdir(parents=True, exist_ok=True)
+            # Update boolean settings
+            for settings_key, env_key in bool_mapping.items():
+                if settings_key in settings_dict:
+                    existing[env_key] = "true" if settings_dict[settings_key] else "false"
 
-        # Write back to .env file
-        content = "\n".join(f"{k}={v}" for k, v in existing.items())
-        env_path.write_text(content)
+            # Ensure .pfactory directory exists
+            env_path.parent.mkdir(parents=True, exist_ok=True)
 
-        # Set secure file permissions (owner read/write only)
-        env_path.chmod(0o600)
+            # Write back to .env file
+            content = "\n".join(f"{k}={v}" for k, v in existing.items())
+            env_path.write_text(content)
 
-        # Also update settings in projects.json
-        if "settings" not in project_data:
-            project_data["settings"] = {}
+            # Set secure file permissions (owner read/write only)
+            env_path.chmod(0o600)
 
-        # BUG-1.2-005: Handle notifications field specially to merge with existing values
-        if "notifications" in settings_dict:
-            notifications_update = settings_dict.pop("notifications")
-            if notifications_update:
-                # Ensure notifications dict exists
-                if "notifications" not in project_data["settings"]:
-                    project_data["settings"]["notifications"] = {
-                        "onTaskComplete": True,
-                        "onTaskFailed": True,
-                        "onReviewNeeded": True,
-                        "sound": True,
-                    }
-                # Merge the update into existing notifications
-                project_data["settings"]["notifications"].update(notifications_update)
+            # Also update settings in projects.json
+            if "settings" not in project_data:
+                project_data["settings"] = {}
 
-        project_data["settings"].update(settings_dict)
-        project_data["updated_at"] = datetime.now().isoformat()
+            # BUG-1.2-005: Handle notifications field specially to merge with existing values
+            if "notifications" in settings_dict:
+                notifications_update = settings_dict.pop("notifications")
+                if notifications_update:
+                    # Ensure notifications dict exists
+                    if "notifications" not in project_data["settings"]:
+                        project_data["settings"]["notifications"] = {
+                            "onTaskComplete": True,
+                            "onTaskFailed": True,
+                            "onReviewNeeded": True,
+                            "sound": True,
+                        }
+                    # Merge the update into existing notifications
+                    project_data["settings"]["notifications"].update(notifications_update)
 
-        save_projects(projects)
+            project_data["settings"].update(settings_dict)
+            project_data["updated_at"] = datetime.now().isoformat()
 
-        return {"success": True, "message": "Project settings updated successfully"}
+            write_project_registry(path, projects)
 
     except HTTPException:
         raise

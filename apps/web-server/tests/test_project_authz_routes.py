@@ -33,6 +33,7 @@ from server.routes import (
     files as files_routes,
     git as git_routes,
     pfactory_tasks as pfactory_tasks_routes,
+    plan_meta,
     plan_pipeline as plan_pipeline_routes,
     project_authz,
     projects as projects_routes,
@@ -471,10 +472,8 @@ def matrix_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     asyncio.run(_seed())
 
     monkeypatch.setenv("PFACTORY_WORKSPACE_ROOT", str(ws_root))
-    monkeypatch.setattr(project_paths, "load_projects", lambda: dict(projects_data))
-    monkeypatch.setattr(projects_routes, "load_projects", lambda: dict(projects_data))
-    monkeypatch.setattr(projects_routes, "save_projects", projects_data.update)
-    monkeypatch.setattr(tasks_routes, "load_projects", lambda: dict(projects_data))
+    monkeypatch.setattr(get_settings(), "PROJECTS_DATA_DIR", str(tmp_path))
+    project_paths.save_projects(projects_data)
     monkeypatch.setattr(files_routes, "confine_to_project", lambda p: Path(p).resolve())
     monkeypatch.setattr(files_routes, "confine_to_workspace", lambda p: Path(p).resolve())
     monkeypatch.setattr(
@@ -495,6 +494,8 @@ def matrix_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     app.include_router(git_routes.router, prefix="/api/git")
     app.include_router(pfactory_tasks_routes.router, prefix="/api/pfactory/tasks")
     app.include_router(plan_pipeline_routes.router)
+    app.include_router(plan_meta.router)
+    app.include_router(mcp_stdio_router)
 
     async def _override_db() -> Any:
         async with session_local() as db:
@@ -526,6 +527,12 @@ def matrix_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
             "api_key_id": "k-foreign",
             "org_id": "org-b",
             "scopes": ("api",),
+        },
+        "org-a-admin-key": {
+            "id": None,
+            "api_key_id": "k-admin",
+            "org_id": "org-a",
+            "scopes": ("admin",),
         },
         "org-a-service-key": {
             "id": None,
@@ -589,6 +596,14 @@ def test_contract_matrix_roles_and_scope_ceiling(matrix_env: Any) -> None:
             "/api/projects/proj-a/initialize", headers={"X-Principal": "member-a"}
         ).status_code
         == 200
+    )
+    assert (
+        client.patch(
+            "/api/projects/proj-a/settings",
+            json={"disabledPlanSources": {"adapters": ["aws"], "connectors": []}},
+            headers={"X-Principal": "member-a"},
+        ).status_code
+        == 403
     )
     assert (
         client.patch(
