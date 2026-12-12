@@ -36,7 +36,7 @@ import stat
 import tempfile
 from collections.abc import Iterator
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 from factory_common.logsafe import sanitize_log
 from server.services.git_utils import safe_spec_component
@@ -126,21 +126,51 @@ def _inject_credential(git_url: str, username: str) -> str:
     return f"https://{username}@{rest}"
 
 
+_GITHUB_HTTPS_URL_RE = re.compile(r"https://(?ai:github\.com)/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/?")
+
+
+def pod_github_credential(git_url: str) -> tuple[str, str] | None:
+    """Return the pod's GitHub token credential for an HTTPS github.com repo URL.
+
+    Used as a fallback when no stored ``gitCredentialId`` is supplied
+    (PFactory#1190, Factory#3890). Only matches exact
+    ``https://github.com/<owner>/<repo>[/]`` URLs so the pod token is never
+    offered to other hosts, ports, userinfo, queries, fragments, or nested
+    paths. Checks ``GITHUB_TOKEN`` first, then ``GH_TOKEN``.
+    """
+    if not _GITHUB_HTTPS_URL_RE.fullmatch(git_url):
+        return None
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    return ("x-access-token", token) if token else None
+
+
 # Tiny POSIX askpass helper. git invokes it as ``<script> "<prompt>"`` and
 # reads the answer from stdout. We branch on the prompt: git asks for the
 # username first ("Username for '...'"), then the password. Both values come
 # from the environment (``GIT_USER`` / ``GIT_PASS``) — never argv — so the
-# token never appears in any process command line.
+# token never appears in any process command line. When ``GIT_PASS_PROMPT`` is
+# set, the password is only printed for prompts starting with that exact prefix.
 _GIT_ASKPASS_SCRIPT = """#!/bin/sh
 case "$1" in
   Username*) printf '%s' "$GIT_USER" ;;
-  *)         printf '%s' "$GIT_PASS" ;;
+  *)
+    if [ -z "$GIT_PASS_PROMPT" ]; then
+      printf '%s' "$GIT_PASS"
+    else
+      case "$1" in
+        "$GIT_PASS_PROMPT"*) printf '%s' "$GIT_PASS" ;;
+        *) exit 1 ;;
+      esac
+    fi
+    ;;
 esac
 """
 
 
 @contextlib.contextmanager
-def _git_askpass_env(username: str, token: str) -> Iterator[dict[str, str]]:
+def _git_askpass_env(
+    username: str, token: str, *, host: str | None = None
+) -> Iterator[dict[str, str]]:
     """Yield env vars that feed a git credential via ``GIT_ASKPASS``.
 
     Writes the askpass helper to a ``0700`` temp file and points
@@ -149,6 +179,10 @@ def _git_askpass_env(username: str, token: str) -> Iterator[dict[str, str]]:
     ``/proc/<pid>/environ`` is owner-only; ``/proc/<pid>/cmdline`` is
     world-readable -- that asymmetry is the whole point of the move. The
     script is removed when the context exits.
+
+    When ``host`` is given, ``GIT_PASS_PROMPT`` binds the password answer to
+    that exact host so a redirect or rewrite cannot siphon the token. Both
+    forms disable any configured git credential helper via ``GIT_CONFIG_*``.
     """
     handle = tempfile.NamedTemporaryFile(  # noqa: SIM115 - closed explicitly below
         mode="w", prefix="git-askpass-", suffix=".sh", delete=False
@@ -157,12 +191,18 @@ def _git_askpass_env(username: str, token: str) -> Iterator[dict[str, str]]:
         handle.write(_GIT_ASKPASS_SCRIPT)
         handle.close()
         Path(handle.name).chmod(stat.S_IRWXU)  # 0700 — owner-only rwx
-        yield {
+        env = {
             "GIT_ASKPASS": handle.name,
             "GIT_TERMINAL_PROMPT": "0",
             "GIT_USER": username,
             "GIT_PASS": token,
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "credential.helper",
+            "GIT_CONFIG_VALUE_0": "",
         }
+        if host:
+            env["GIT_PASS_PROMPT"] = f"Password for 'https://{username}@{host}'"
+        yield env
     finally:
         with contextlib.suppress(OSError):
             Path(handle.name).unlink()
@@ -220,7 +260,7 @@ async def clone_or_update(
     if credential is not None:
         username, token = credential
         fetch_url = _inject_credential(git_url, username)
-        askpass_ctx = _git_askpass_env(username, token)
+        askpass_ctx = _git_askpass_env(username, token, host=urlsplit(git_url).hostname)
     else:
         askpass_ctx = contextlib.nullcontext({})
 

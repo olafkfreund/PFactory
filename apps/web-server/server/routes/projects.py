@@ -47,6 +47,7 @@ from server.services.project_paths import (
 from server.services.project_workspace_service import (
     GitOperationError,
     clone_or_update,
+    pod_github_credential,
     slug_from_git_url,
     workspace_root,
 )
@@ -672,6 +673,8 @@ async def create_project(project: ProjectCreate, org_id: str | None = None) -> d
         credential: tuple[str, str] | None = None
         if project.gitCredentialId:
             credential = await _resolve_git_credential(project.gitCredentialId)
+        else:
+            credential = pod_github_credential(project.gitUrl)
         try:
             cloned_path = await clone_or_update(
                 git_url=project.gitUrl,

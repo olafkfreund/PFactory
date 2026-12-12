@@ -90,9 +90,16 @@ Revert the merge commit.
 
 ## Deviations
 
-None yet.
+- Step 1 (agy): the askpass `if` branch is split over several lines to stay within the 100-column limit; same POSIX semantics.
+- Step 1 (manager): the host match uses `(?ai:github\.com)` (ASCII-only case folding) with a `gıthub.com` regression case. `(?i:...)` folds the dotless i under Unicode rules and accepted that distinct host, which the TFactory implementation (#1777) caught. Checked: `re.fullmatch(r'https://(?i:github\.com)/o/r', 'https://gıthub.com/o/r')` → True; with `(?ai:` → False.
 
 ## Evidence
+
+- 1: `pytest tests/test_project_clone_pod_token.py tests/test_auto_fix_pull_on_poll.py tests/test_git_credentials.py -q` → 19 passed; `ruff format --check` → clean; `ruff check` → no finding on changed lines
+- 1 red: `pytest tests/test_project_clone_pod_token.py -k test_create_project_uses_pod_token -q` (before the change) → 2 failed: AssertionError: assert None == ('x-access-token', 'tok')
+- O1: `pytest tests/test_project_clone_pod_token.py -q -k uses_pod_token` → passed
+- O2: `pytest tests/test_project_clone_pod_token.py -q -k "url_table or askpass or stored_credential"` → passed
+- O3: `pytest tests/test_project_clone_pod_token.py -q -k pull_clone` → passed
 
 ## Review triage
 
