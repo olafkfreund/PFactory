@@ -150,29 +150,23 @@ async def test_add_project_persists_cloned_from(tmp_path, monkeypatch):
     so the pull-on-poll hook can find it later."""
     from server.routes.projects import ProjectCreate, create_project
 
-    captured: dict = {}
+    from server.services import project_paths
 
-    def fake_load_projects():
-        return {}
-
-    def fake_save_projects(data):
-        captured["projects"] = data
-
+    # The registry itself is a temporary file (conftest keeps tests off the real
+    # one); create_project writes it under the registry lock (#1208).
     async def fake_clone(**kwargs):
         # Pretend the clone landed under tmp_path
         path = tmp_path / "olaf-PFactory"
         path.mkdir(exist_ok=True)
         return path
 
-    monkeypatch.setattr("server.routes.projects.load_projects", fake_load_projects)
-    monkeypatch.setattr("server.routes.projects.save_projects", fake_save_projects)
     monkeypatch.setattr("server.routes.projects.clone_or_update", fake_clone)
 
     project = ProjectCreate(gitUrl="https://github.com/olaf/PFactory.git", branch="dev")
     await create_project(project)
 
     # Exactly one project should have been saved with clonedFrom set.
-    saved = captured["projects"]
+    saved = project_paths.load_projects()
     assert len(saved) == 1
     only_project = next(iter(saved.values()))
     assert only_project["clonedFrom"] == "https://github.com/olaf/PFactory.git"

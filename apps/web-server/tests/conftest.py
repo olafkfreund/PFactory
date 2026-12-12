@@ -19,6 +19,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 # Put `apps/web-server` on sys.path for every module in this tree.
 #
 # Twenty-one of these modules do this insert themselves; eleven of the
@@ -54,3 +56,30 @@ def pytest_ignore_collect(collection_path: Path, config: Any) -> bool | None:  #
     # Annotated local: `missing_deps` is loaded by path, so its members are Any.
     ignored: bool | None = missing_deps.should_ignore(collection_path)
     return ignored
+
+
+@pytest.fixture(autouse=True)
+def _projects_registry_off_home(tmp_path_factory, monkeypatch):
+    """No test reads or writes the real ``~/.pfactory/projects.json`` (#1208).
+
+    Writers take the registry path from ``get_projects_file``; a test that
+    replaces only ``load_projects`` / ``save_projects`` by name would otherwise
+    reach the developer's own registry.
+    """
+    try:
+        from server.services import project_paths  # noqa: PLC0415 - optional in backend-only runs
+    except ImportError:  # backend-only environment: no web-server registry
+        return
+    real = project_paths.get_projects_file
+    home = Path.home() / ".pfactory"
+    safe: list[Path] = []
+
+    def _guarded() -> Path:
+        path = real()
+        if path.parent != home:
+            return path  # the test pointed the registry somewhere itself
+        if not safe:
+            safe.append(tmp_path_factory.mktemp("registry") / "projects.json")
+        return safe[0]
+
+    monkeypatch.setattr(project_paths, "get_projects_file", _guarded)

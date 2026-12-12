@@ -39,8 +39,10 @@ shouldn't be able to drive itself recursively.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -112,6 +114,8 @@ def write_visual_inspection_meta(spec_dir: Path, visual_inspection: dict | None)
 
 
 def _projects_file(root: Path | None = None) -> Path:
+    # PFACTORY_WORKSPACE_ROOT and the web server's APP_PROJECTS_DATA_DIR must be
+    # the same directory: the lock in _add_project only helps on one shared file.
     return (root or _workspace_root()) / "projects.json"
 
 
@@ -144,19 +148,37 @@ def _add_project(entry: dict[str, Any], shape: str, root: Path | None = None) ->
     """Persist one new project in the shape the file already has."""
     pf = _projects_file(root)
     pf.parent.mkdir(parents=True, exist_ok=True)
-    if shape == "by_id":
-        # Re-read the raw dict so the web server's own entries (repo, settings,
-        # ...) are written back untouched rather than re-derived.
-        raw = json.loads(pf.read_text())
-        raw[entry["id"]] = {
-            "name": entry["name"],
-            "path": entry["root_path"],
-            "root_path": entry["root_path"],
-            "created_at": entry["created_at"],
-        }
-    else:
-        raw = {"projects": [*_load_projects(root)["projects"], entry]}
-    pf.write_text(json.dumps(raw, indent=2))
+    # The web server's lock file and atomic replace (#1208), repeated from
+    # apps/web-server/server/services/project_paths.py, which this package
+    # cannot import. Held from the re-read to the write, so neither side
+    # overwrites what the other saved in between.
+    with pf.with_suffix(".json.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            if shape == "by_id":
+                # Re-read the raw dict so the web server's own entries (repo,
+                # settings, ...) are written back untouched rather than re-derived.
+                raw = json.loads(pf.read_text())
+                raw[entry["id"]] = {
+                    "name": entry["name"],
+                    "path": entry["root_path"],
+                    "root_path": entry["root_path"],
+                    "created_at": entry["created_at"],
+                }
+            else:
+                raw = {"projects": [*_load_projects(root)["projects"], entry]}
+            fd, tmp = tempfile.mkstemp(dir=pf.parent, prefix=f".{pf.name}.")
+            try:
+                with os.fdopen(fd, "w") as output:
+                    json.dump(raw, output, indent=2)
+                    output.flush()
+                    os.fsync(output.fileno())
+                os.replace(tmp, pf)  # noqa: PTH105 - explicit atomic replacement
+            except BaseException:
+                Path(tmp).unlink(missing_ok=True)
+                raise
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
 
 
 def _spec_dir(project_id: str, spec_id: str, root: Path | None = None) -> Path:
