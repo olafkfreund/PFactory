@@ -82,9 +82,18 @@ Revert the merge commit. No data or schema is touched.
 
 ## Deviations
 
-None yet.
+- Step 1: the new test builds the session expiry with `datetime.now(UTC).replace(tzinfo=None)`, not `datetime.utcnow()`, so no `noqa` is needed; the value is the same naive UTC time.
+- Step 1: the comment on the new check reads "Only /api/auth/oidc/refresh checks the SSO session: a revoked one must not pass here (#1196)." The planned wording was 105 characters and failed E501 in the ratchet.
+- Step 1: the token loop tries the revoked SSO token first, so the red run fails on the hole itself.
 
 ## Evidence
+
+- 1: `python -m pytest -q -p no:cacheprovider apps/web-server/tests/test_oidc_email_bind.py tests/oidc` → 15 passed, 6 skipped
+- 1: `python scripts/ratchet_lint.py --base origin/dev --package apps/backend --package apps/web-server --package scripts` → ratchet PASSED: no changed file regressed (ruff + mypy); new violations: none
+- 1: `ruff format --check apps/web-server/server/routes/auth_routes.py apps/web-server/tests/test_oidc_email_bind.py` → 2 files already formatted
+- 1 red: `python -m pytest -q -p no:cacheprovider apps/web-server/tests/test_oidc_email_bind.py::test_local_refresh_refuses_a_linked_account` (before the change) → Failed: DID NOT RAISE <class 'fastapi.exceptions.HTTPException'>; 1 failed
+- O1: `python -m pytest -q -p no:cacheprovider apps/web-server/tests/test_oidc_email_bind.py -k "refuses_a_linked_account or stops_at_bind"` → 2 passed
+- O2: `python -m pytest -q -p no:cacheprovider apps/web-server/tests/test_oidc_email_bind.py tests/oidc` → 15 passed, 6 skipped (tests/oidc skip without an IdP, so the OIDC route is proven unchanged by `git diff origin/dev --stat -- apps/web-server/server/routes/oidc_routes.py` → empty)
 
 ## Review triage
 
