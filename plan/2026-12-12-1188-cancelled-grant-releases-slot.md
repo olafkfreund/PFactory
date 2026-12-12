@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1188
 spec: spec/2026-12-12-1188-cancelled-grant-releases-slot.md
 coders:
