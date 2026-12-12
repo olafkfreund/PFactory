@@ -4,6 +4,7 @@
 
 ### Bug Fixes
 
+- **ingest-approved (#1197):** a line that starts with a one-line triple-backtick code span (` ```cmd``` text`) no longer opens a code fence, so the steps after it are kept and a plan with such a line before `## Steps` is ingested.
 - **ingest-approved (#1115):** the artifact claim lease is 60 s and renewed while the review runs, so a killed pod no longer blocks a triple for 30 min; a busy intake answers one 409 message with `Retry-After: 5`; the `artifact-review:*` admission job rows are deleted when the review ends; the router maps `PlanInputError` to 422; numbered lines inside code fences (any fence length or mix) are no longer parsed as steps.
 - **intake scan (#1113):** the Nix placeholder `packages.<system>.x` inside a code span no longer flags a plan; bare `<system>` text still does.
 

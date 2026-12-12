@@ -85,9 +85,18 @@ Revert the merge commit. No data or schema is touched.
 
 ## Deviations
 
-None yet.
+- Step 1: the condition is written as `if match and match.group(1)[0] == "`" and "`" in match.group(2): match = None`, followed by the two original lines. The planned `opens = bool(match) and not (...)` form added two `mypy --strict` errors (`bool(match)` does not narrow `match`), which failed the ratchet. Behaviour is the same.
+- Step 1: `ruff format --check tests/test_ingest_artifacts.py` is not clean and was not run to green. The file is already unformatted on `origin/dev` for this ruff version, `tests/` is outside CI's format gate (`apps/backend apps/web-server scripts`), and reformatting would rewrite existing tests. The new tests follow the file's style; `ruff check` on it passes.
 
 ## Evidence
+
+- 1: `python -m pytest -q -p no:cacheprovider tests/test_ingest_artifacts.py tests/test_ingest_approved.py` → 34 passed
+- 1: `python scripts/ratchet_lint.py --base origin/dev --package apps/backend --package apps/web-server --package scripts` → ratchet PASSED: no changed file regressed (ruff + mypy); new violations: none
+- 1: `ruff format --check apps/backend/plan/ingest/artifacts.py` → 1 file already formatted
+- 1 red: `python -m pytest -q -p no:cacheprovider tests/test_ingest_artifacts.py -k inline_triple` (before the change) → 2 failed: assert ['First'] == ['First', 'Second', 'Third']; ArtifactIngestError: plan needs numbered steps
+- O1: `python -m pytest -q -p no:cacheprovider tests/test_ingest_artifacts.py -k span_in_a_step` → 1 passed
+- O2: `python -m pytest -q -p no:cacheprovider tests/test_ingest_artifacts.py -k span_before_steps` → 1 passed
+- O3: `python -m pytest -q -p no:cacheprovider tests/test_ingest_artifacts.py -k "inside_a_fence or preamble or real_triples"` → 6 passed
 
 ## Review triage
 
