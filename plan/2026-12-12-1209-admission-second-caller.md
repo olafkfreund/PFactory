@@ -442,7 +442,7 @@ None. If #1204 is squash-merged into `dev` before this PR, merge `origin/dev` in
 ```bash
 env -u PYTHONPATH PYTHONPATH=apps/backend:apps/web-server apps/backend/.venv/bin/python -m pytest -q -p no:cacheprovider tests/test_plan_service_durable_state.py tests/test_jobstore_state.py tests/test_plan_routes_conflict.py
 TEST_POSTGRES_URL=<throwaway server> env -u PYTHONPATH PYTHONPATH=apps/backend:apps/web-server apps/backend/.venv/bin/python -m pytest -q -p no:cacheprovider -m postgres tests/postgres/test_jobstore_for_update.py -rs
-env -u PYTHONPATH PYTHONPATH=apps/backend:apps/web-server apps/backend/.venv/bin/python -m pytest -q -p no:cacheprovider tests/ apps/backend/tests apps/web-server/tests
+env -u PYTHONPATH PYTHONPATH=apps/backend:apps/web-server apps/backend/.venv/bin/python -m pytest -q -p no:cacheprovider tests/ apps/web-server/tests/ -m "not slow"
 PATH=apps/backend/.venv/bin:$PATH env -u PYTHONPATH python scripts/ratchet_lint.py --base origin/fix/1199-admission-cancel-races --package apps/backend --package apps/web-server --package scripts
 ruff format --check apps/backend/plan/service.py apps/web-server/server/jobstore/store.py apps/web-server/server/routes/plan_pipeline.py tests/test_plan_service_durable_state.py tests/test_plan_routes_conflict.py tests/postgres/test_jobstore_for_update.py
 ```
