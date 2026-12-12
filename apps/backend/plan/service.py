@@ -53,6 +53,7 @@ from plan.ingest.channels import ingest_bytes, ingest_text
 from plan.models import Criterion, NormalizedPlan, slugify
 from plan.plan_types import apply as plan_type_apply, select_for
 from plan.recon import classify_change_mode, reconnoiter
+from plan.recon.org_context import read_org_context
 from plan.review.approval import (
     approve as approve_review,
     is_valid as approval_is_valid,
@@ -2173,6 +2174,16 @@ class PlanService:
             )
         return "\n".join(lines)
 
+    def _org_context(self, session: PlanSession, plan: NormalizedPlan, llm: object) -> str:
+        """The repository's org context pack for the LLM decompose prompt (#1198).
+
+        Read only when an LLM will see it and reconnaissance read the repository:
+        a non-software plan or a failed recon must not clone again.
+        """
+        if llm is None or plan.repo_map is None or not plan.repo_map.available:
+            return ""
+        return read_org_context(session.repo, session.base_ref)
+
     def _decompose(
         self, session: PlanSession, plan: NormalizedPlan, descriptor: object, *, llm=None
     ) -> EpicPlan:
@@ -2186,6 +2197,7 @@ class PlanService:
             llm=llm,
             usage_sink=usage_sink,
             history=self.outcome_history(session) if llm is not None else "",
+            org_context=self._org_context(session, plan, llm),
         )
         for u in usage_sink:
             session.record_usage(u)
