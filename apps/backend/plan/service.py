@@ -1800,7 +1800,9 @@ class PlanService:
             )
 
     @staticmethod
-    async def _release_cancelled_grant(store: Any, session_id: str, grant: asyncio.Future) -> None:
+    async def _release_cancelled_grant(
+        store: Any, session_id: str, grant: asyncio.Future[Any]
+    ) -> None:
         from server.jobstore import SlotDenied  # noqa: PLC0415
 
         try:
