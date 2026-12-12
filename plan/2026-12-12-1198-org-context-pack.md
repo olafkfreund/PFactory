@@ -177,3 +177,7 @@ Revert the merge commit. The old pin and module set come back together.
 - claude-plan r1 F4 test (a) is true by construction; make it a golden or exact-tail assertion => fixed (plan)
 - claude-plan r1 F5 the size is about 64 KB of file bodies plus framing, not "up to 64,000 bytes" => fixed (plan)
 - claude-plan r1 F6 choose the import style in plan/service.py and the patch target => fixed (plan)
+- claude-diff r1: 3 findings
+- claude-diff r1 F1 only the size-limit part of the org-context invariant has a fires-test; redaction and truncation parts have none => rejected: nit, the parts are correct and the hub tests cover redaction and truncation
+- claude-diff r1 F2 the invariant does not assert contains_secret(token) for its probe secret => rejected: nit, an unredacted token still makes the check fire, so a drifted secret table shows up as a failure
+- claude-diff r1 F3 no test follows org_context from decompose() through decompose_with_llm into the prompt => rejected: nit, plumbing is two keyword arguments read in review; not a plan outcome
