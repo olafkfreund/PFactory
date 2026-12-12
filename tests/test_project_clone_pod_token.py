@@ -49,7 +49,7 @@ def test_pod_credential_url_table(monkeypatch: pytest.MonkeyPatch) -> None:
         "http://github.com/o/r",
         "https://gitlab.com/o/r",
         "https://github.com.evil.test/o/r",
-        "https://gıthub.com/o/r",
+        "https://g\u0131thub.com/o/r",  # dotless i; (?i) would fold it
         "https://github.com:443/o/r",
         "https://github.com:/o/r",
         "https://u@github.com/o/r",
