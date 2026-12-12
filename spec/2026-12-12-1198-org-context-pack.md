@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1198
 intent: intent/2026-12-12-1198-org-context-pack.md
 ---
