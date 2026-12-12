@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1115
 spec: spec/2026-12-05-1115-ingest-approved-followups.md
 coders:        # this wave is Fable-only: every step goes to a Claude Code worker
