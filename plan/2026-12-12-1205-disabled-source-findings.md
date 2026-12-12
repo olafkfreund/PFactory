@@ -142,7 +142,10 @@ None yet.
 
 ## Evidence
 
-None yet.
+- 1: `pytest -q tests/test_plan_source_filter.py tests/test_knowledge_wiring.py apps/web-server/tests/test_plan_sources.py` → 24 passed
+- 1 red: `pytest -q tests/test_plan_source_filter.py -k reprocess_drops` (test added, service.py untouched) → 1 failed, AssertionError on `out.enrichment.infra == [kept_infra]`: the kubernetes entry was still there
+- O1: `pytest -q tests/test_plan_source_filter.py -k reprocess_drops` → 1 passed
+- O2: `pytest -q tests/test_plan_source_filter.py tests/test_knowledge_wiring.py apps/web-server/tests/test_plan_sources.py` → 24 passed, the 23 existing tests unchanged; the new test keeps the terraform and confluence entries
 
 ## Review triage
 

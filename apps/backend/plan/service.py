@@ -2313,6 +2313,21 @@ class PlanService:
         if disabled:
             adapters = [name for name in adapters if name not in disabled[0]]
             connectors = [name for name in connectors if name not in disabled[1]]
+            enrichment = enrichment.model_copy(
+                update={
+                    # A disabled source's earlier findings must not outlive it (#1205).
+                    "infra": [
+                        e
+                        for e in enrichment.infra
+                        if not (isinstance(e, dict) and e.get("adapter") in disabled[0])
+                    ],
+                    "knowledge": [
+                        k
+                        for k in enrichment.knowledge
+                        if not (isinstance(k, dict) and k.get("connector") in disabled[1])
+                    ],
+                }
+            )
         if adapters or connectors:
             register_builtin_sources()
         if adapters:
