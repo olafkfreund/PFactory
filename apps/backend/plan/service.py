@@ -1799,6 +1799,32 @@ class PlanService:
                 self.process, session_id, external_runner=external_runner, llm=llm
             )
 
+    @staticmethod
+    async def _release_cancelled_grant(store: Any, session_id: str, grant: asyncio.Future) -> None:
+        from server.jobstore import SlotDenied  # noqa: PLC0415
+
+        try:
+            result = await grant
+        except SlotDenied:
+            return
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "durable grant failed for cancelled caller %s", session_id, exc_info=True
+            )
+            return
+        if isinstance(result, dict) and result.get("granted") is True:
+            try:
+                await asyncio.to_thread(
+                    store.upsert,
+                    session_id,
+                    service_status="failed",
+                    error="caller cancelled before work started (#1188)",
+                )
+            except Exception:  # noqa: BLE001
+                logger.warning(
+                    "failed to release cancelled grant for %s", session_id, exc_info=True
+                )
+
     async def _durable_admit(
         self,
         session_id: str,
@@ -1828,7 +1854,8 @@ class PlanService:
         (free) event loop, and if this pod dies the lease simply lapses and the
         next grant reclaims the row. Nothing here has to run for that to work —
         that is the point. A cancelled caller leaves the work and its renewal
-        running until the thread ends (#1168).
+        running until the thread ends (#1168). A caller cancelled during the
+        grant releases any slot it acquired (#1188).
         """
         # Deferred + optional import (see _resolve_job_store): only reached when
         # a durable store is configured, so server.jobstore is importable here.
@@ -1840,12 +1867,16 @@ class PlanService:
         store = cast(Any, self._job_store)
         delay = 0.05
         while True:
+            grant = asyncio.ensure_future(asyncio.to_thread(store.try_start, session_id))
             try:
                 # Grant happens in a worker thread (the store's sync API drives
                 # its own loop via asyncio.run; calling it on the event loop
                 # would conflict), so run it via to_thread.
-                await asyncio.to_thread(store.try_start, session_id)
+                await asyncio.shield(grant)
                 break
+            except asyncio.CancelledError:
+                await self._release_cancelled_grant(store, session_id, grant)
+                raise
             except SlotDenied:
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, 1.0)  # bounded exponential backoff

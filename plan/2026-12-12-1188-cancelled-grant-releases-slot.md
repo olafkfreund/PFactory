@@ -75,9 +75,14 @@ Revert the merge commit.
 
 ## Deviations
 
-None yet.
+- Step 1 (Codex): the cancellation tests share one helper for the bounded wait, the `finally` gate release and the operation-recorder assertion, so every case runs the same sequence.
 
 ## Evidence
+
+- 1: `pytest tests/test_plan_service_durable_state.py tests/test_ingest_approved.py tests/test_jobstore_state.py -q` → 63 passed; `ruff format --check` → clean; `ruff check` → no finding on changed lines
+- 1 red: `pytest tests/test_plan_service_durable_state.py::test_cancelled_during_grant_releases_the_slot -q` (before the change) → AssertionError: assert 'processing' == 'failed'
+- O1: `pytest tests/test_plan_service_durable_state.py -q -k releases_the_slot` → passed
+- O2: `pytest tests/test_plan_service_durable_state.py tests/test_jobstore_state.py -q -k "denied_grant or second_caller or reports_whether or errors_still"` → passed
 
 ## Review triage
 
