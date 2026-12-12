@@ -173,7 +173,7 @@ export function SectionRouter({
               <TemplatesPanel />
             </TabsContent>
             <TabsContent value="providers" className="mt-4">
-              <ProvidersPanel />
+              <ProvidersPanel projectId={project.id} />
             </TabsContent>
           </Tabs>
         </SettingsSection>
