@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 1208
 intent: intent/2026-12-12-1208-projects-json-lock.md
 ---
@@ -33,7 +33,7 @@ Each site's load, change and save go inside one `with updating_projects() as pro
 
 | Site | Inside the block |
 |---|---|
-| `routes/projects.py` `ensure_tracked_project` | the lookup for an existing project and the insert |
+| `routes/projects.py` `ensure_tracked_project` | not the helper: it takes `locked_projects_file` itself, looks the project up under the lock and calls `write_project_registry` only when it inserts. It runs on every pipeline call and almost always finds the project, so it must not rewrite and sync the file each time |
 | `routes/projects.py` `create_project` | `_check_project_overlap` and the insert (the directory checks and the clone stay before it) |
 | `routes/projects.py` `update_project` | the 404 check, path checks and field updates |
 | `routes/projects.py` `remove_project` | the 404 check and the delete |
@@ -52,6 +52,8 @@ Rules for every block:
 - `_add_project` takes an exclusive `flock` on `<projects file>.lock` (the same file the web-server locks: `path.with_suffix(".json.lock")`) around its re-read and its write.
 - The write goes to a temporary file in the same directory, is flushed and synced, and replaces the registry with `os.replace`.
 - The backend cannot import the web-server's helper (the dependency runs the other way), so these few lines are repeated in `task_control.py`, with a comment naming `project_paths.py` as the twin.
+- A one-line comment at `_projects_file` says that `PFACTORY_WORKSPACE_ROOT` and the web-server's `APP_PROJECTS_DATA_DIR` must point at the same directory; the lock only helps when both sides open the same file.
+- The `shape` argument is still decided by the caller's earlier, unlocked load. A file that changes shape between that load and the write (list to keyed, or back) is written in the old shape. That race exists today and is not part of this task.
 - The duplicate-id check in `project_create` (the caller) stays as it is; `_add_project` already re-reads the file in the keyed shape, and now re-reads the list shape under the lock too.
 
 ### D4. Database backend
@@ -77,9 +79,9 @@ PFactory has no database backend for the registry: no `PROJECTS_BACKEND` setting
 
 ## Verification
 
-Each test puts a competing, correctly locked write (the plan-source toggle's shape) between a writer's load and its save, by starting it in a thread the first time the registry is read. Before the fix the competing write finishes at once and is then overwritten; after it, the thread waits for the lock and both changes are in the file.
+Each test puts a competing, correctly locked write (the plan-source toggle's shape) between a writer's load and its save, by starting it in a thread at the read whose result the writer saves: the first read for the auto-fix writers and `_add_project`, the second for `initialize_project` and the env route, which resolve the project path first. Every case was run on `dev` at `fe961041` and fails there. Before the fix the competing write finishes at once and is then overwritten; after it, the thread waits for the lock and both changes are in the file.
 
-- O1: one such test per site class: `update_project` (projects routes), the settings mirror in `routes/context.py`, `save_config` and `_set_queue` (auto-fix). Plus `updating_projects` itself: a block that raises writes nothing, and the lock is free again after the block.
+- O1: one such test per site class: `initialize_project` (projects routes), the settings mirror in `routes/context.py`, `save_config` and `_set_queue` (auto-fix). `ensure_tracked_project` leaves the file's modification time unchanged when the project already exists. Plus `updating_projects` itself: a block that raises writes nothing, and the lock is free again after the block.
 - O2: the same test against the backend's `_add_project` in the keyed shape, and one where the web-server helper holds the lock and `_add_project` waits.
 - O3: `_add_project` with `os.replace` failing leaves the old file intact and no temporary file behind.
-- O4: the existing suites for projects, context, auto-fix, plan sources and the MCP project tools stay green.
+- O4: eleven named existing test files for projects, the env route, auto-fix, plan sources and the MCP project tools stay green (120 passed, 1 skipped on `dev`).
