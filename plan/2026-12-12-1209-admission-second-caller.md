@@ -4,11 +4,11 @@ issue: 1209
 spec: spec/2026-12-12-1209-admission-second-caller.md
 tiers:
   1: "heavy — concurrency: a new conditional UPDATE in the job store that decides whether a running row is failed"
-  2: "heavy — concurrency: the admission path refuses a second run and releases a cancelled grant conditionally"
-  3: "standard — two route error arms and a changelog line, with a regression test"
+  2: "heavy — concurrency: the admission path refuses a second run, releases a cancelled grant conditionally, and refuses an edit during a run"
+  3: "standard — two route error arms and a changelog line are light on their own, but the step also carries the real-race route test (two requests against a live service and store), which is new test logic beyond the light size"
 reviewers:
-  - claude (plan) # steps 1 and 2 are heavy; in this batch the manager (Opus) reviews the plan
-  - claude (diff) # the manager (Opus) reviews the diff; the implementer is a separate Fable session
+  - claude (plan)
+  - claude (diff)
 files:
   - plan/2026-12-12-1209-admission-second-caller.md
   - apps/web-server/server/jobstore/store.py
@@ -24,17 +24,21 @@ dependencies: []
 
 # Plan: one run per job, and a cancelled grant frees only its own slot
 
-Everything needed is on this page. PFactory, branch `fix/1209-admission-second-caller`. The branch is based on PR #1204's head (`origin/fix/1199-admission-cancel-races`, `304c8fe0`), because #1204 changes the same functions and is not merged yet. The PR targets `dev`. One session does the three steps in order; nothing is handed off.
+Everything needed is on this page. PFactory, branch `fix/1209-admission-second-caller`, base `dev`; the PR targets `dev`.
+
+Who does what: one Fable team session implements all three steps in order, and nothing is handed off. The plan review and the diff review are both done by Claude Opus (the manager session), by the owner's direction for this batch.
 
 ## Decisions carried from the spec
 
-- **Store:** `JobStateStore` gets `release_grant(job_id, started_at, *, error) -> bool`. It is one UPDATE that sets `service_status` and `lifecycle_state` to `failed`, writes `error` and `ended_at`, and clears the lease, only where the row is `running` and `admission.started_at` equals `started_at`. It returns True when a row matched. No schema change: `try_start` already writes and returns `admission.started_at`.
-- **Refusal:** in `PlanService._durable_admit`, a `try_start` answer that is a dict with `granted` exactly `False` raises `EmitInProgressError("session '<id>' is already being processed; retry")`. Nothing is started. `SlotDenied` still waits and retries.
-- **Release:** `_release_cancelled_grant` calls `store.release_grant` with the grant's own `admission.started_at` in place of the unconditional `upsert`. #1204's detached release stays.
-- **Error class:** `EmitInProgressError` is reused. The stage poller already catches it for the two internal callers and retries on the next tick.
+- **Store:** `JobStateStore` gets `release_grant(job_id, started_at, *, error) -> bool`. It is one UPDATE that sets `service_status` and `lifecycle_state` to `failed`, writes `error` and `ended_at`, and clears the lease, only where the row is `running` and `admission.started_at` equals `started_at`. It returns True when a row matched, and False without a query when `started_at` is empty or None. No schema change: `try_start` already writes and returns `admission.started_at`.
+- **Refusal of a second run:** in `PlanService._durable_admit`, a `try_start` answer that is a dict with `granted` exactly `False` raises `EmitInProgressError("session '<id>' is already being processed; retry")`. Nothing is started. `SlotDenied` still waits and retries.
+- **Release:** `_release_cancelled_grant` calls `store.release_grant` with the grant's own `admission.started_at` in place of the unconditional `upsert`. The detached release from #1204 stays.
+- **Refusal of an edit during a run:** `update_plan` saves the session as `ingested`, and the save mirrors that over the durable row, which then reads `queued`; the next `try_start` would grant a second slot. So `update_plan` first reads the row with the store's `get` and raises `EmitInProgressError("session '<id>' is being processed; edit it when the run ends")` when its `lifecycle_state` is `running`. Nothing is saved. Without a durable store, or when the store cannot be read, the edit goes through (the same best-effort rule as `_mirror`).
+- **Callers of `update_plan`:** the `process` route (with an edit) and `PlanService.apply_suggestions`, whose only caller is the `suggestions/apply` route. The MCP `plan_process` proxy calls the `process` route without an edit. No internal caller.
+- **Error class:** `EmitInProgressError` is reused. The stage poller already catches it for the two internal `process_async` callers and retries on the next tick.
 - **Routes:** `plan_pipeline.process` and `plan_pipeline.apply_suggestions` answer 409 for it, by adding it to their `StaleSessionError` arm. `github.py` PR intake is unchanged: it processes a session it has just created.
-- **Not chosen:** returning the running session, waiting for the running job, a new column, a new exception class.
-- **Accepted costs:** a retry right after a pod crash gets 409 until the dead pod's lease lapses (600 s by default). An edit or accepted suggestions are saved before the 409.
+- **Not chosen:** returning the running session, waiting for the running job, a conditional mirror, a new column, a new exception class.
+- **Accepted costs:** a retry right after a pod crash gets 409 until the dead pod's lease lapses (600 s by default). An edit during a run is refused with 409 and not saved. The edit guard reads and then saves, so a first grant landing in those few milliseconds is not caught. Other saves during a run (`approve`, `reject`, `discard`, the stage machine) still mirror over a running row and are out of scope.
 
 ## Done when
 
@@ -43,7 +47,8 @@ Everything needed is on this page. PFactory, branch `fix/1209-admission-second-c
 | O1 A caller whose try_start answers granted False starts no work and gets an already being processed error | test_second_caller_of_a_running_job_is_refused in tests/test_plan_service_durable_state.py, red before step 2 | pre-merge |
 | O2 The release of a cancelled grant fails the row only while that grant still owns it, in the PostgreSQL store, the SQLite store and the fake | two release_grant tests in tests/test_jobstore_state.py, test_release_grant_is_conditional_on_postgres on a real PostgreSQL, and test_cancelled_grant_leaves_a_later_grant_of_the_row_alone on the fake, each red before its step | pre-merge |
 | O3 The process and suggestions/apply routes answer 409 for that error | test_process_of_a_running_session_is_409 in tests/test_plan_routes_conflict.py, both routes, red before step 3 | pre-merge |
-| O4 Existing behaviour is otherwise unchanged | the three existing test files pass with one test updated; the Tests section commands pass | pre-merge |
+| O4 Existing behaviour is otherwise unchanged | the existing test files named in the Tests section pass with one test updated; the suite and the ratchet pass | pre-merge |
+| O5 An edit while the run is in progress is refused and not saved, answers 409 on both edit routes, and starts no second run | test_edit_during_a_run_is_refused_and_not_saved (service, red before step 2) and test_edit_then_process_during_a_run_is_409_and_runs_nothing (both routes, no stubbed error, red before step 3) | pre-merge |
 
 ## Steps
 
@@ -54,7 +59,7 @@ Everything needed is on this page. PFactory, branch `fix/1209-admission-second-c
    diff --git a/tests/test_jobstore_state.py b/tests/test_jobstore_state.py
    --- a/tests/test_jobstore_state.py
    +++ b/tests/test_jobstore_state.py
-   @@ -399,6 +399,39 @@ def test_reclaim_is_idempotent_and_single_shot_under_concurrency(make_store):
+   @@ -399,6 +399,41 @@ def test_reclaim_is_idempotent_and_single_shot_under_concurrency(make_store):
         assert store.reclaim_expired() == 0
  
  
@@ -64,6 +69,8 @@ Everything needed is on this page. PFactory, branch `fix/1209-admission-second-c
    +    store.upsert("j", service_status="ingested")
    +    first = store.try_start("j")["admission"]["started_at"]
    +    assert store.release_grant("j", "not-this-grant", error="stale") is False
+   +    assert store.release_grant("j", None, error="no stamp") is False
+   +    assert store.release_grant("j", "", error="no stamp") is False
    +    assert store.get("j")["lifecycle_state"] == "running"
    +
    +    assert store.release_grant("j", first, error="caller cancelled") is True
@@ -126,20 +133,23 @@ Everything needed is on this page. PFactory, branch `fix/1209-admission-second-c
    diff --git a/apps/web-server/server/jobstore/store.py b/apps/web-server/server/jobstore/store.py
    --- a/apps/web-server/server/jobstore/store.py
    +++ b/apps/web-server/server/jobstore/store.py
-   @@ -377,6 +377,35 @@ class JobStateStore:
+   @@ -377,6 +377,38 @@ class JobStateStore:
             ttl = lease_ttl_seconds() if ttl_seconds is None else ttl_seconds
             return _now() + timedelta(seconds=ttl)
  
-   +    def release_grant(self, job_id: str, started_at: str, *, error: str) -> bool:
+   +    def release_grant(self, job_id: str, started_at: str | None, *, error: str) -> bool:
    +        """Fail ``job_id`` only while the grant stamped ``started_at`` still owns it (#1209).
    +
    +        For a caller cancelled before it saw its grant. False when the row is no
-   +        longer ``running`` or a later grant has replaced ``admission.started_at``:
-   +        that row belongs to someone else's run and is left alone.
+   +        longer ``running``, when a later grant has replaced
+   +        ``admission.started_at`` (that row is someone else's run), or when
+   +        ``started_at`` is empty.
    +        """
    +        return bool(self._run(self._release_grant_async(job_id, started_at, error)))
    +
-   +    async def _release_grant_async(self, job_id: str, started_at: str, error: str) -> bool:
+   +    async def _release_grant_async(self, job_id: str, started_at: str | None, error: str) -> bool:
+   +        if not started_at:  # no grant to match: never release on a missing stamp
+   +            return False
    +        async with self._sessionmaker() as session, session.begin():
    +            res = await session.execute(
    +                update(JobState)
@@ -174,12 +184,13 @@ Everything needed is on this page. PFactory, branch `fix/1209-admission-second-c
    Traps:
    - The PostgreSQL test skips without `TEST_POSTGRES_URL`. A skip is not evidence. Start a throwaway server in the scratchpad (`nix shell nixpkgs#postgresql`, `initdb --auth=trust`, `pg_ctl ... -o '-p <free port> -k <dir> -c listen_addresses=127.0.0.1'`, `createdb`), run the test, then stop it and delete the directory. Never point the test at a shared database: the fixture drops and recreates `job_states`.
    - `admission` is a `JSON` column, not `JSONB`. Use `JobState.admission["started_at"].as_string()`; it renders `->>` on PostgreSQL and `json_extract` on SQLite.
+   - Return False for an empty or None `started_at` before any query. A missing stamp must never match a row whose `admission` has no `started_at`.
    - `_rowcount` and `_now` already exist in `store.py`; do not add helpers.
    - Do not change `try_start`. Its `granted` flag and its idempotent answer are part of the contract and have their own tests.
    - Do not reformat `tests/test_jobstore_state.py`; `ruff format --check` already fails on it at the base, and the diff must stay small.
 
-2. Service: refuse a second run and release conditionally, tests first.
-   Apply the test hunk below, run the check and record the failures as `- 2 red:`. Then apply the `service.py` hunk: the release call is in `_release_cancelled_grant` (line 1885, the `store.upsert` at 1902), the refusal is in `_durable_admit` right after `await asyncio.shield(grant)` (line 1966).
+2. Service: refuse a second run, release conditionally, refuse an edit during a run; tests first.
+   Apply the test hunk below, run the check and record the failures as `- 2 red:`. Then apply the `service.py` hunk. It has three parts: the edit guard `_refuse_edit_while_running` directly above `update_plan` (line 1547) and its call after the `emitted`/`discarded` check; the release call in `_release_cancelled_grant` (line 1885, the `store.upsert` at 1902); and the refusal in `_durable_admit` right after `await asyncio.shield(grant)` (line 1966).
 
    ```diff
    diff --git a/tests/test_plan_service_durable_state.py b/tests/test_plan_service_durable_state.py
@@ -202,7 +213,7 @@ Everything needed is on this page. PFactory, branch `fix/1209-admission-second-c
  
         def upsert(self, job_id, *, service_status, **kw):
             with self._lock:
-   @@ -67,8 +68,20 @@ class FakeStore:
+   @@ -67,8 +68,30 @@ class FakeStore:
                 if self.max_concurrent > 0 and running >= self.max_concurrent:
                     raise FakeStore.SlotDenied("cap reached")
                 row["service_status"] = "processing"
@@ -210,11 +221,21 @@ Everything needed is on this page. PFactory, branch `fix/1209-admission-second-c
    +            row["admission"] = {"started_at": f"grant-{self.grants}"}
                 return {**row, "granted": True}
  
+   +    def get(self, job_id):
+   +        with self._lock:
+   +            row = self.rows.get(job_id)
+   +            if row is None:
+   +                return None
+   +            running = row.get("service_status") == "processing"
+   +            return {**row, "lifecycle_state": "running" if running else "other"}
+   +
    +    def release_grant(self, job_id, started_at, *, error) -> bool:
    +        """Fail the row only while the grant stamped ``started_at`` owns it (#1209)."""
    +        with self._lock:
    +            row = self.rows.get(job_id, {})
-   +            owned = (row.get("admission") or {}).get("started_at") == started_at
+   +            owned = (
+   +                bool(started_at) and (row.get("admission") or {}).get("started_at") == started_at
+   +            )
    +            if row.get("service_status") != "processing" or not owned:
    +                return False
    +            row.update(service_status="failed", error=error)
@@ -223,7 +244,7 @@ Everything needed is on this page. PFactory, branch `fix/1209-admission-second-c
         def heartbeat(self, job_id, *, ttl_seconds=None) -> bool:
             """Renew a running row's lease; False when there is nothing running."""
             with self._lock:
-   @@ -463,15 +476,78 @@ async def test_cancelled_second_caller_leaves_the_running_job():
+   @@ -463,15 +486,108 @@ async def test_cancelled_second_caller_leaves_the_running_job():
  
  
     @pytest.mark.asyncio
@@ -307,13 +328,78 @@ Everything needed is on this page. PFactory, branch `fix/1209-admission-second-c
    +        assert "error" not in store.rows["j"]
    +    finally:
    +        store.release.set()
+   +
+   +
+   +@pytest.mark.asyncio
+   +async def test_edit_during_a_run_is_refused_and_not_saved():
+   +    """An edit must not mirror ``ingested`` over a running row (#1209)."""
+   +    store = FakeStore(max_concurrent=4)
+   +    svc = PlanService(persist=False, job_store=store)
+   +    session = _ingest(svc)
+   +    sid = session.session_id
+   +    entered, finish = threading.Event(), threading.Event()
+   +
+   +    def runner(_plan, _epic):
+   +        entered.set()
+   +        assert finish.wait(timeout=5.0)
+   +        return []
+   +
+   +    try:
+   +        run = asyncio.create_task(svc.process_async(sid, external_runner=runner))
+   +        await _wait_until(entered.is_set)
+   +        with pytest.raises(EmitInProgressError, match="being processed"):
+   +            svc.update_plan(sid, title="Edited during the run")
+   +        assert store.rows[sid]["service_status"] == "processing"  # the slot is still held
+   +        with pytest.raises(EmitInProgressError):  # so a second process is refused too
+   +            await asyncio.wait_for(svc.process_async(sid, external_runner=runner), 5)
+   +    finally:
+   +        finish.set()
+   +    assert (await run).status == "processed"
+   +    assert svc.get(sid).plan.title == "Refund API"
+   +    svc.update_plan(sid, title="Edited after the run")  # allowed once the run ended
+   +    assert svc.get(sid).plan.title == "Edited after the run"
    ```
 
    ```diff
    diff --git a/apps/backend/plan/service.py b/apps/backend/plan/service.py
    --- a/apps/backend/plan/service.py
    +++ b/apps/backend/plan/service.py
-   @@ -1898,10 +1898,11 @@ class PlanService:
+   @@ -1544,6 +1544,26 @@ class PlanService:
+                self._sessions[session.session_id] = session
+            return session
+ 
+   +    def _refuse_edit_while_running(self, session_id: str) -> None:
+   +        """Refuse an edit while the session's durable row is ``running`` (#1209).
+   +
+   +        Saving an edit mirrors ``ingested`` over the row, which reads as
+   +        ``queued``: the next ``try_start`` would grant a second run next to the
+   +        one in progress. Best-effort like the mirror: a store that cannot be
+   +        read does not block the edit.
+   +        """
+   +        if self._job_store is None:
+   +            return
+   +        try:
+   +            row = cast(Any, self._job_store).get(session_id)
+   +        except Exception as exc:  # noqa: BLE001 - same rule as _mirror
+   +            logger.warning("could not read the durable row of %s: %s", session_id, exc)
+   +            return
+   +        if isinstance(row, dict) and row.get("lifecycle_state") == "running":
+   +            raise EmitInProgressError(
+   +                f"session {session_id!r} is being processed; edit it when the run ends"
+   +            )
+   +
+        def update_plan(
+            self,
+            session_id: str,
+   @@ -1573,6 +1593,7 @@ class PlanService:
+                raise PlanServiceError(
+                    f"session '{session_id}' is {session.status}; edits no longer apply"
+                )
+   +        self._refuse_edit_while_running(session_id)
+            if title is not None:
+                if not title.strip():
+                    raise PlanInputError("title cannot be empty")
+   @@ -1898,10 +1919,11 @@ class PlanService:
                 return
             if isinstance(result, dict) and result.get("granted") is True:
                 try:
@@ -327,7 +413,7 @@ Everything needed is on this page. PFactory, branch `fix/1209-admission-second-c
                         error="caller cancelled before work started (#1188)",
                     )
                 except Exception:  # noqa: BLE001
-   @@ -1963,7 +1964,12 @@ class PlanService:
+   @@ -1963,7 +1985,12 @@ class PlanService:
                     # Grant happens in a worker thread (the store's sync API drives
                     # its own loop via asyncio.run; calling it on the event loop
                     # would conflict), so run it via to_thread.
@@ -345,31 +431,55 @@ Everything needed is on this page. PFactory, branch `fix/1209-admission-second-c
 
    → verify by:
    ```bash
-   env -u PYTHONPATH PYTHONPATH=apps/backend:apps/web-server apps/backend/.venv/bin/python -m pytest -q -p no:cacheprovider tests/test_plan_service_durable_state.py
+   env -u PYTHONPATH PYTHONPATH=apps/backend:apps/web-server apps/backend/.venv/bin/python -m pytest -q -p no:cacheprovider tests/test_plan_service_durable_state.py tests/test_admission_cancel_races.py tests/test_ingest_approved.py tests/test_plan_suggestions_apply.py
    ```
-   Expected before the `service.py` hunk: 3 failed (`test_second_caller_of_a_running_job_is_refused`, `test_cancelled_grant_leaves_a_later_grant_of_the_row_alone`, `test_cancelled_grant_errors_still_raise_cancelled[release]`). Expected after: no failure.
+   Expected before the `service.py` hunk: 4 failed, all in `tests/test_plan_service_durable_state.py` (`test_second_caller_of_a_running_job_is_refused`, `test_cancelled_grant_leaves_a_later_grant_of_the_row_alone`, `test_edit_during_a_run_is_refused_and_not_saved`, `test_cancelled_grant_errors_still_raise_cancelled[release]`). Expected after: no failure in any of the four files.
    Deps: 1
    Traps:
    - Compare with `is False`, not falsiness. A store answer without a `granted` key (older fakes in other test files) must keep working.
    - The refusal is raised inside the `try` of the grant loop. Its `except` arms are `CancelledError` and `SlotDenied` only, so it propagates; do not add an arm that swallows it.
    - Raise before `on_granted()`, the lease renewal task and the work task are created, so a refused caller leaves nothing behind.
-   - Keep #1204's detached release task and its name `release-grant:<job id>`; `ingest_approved_async` waits on that name.
-   - `EmitInProgressError` is already defined in `service.py` and exported; no import is needed there.
+   - Keep #1204's detached release task and its name `release-grant:<job id>`; `ingest_approved_async` waits on that name. `tests/test_admission_cancel_races.py` and `tests/test_ingest_approved.py` cover that path and are in this step's check for that reason.
    - `ingest_approved_async` uses a new ticket id per call, so it can never be refused. Do not touch it.
-   - The fake store's `release_grant` must not append to `upsert_calls`; two existing tests assert that list is empty.
+   - Put the edit guard before any field is changed, not just before `_save`: with the in-memory store `get` returns the live session, so a later refusal would leave it edited.
+   - The edit guard must not raise for a store without `get` or a failing read; it logs and returns. Several test fakes have no `get`.
+   - `apply_suggestions` reaches the guard through `update_plan`; do not add a second guard there. Its own validation errors (`PlanInputError`) keep coming first.
+   - `EmitInProgressError` is already defined in `service.py` and exported; no import is needed there.
+   - The fake store's `release_grant` must not append to `upsert_calls`; two existing tests assert that list is empty. Its new `get` adds a `lifecycle_state` the fake does not otherwise keep.
 
 3. Routes: answer 409, tests first, and the changelog line.
-   Apply the test hunk below, run the check and record the two failures as `- 3 red:`. Then apply the `plan_pipeline.py` hunk (the `StaleSessionError` arms at lines 652 and 701). Add this line at the top of `### Bug Fixes` under `## Unreleased` in `CHANGELOG.md`:
+   Apply the test hunk below, run the check and record the four failures as `- 3 red:`. Then apply the `plan_pipeline.py` hunk (the `StaleSessionError` arms at lines 652 and 701). Add this line at the top of `### Bug Fixes` under `## Unreleased` in `CHANGELOG.md`:
 
    ```markdown
-   - **admission (#1209):** processing a session that is already being processed answers 409 instead of starting a second pipeline on the same slot, and a cancelled caller's release no longer fails a row that a later grant took over.
+   - **admission (#1209):** processing or editing a session whose run is in progress answers 409 instead of starting a second pipeline next to it, and a cancelled caller's release no longer fails a row that a later grant took over.
    ```
 
    ```diff
    diff --git a/tests/test_plan_routes_conflict.py b/tests/test_plan_routes_conflict.py
    --- a/tests/test_plan_routes_conflict.py
    +++ b/tests/test_plan_routes_conflict.py
-   @@ -69,6 +69,9 @@ def _call(route: str):
+   @@ -11,6 +11,7 @@ from __future__ import annotations
+ 
+    import asyncio
+    import sys
+   +import threading
+    from pathlib import Path
+    from types import SimpleNamespace
+    from typing import ClassVar
+   @@ -25,7 +26,12 @@ pytest.importorskip("fastapi")
+ 
+    from fastapi import HTTPException  # noqa: E402
+ 
+   +from plan.annotate.models import AnnotationResult, SuggestedEdit  # noqa: E402
+   +from plan.annotate.remediate import with_replacements  # noqa: E402
+   +from plan.service import PlanService  # noqa: E402
+    from server.routes import plan_pipeline as pp  # noqa: E402
+   +from tests.conftest import persist  # noqa: E402
+   +from tests.test_plan_service_durable_state import FakeStore  # noqa: E402
+ 
+ 
+    class _Request:
+   @@ -69,6 +75,9 @@ def _call(route: str):
                 sid, pp.RejectBody(approver="a", feedback="f"), _Request(), None
             ),
             "process": lambda: pp.process(sid, _Request(), None),
@@ -379,7 +489,7 @@ Everything needed is on this page. PFactory, branch `fix/1209-admission-second-c
         }
         return asyncio.run(calls[route]())
  
-   @@ -132,6 +135,13 @@ def test_stale_write_is_409(monkeypatch, route):
+   @@ -132,6 +141,13 @@ def test_stale_write_is_409(monkeypatch, route):
         assert _status(monkeypatch, route, exc) == 409
  
  
@@ -393,6 +503,75 @@ Everything needed is on this page. PFactory, branch `fix/1209-admission-second-c
     @pytest.mark.parametrize(
         ("route", "status"),
         [("emit", 400), ("emit_contract", 400), ("approve", 400), ("discard", 400), ("process", 404)],
+   @@ -222,3 +238,68 @@ def test_approve_uses_authenticated_principal_and_commits_audit(monkeypatch, use
+        assert observed["audit"]["org_id"] == user.get("org_id")
+        assert observed["audit"]["action"] == "plan_session.approve"
+        assert observed["committed"] is True
+   +
+   +
+   +# ── a real second request while the first run is in progress (#1209) ─────────
+   +
+   +_PLAN = """# Refund API
+   +Add a REST API endpoint to the payments microservice.
+   +## Acceptance Criteria
+   +- User can request a refund through the API
+   +"""
+   +
+   +
+   +@pytest.mark.parametrize("route", ["process", "apply_suggestions"])
+   +def test_edit_then_process_during_a_run_is_409_and_runs_nothing(monkeypatch, route):
+   +    """No stubbed error: the durable row says the session is running."""
+   +    store = FakeStore(max_concurrent=4)
+   +    svc = PlanService(persist=False, job_store=store)
+   +    session = svc.ingest_text(_PLAN, title="Refund API")
+   +    sid = session.session_id
+   +    session.annotation = AnnotationResult(
+   +        suggestions=with_replacements(
+   +            [SuggestedEdit(id="s1", suggestion="missing required tag 'owner'")]
+   +        )
+   +    )
+   +    persist(svc, session)
+   +    entered, finish = threading.Event(), threading.Event()
+   +    runs: list[str] = []
+   +
+   +    def pipeline(session_id, **_kwargs):
+   +        runs.append(session_id)
+   +        entered.set()
+   +        assert finish.wait(timeout=5.0)
+   +        return svc.get(session_id)
+   +
+   +    async def allow(*_args, **_kwargs):
+   +        return SimpleNamespace(project_id="o-r", org_id="default")
+   +
+   +    monkeypatch.setattr(svc, "process", pipeline)
+   +    monkeypatch.setattr(pp, "SERVICE", svc)
+   +    monkeypatch.setattr(pp, "_guard_session", allow)
+   +    monkeypatch.setattr(pp, "_session_dict", lambda s: s)
+   +
+   +    async def second_request():
+   +        if route == "process":
+   +            body = pp.PlanUpdateBody(title="Edited during the run")
+   +            return await pp.process(sid, _Request(), None, body)
+   +        accepted = [pp.AcceptedSuggestion(id="s1")]
+   +        return await pp.apply_suggestions(
+   +            sid, pp.ApplySuggestionsBody(accepted=accepted), _Request(), None
+   +        )
+   +
+   +    async def scenario() -> int:
+   +        first = asyncio.create_task(pp.process(sid, _Request(), None))
+   +        assert await asyncio.to_thread(entered.wait, 5)
+   +        try:
+   +            with pytest.raises(HTTPException) as info:
+   +                await asyncio.wait_for(second_request(), 3)
+   +        finally:
+   +            finish.set()
+   +        await first
+   +        return info.value.status_code
+   +
+   +    before = (session.plan.title, session.plan.description)
+   +    assert asyncio.run(scenario()) == 409
+   +    assert runs == [sid]  # one pipeline run, not two
+   +    assert (svc.get(sid).plan.title, svc.get(sid).plan.description) == before
    ```
 
    ```diff
@@ -425,37 +604,39 @@ Everything needed is on this page. PFactory, branch `fix/1209-admission-second-c
    ```bash
    env -u PYTHONPATH PYTHONPATH=apps/backend:apps/web-server apps/backend/.venv/bin/python -m pytest -q -p no:cacheprovider tests/test_plan_routes_conflict.py
    ```
-   Expected before the `plan_pipeline.py` hunk: 2 failed, both `assert 404 == 409`. Expected after: no failure.
+   Expected before the `plan_pipeline.py` hunk, with steps 1 and 2 done: 4 failed, each with 404 where 409 is expected. Expected after: no failure.
    Deps: 2
    Traps:
    - There are eight `except StaleSessionError` arms with the same comment in `plan_pipeline.py`. Change only the two that follow `process_async`: in `process` (line 652) and in `apply_suggestions` (line 701).
    - `EmitInProgressError` is already imported in `plan_pipeline.py` (line 53).
    - Do not add `Retry-After`; the other 409 arms in this file do not send it.
    - `github.py` stays unchanged.
+   - The real-race test must not stub an exception. It replaces only the pipeline body (`svc.process`) with one that blocks, so the durable row is `running` for real when the second request arrives.
+   - The seeded suggestion needs an explicit `id`; `with_replacements` does not assign one, and an empty id is answered 400 before the guard is reached.
 
 ## Post-merge
 
-None. If #1204 is squash-merged into `dev` before this PR, merge `origin/dev` into this branch (no rebase, no force push) so the diff shows only this change.
+None.
 
 ## Tests
 
 ```bash
-env -u PYTHONPATH PYTHONPATH=apps/backend:apps/web-server apps/backend/.venv/bin/python -m pytest -q -p no:cacheprovider tests/test_plan_service_durable_state.py tests/test_jobstore_state.py tests/test_plan_routes_conflict.py
+env -u PYTHONPATH PYTHONPATH=apps/backend:apps/web-server apps/backend/.venv/bin/python -m pytest -q -p no:cacheprovider tests/test_plan_service_durable_state.py tests/test_jobstore_state.py tests/test_plan_routes_conflict.py tests/test_admission_cancel_races.py tests/test_ingest_approved.py tests/test_plan_suggestions_apply.py
 TEST_POSTGRES_URL=<throwaway server> env -u PYTHONPATH PYTHONPATH=apps/backend:apps/web-server apps/backend/.venv/bin/python -m pytest -q -p no:cacheprovider -m postgres tests/postgres/test_jobstore_for_update.py -rs
 env -u PYTHONPATH PYTHONPATH=apps/backend:apps/web-server apps/backend/.venv/bin/python -m pytest -q -p no:cacheprovider tests/ apps/web-server/tests/ -m "not slow"
-PATH=apps/backend/.venv/bin:$PATH env -u PYTHONPATH python scripts/ratchet_lint.py --base origin/fix/1199-admission-cancel-races --package apps/backend --package apps/web-server --package scripts
+PATH=apps/backend/.venv/bin:$PATH env -u PYTHONPATH python scripts/ratchet_lint.py --base origin/dev --package apps/backend --package apps/web-server --package scripts
 ruff format --check apps/backend/plan/service.py apps/web-server/server/jobstore/store.py apps/web-server/server/routes/plan_pipeline.py tests/test_plan_service_durable_state.py tests/test_plan_routes_conflict.py tests/postgres/test_jobstore_for_update.py
 ```
 
-Prototype result on `304c8fe0` (then reverted): the first command gave 7 failed, 72 passed with the tests alone and 79 passed with the code; the PostgreSQL command gave 1 failed, 2 passed and then 3 passed on a throwaway PostgreSQL. `ruff check` counts on the seven files were unchanged. The third command and the ratchet were not run on the prototype. Use the ratchet base `origin/dev` once #1204 has merged.
+Prototype result on `dev` at `d26e36a6` (then reverted): the first command gave 10 failed, 110 passed with the tests alone and 120 passed with the code; the PostgreSQL command gave 3 passed on a throwaway PostgreSQL (an earlier run without the store method gave 1 failed). `ruff check` counts on the seven files were unchanged and the six files of the last command were formatted. The per-step red counts in the steps are derived from that one all-reverted run, not measured step by step. The third command and the ratchet were not run on the prototype.
 
 ## Rollback
 
-Revert the squash commit on `dev`. No data changes: `release_grant` writes only what the old `upsert` wrote, to fewer rows. After a revert a second caller again starts a concurrent run and the release is unconditional again.
+Revert the squash commit on `dev`. No data changes: `release_grant` writes only what the old `upsert` wrote, to fewer rows. After a revert a second caller again starts a concurrent run, an edit during a run is saved again, and the release is unconditional again.
 
 ## Deviations
 
-None yet.
+- The branch was first cut from PR #1204's head `304c8fe0`, because #1204 changed the same functions and was still open. After #1204 was squash-merged, the unpushed branch was rebased with `git rebase --onto origin/dev 304c8fe0`, before any push. The files this plan touches were identical between `304c8fe0` and `dev`.
 
 ## Evidence
 
@@ -463,4 +644,9 @@ None yet.
 
 ## Review triage
 
-None yet.
+- claude-plan r1: 5 findings
+- claude-plan r1 F1 [blocker] update_plan saves ingested, the mirror turns the running row queued, so edit-then-process still runs twice => fixed (intent O5, spec section 3, plan step 2 edit guard and the real-race tests in steps 2 and 3)
+- claude-plan r1 F2 release_grant must return False for a falsy started_at => fixed (plan step 1 store hunk, its Trap and the store test)
+- claude-plan r1 F3 step 2's check must include tests/test_admission_cancel_races.py and tests/test_ingest_approved.py => fixed (plan step 2 verify command)
+- claude-plan r1 F4 the plan contradicted itself on who implements and who reviews => fixed (plan header paragraph; the reviewers comments are gone)
+- claude-plan r1 F5 step 3 should be light unless the route tests grow it => fixed (plan tiers: step 3 stays standard, with the reason)
