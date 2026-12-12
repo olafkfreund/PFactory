@@ -13,6 +13,7 @@ import logging
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from types import ModuleType
+from typing import cast
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -68,6 +69,7 @@ from .routes import (
 )
 from .routes.project_authz import resolve_default_org_id
 from .services import project_paths
+from .services.plan_sources import resolve_disabled_sources
 from .services.skills_service import init_skills_service
 from .websockets import (
     events as events_ws,
@@ -262,9 +264,10 @@ async def lifespan(app: FastAPI):  # noqa: PLR0915 - startup and shutdown own th
 
     # #774: SERVICE was built when the routes were imported, before the
     # migrations above; give it the shared session store now, in this boot.
-    from plan.service import attach_stores_after_migrations  # noqa: PLC0415
+    from plan.service import SERVICE, PlanService, attach_stores_after_migrations  # noqa: PLC0415
 
     await asyncio.to_thread(attach_stores_after_migrations)
+    cast(PlanService, SERVICE).set_disabled_sources_resolver(resolve_disabled_sources)
 
     relay = await _start_ws_relay()
 

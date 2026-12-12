@@ -13,7 +13,8 @@
  *   GET  /api/plan/meta/registry                 — registry entries
  *   GET  /api/plan/meta/templates                — templates
  *   GET  /api/plan/meta/providers                — providers
- *   GET  /api/plan/meta/adapters                 — adapters
+ *   GET  /api/plan/meta/adapters                 — adapters (optional ?project_id=)
+ *   PATCH /api/projects/{id}/settings            — update per-project disabled plan sources
  *
  * Auth: uses ``getAuthHeaders`` from ./auth so the existing token
  * management flows in transparently. Tests inject a custom fetch
@@ -114,6 +115,46 @@ async function _post<T>(
       response.status,
       endpoint,
       detail || `${response.status} ${response.statusText}`,
+    );
+  }
+
+  return (await response.json()) as T;
+}
+
+async function _patch<T>(
+  endpoint: string,
+  body: unknown,
+  options: FetchOptions = {},
+): Promise<T> {
+  const { signal, fetchFn = fetch } = options;
+  const response = await fetchFn(endpoint, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+    body: JSON.stringify(body),
+    signal,
+  });
+
+  if (!response.ok) {
+    let detail = '';
+    try {
+      const data = (await response.json()) as unknown;
+      if (data && typeof data === 'object' && 'detail' in data) {
+        const d = (data as Record<string, unknown>).detail;
+        if (typeof d === 'string') detail = d;
+        else if (Array.isArray(d)) {
+          detail = d.flatMap((entry: unknown) =>
+            entry && typeof entry === 'object' && 'msg' in entry && typeof entry.msg === 'string'
+              ? [entry.msg] : []
+          ).join('; ');
+        }
+      }
+    } catch {
+      // Non-JSON body
+    }
+    throw new PlanApiError(
+      response.status,
+      endpoint,
+      detail || `${String(response.status)} ${response.statusText}`,
     );
   }
 
@@ -379,16 +420,53 @@ export function getProviders(
   return _request<ProvidersResponse>(`${PLAN_PREFIX}/meta/providers`, options);
 }
 
+export interface PlanSourceSelection {
+  adapters: string[];
+  connectors: string[];
+}
+
 export interface AdaptersResponse {
   infra_adapters: string[];
   knowledge_connectors: string[];
+  enabled?: PlanSourceSelection;
+  disabled?: PlanSourceSelection;
+  can_edit?: boolean;
 }
 
-/** GET /api/plan/meta/adapters — list adapters. */
+export interface GetAdaptersOptions extends FetchOptions {
+  projectId?: string;
+}
+
+/** GET /api/plan/meta/adapters — list adapters, optionally scoped to a project. */
 export function getAdapters(
-  options: FetchOptions = {},
+  options: GetAdaptersOptions = {},
 ): Promise<AdaptersResponse> {
-  return _request<AdaptersResponse>(`${PLAN_PREFIX}/meta/adapters`, options);
+  const { projectId, ...fetchOptions } = options;
+  const query = projectId ? `?project_id=${encodeURIComponent(projectId)}` : '';
+  return _request<AdaptersResponse>(`${PLAN_PREFIX}/meta/adapters${query}`, fetchOptions);
+}
+
+export interface SetDisabledPlanSourcesResponse {
+  success: boolean;
+  message?: string;
+}
+
+/** PATCH /api/projects/{projectId}/settings — persist per-project disabled plan sources. */
+export function setDisabledPlanSources(
+  projectId: string,
+  disabled: PlanSourceSelection,
+  options: FetchOptions = {},
+): Promise<SetDisabledPlanSourcesResponse> {
+  return _patch<SetDisabledPlanSourcesResponse>(
+    `${API_BASE}/projects/${encodeURIComponent(projectId)}/settings`,
+    {
+      disabledPlanSources: {
+        adapters: disabled.adapters,
+        connectors: disabled.connectors,
+      },
+    },
+    options,
+  );
 }
 
 // ── Internal exports for tests ────────────────────────────────────────
