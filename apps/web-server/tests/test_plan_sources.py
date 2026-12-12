@@ -5,6 +5,7 @@ import fcntl
 import json
 import sqlite3
 import sys
+from typing import TYPE_CHECKING, cast
 
 import pytest
 from test_project_authz_routes import matrix_env  # noqa: F401
@@ -13,6 +14,9 @@ from plan.enrich.knowledge import base as knowledge
 from server.routes import project_authz, projects
 from server.services.plan_sources import DisabledPlanSources, save_disabled_sources
 from server.services.project_paths import get_projects_file, load_projects, save_projects
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 URL = "/api/projects/proj-a/settings"
 EMPTY: dict[str, list[str]] = {"adapters": [], "connectors": []}
@@ -133,7 +137,7 @@ def test_missing_actor_preserves_registry():
     before = load_projects()
     sources = DisabledPlanSources(adapters=["aws"], connectors=[])
     with pytest.raises(ValueError, match="audit actor"):
-        asyncio.run(save_disabled_sources("proj-a", sources, {}, None))
+        asyncio.run(save_disabled_sources("proj-a", sources, {}, cast("AsyncSession", None)))
     assert load_projects() == before
 
 
