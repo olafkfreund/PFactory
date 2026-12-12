@@ -40,9 +40,9 @@ if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
 
+from plan.service import EmitInProgressError, PlanInputError, PlanServiceError  # noqa: E402
 from server import config  # noqa: E402
 from server.database.engine import get_db  # noqa: E402
-from plan.service import EmitInProgressError, PlanInputError, PlanServiceError  # noqa: E402
 from server.mcp_remote.auth import AuthenticatedKey, MCPAuthError  # noqa: E402
 from server.mcp_stdio.auth import (  # noqa: E402
     MCP_READ_SCOPE,

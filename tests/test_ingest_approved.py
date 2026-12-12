@@ -305,9 +305,10 @@ def job_store(tmp_path):
     web = str(Path(__file__).parent.parent / "apps" / "web-server")
     if web not in sys.path:
         sys.path.insert(0, web)
+    from sqlalchemy.ext.asyncio import create_async_engine
+
     from server.jobstore import JobStateStore
     from server.jobstore.models import JobState
-    from sqlalchemy.ext.asyncio import create_async_engine
 
     url = f"sqlite+aiosqlite:///{tmp_path / 'jobstate.db'}"
 
@@ -429,7 +430,11 @@ def test_caller_cancelled_during_the_grant_frees_the_slot(monkeypatch, job_store
     asyncio.run(scenario())
     assert not ran and jobs.get(ids[0]) is None and jobs.running_count() == 0
     jobs.try_start = real  # type: ignore[method-assign]
-    assert asyncio.run(_ingest_async(service)) is not None or ran  # slot is free again
+    async def _again() -> None:  # a held slot would retry SlotDenied forever: fail, not hang
+        await asyncio.wait_for(_ingest_async(service), timeout=10)
+
+    asyncio.run(_again())
+    assert ran == [1]  # slot is free again
 
 
 def test_caller_cancelled_during_the_ticket_insert_leaves_no_row(monkeypatch, job_store) -> None:

@@ -264,6 +264,8 @@ review (codex) must check B1 and B2 against the code. Review output is advice, n
 - Step 8 (Codex, 2026-12-12): `clock_timestamp()` in the single `UPDATE`, as planned, still renewed an expired lease on PostgreSQL 16. With a lock-only blocker the tuple is unchanged, so PostgreSQL kept the predicate it evaluated before the wait. The renewal transaction therefore first takes `SELECT ... FOR UPDATE` on the owner's row, then runs the `UPDATE` with `clock_timestamp()`. The branch is gated on `supports_row_locking`; SQLite is unchanged.
 - Dev merge (2026-12-12): `origin/dev` was merged into the branch. `service.py` keeps dev's detached run (#1168/#1188) with this plan's rule that an `operation` owns its row's end state. The two #1168 tests in `tests/test_plan_service_durable_state.py` now use an operation that ends its own row (commit 572ada4e).
 
+- After the dev merge, the "heartbeat stops when the caller is cancelled" follow-up in this plan is obsolete: dev's #1168 keeps renewing until the worker ends (`test_cancelled_caller_keeps_renewing_until_the_worker_ends`). No follow-up issue is opened for it.
+
 ## Evidence
 
 - 8 red: `TEST_POSTGRES_URL=<throwaway postgres:16> python -m pytest -q tests/postgres/test_emit_lease_renew_pg.py` → with `func.now()`: `assert await renewal is False` → `E assert True is False`, 1 failed (Codex run 103278c6)
@@ -272,4 +274,14 @@ review (codex) must check B1 and B2 against the code. Review output is advice, n
 
 ## Review triage
 
-None yet.
+- codex-plan r1: not obtained (the plan reviews ran before the triage format was used; their findings are in the spec and plan revision commits)
+- codex-diff r1: 1 finding
+- codex-diff r1 F1 [blocker] renewal must check lease expiry after acquiring the PostgreSQL row lock => fixed (plan step 8, commit 46d698a4)
+- claude-diff r1: 7 findings
+- claude-diff r1 F1 the plain `process` failure path lost its cancelled-caller test in the merge => fixed (`test_cancelled_caller_process_failure_still_records_failed`)
+- claude-diff r1 F2 the plan's heartbeat follow-up is obsolete after dev's #1168 => fixed (Deviations note)
+- claude-diff r1 F3 CI postgres-acceptance has not run on this head => fixed (runs on the PR; merge only on green)
+- claude-diff r1 F4 the slot-freed assertion passes through `or ran` and would hang, not fail => fixed (`asyncio.wait_for` with a timeout, assert `ran == [1]`)
+- claude-diff r1 F5 a test name no longer matches what it asserts => fixed (renamed `test_cancelled_caller_operation_ends_its_own_row`)
+- claude-diff r1 F6 two new I001 import-sort warnings in test files => fixed (`ruff --select I001 --fix`)
+- claude-diff r1 F7 a backtick line with backticks in its info string opens a fence => rejected: same as the old regex and the approved rule; low impact
