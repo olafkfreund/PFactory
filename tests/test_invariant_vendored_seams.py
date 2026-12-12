@@ -31,7 +31,14 @@ import factory_common  # noqa: E402
 import factory_common_invariants  # noqa: E402,F401  -- registers
 import factory_invariants as fi  # noqa: E402
 import factory_invariants._invariants  # noqa: E402,F401  -- registers
-from factory_common import client_errors, http, logsafe, secrets, url_safety  # noqa: E402
+from factory_common import (  # noqa: E402
+    client_errors,
+    http,
+    logsafe,
+    org_context,
+    secrets,
+    url_safety,
+)
 
 # Every module name this expansion declares. Kept as a literal list rather than
 # read back out of the registry: a list derived from the thing under test agrees
@@ -41,6 +48,7 @@ NEW_DECLARATIONS = (
     "factory_common.client_errors",
     "factory_common.http",
     "factory_common.logsafe",
+    "factory_common.org_context",
     "factory_common.secrets",
     "factory_common.url_safety",
     "factory_invariants.__init__",
@@ -129,6 +137,14 @@ def test_the_vendored_surface_fires_on_a_renamed_ssrf_barrier(
         "no longer exported under that exact name" in d
         for d in _details(live, "factory_common.__init__")
     )
+
+
+def test_the_org_context_pack_fires_when_a_size_limit_moves(
+    live: fi.InvariantRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A raised per-file cap lets one repository file fill the whole prompt."""
+    monkeypatch.setattr(org_context, "MAX_FILE_BYTES", 10**9)
+    assert any("MAX_FILE_BYTES" in d for d in _details(live, "factory_common.org_context"))
 
 
 def test_the_secret_table_fires_when_it_is_empty(

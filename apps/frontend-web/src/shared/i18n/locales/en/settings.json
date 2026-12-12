@@ -374,7 +374,26 @@
       "description": "Registry entries, plan templates, and provider adapters",
       "registry": "Registry",
       "templates": "Templates",
-      "providers": "Providers"
+      "providers": "Providers",
+      "providersPanel": {
+        "loading": "Loading providers…",
+        "llmProviders": "LLM Providers ({{count}})",
+        "noProviders": "No providers configured.",
+        "infraAdapters": "Infra Adapters ({{count}})",
+        "noInfraAdapters": "No infra adapters configured.",
+        "knowledgeConnectors": "Knowledge Connectors ({{count}})",
+        "noKnowledgeConnectors": "No knowledge connectors configured.",
+        "status": {
+          "on": "On",
+          "offForProject": "Off for this project",
+          "notEnabled": "Not enabled in this deployment"
+        },
+        "toggleAriaLabel": "Toggle {{source}}",
+        "nextProcessingNote": "Changes apply from the next processing. Earlier findings from a disabled source are kept.",
+        "save": "Save",
+        "saving": "Saving…",
+        "saved": "Saved"
+      }
     }
   },
   "agentProfile": {
