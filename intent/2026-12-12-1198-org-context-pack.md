@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 1198
 author: olafkfreund
 ---
@@ -18,6 +18,7 @@ The hub now ships `factory_common.org_context.build_org_context` (Factory#3866, 
 - **O2.** With the flag on and `CONTRIBUTING.md` plus `CODEOWNERS` in the target repository, the decompose prompt holds the pack with both files.
 - **O3.** With the flag on, a repository with none of the pack's files, an unreachable repository, or a process that cannot import the builder leaves the prompt unchanged and the plan run unbroken.
 - **O4.** The vendored `factory_common` holds `org_context.py` byte-identical to the hub, at a pin on hub `main`.
+- **O5.** With the flag on, a `CLAUDE.md` larger than 16,000 bytes is cut at 16,000 bytes and the prompt says so.
 
 ## Affected users and systems
 
