@@ -103,3 +103,6 @@ Revert the merge commit. No data or schema is touched.
 - claude-plan r1: 2 findings
 - claude-plan r1 F1 say "a backtick run of any length", not "triple" => fixed (plan)
 - claude-plan r1 F2 the tilde case is a guard, not a red test => rejected: no action, plan already doesn't count it red
+- claude-diff r1: 2 findings
+- claude-diff r1 F1 files: omits the intent and spec files that are in the diff => rejected: workflow artifacts, which the artifact gate counts outside files:
+- claude-diff r1 F2 the CHANGELOG bullet sits at the same place as the sibling PR's, so the second to merge conflicts => rejected: trivial conflict, the manager resolves it at merge
