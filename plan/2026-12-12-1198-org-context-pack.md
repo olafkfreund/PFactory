@@ -142,6 +142,11 @@ Revert the merge commit. The old pin and module set come back together.
 ## Deviations
 
 - Step 1: hub `main` had moved, so the pin is `b9936d513da67b65461488a0aa95e9e922545f44`, not the `46b35a7f` the plan names as the 2026-12-12 example. The step takes `origin/main` at run time; the hub diff under `factory_common/` is still the one new file.
+- Step 2: `decompose` and `decompose_with_llm` went from five to six parameters, which ruff reports as PLR0913. Both carry a `# noqa: PLR0913` with the reason (one keyword per prompt fragment).
+- Step 2: the red run of `tests/test_invariant_vendored_seams.py` failed on the unregistered declaration and the new fires-test, not on `test_the_vendored_seams_are_clean_today`: that file imports `org_context` from the package itself, which sets the attribute the surface check looks for. The order dependence the review named is real outside this file; the import in `_the_vendored_surface_is_whole` removes it.
+- Step 2: the invariant's oversized `CLAUDE.md` probe is short lines, not one unbroken run. The hub builder takes about 0.27 s to redact an unbroken 17 KB token, and this check runs on the web server's timer; with short lines it takes about 3 ms.
+- Step 2: test (f) calls `_org_context` and `_decompose` directly on an ingested session, with `plan.service.decompose` patched to return the heuristic epic.
+- Post-merge step 1 was done before the merge, at the manager's request, so the PR can link it: #1200.
 
 ## Evidence
 
@@ -149,6 +154,19 @@ Revert the merge commit. The old pin and module set come back together.
 - 1: `git -C $HUB merge-base --is-ancestor $PIN origin/main` → exit 0
 - 1: `env -u PYTHONPATH PYTHONPATH=apps/web-server $V/python -c "from factory_common.org_context import build_org_context"` → exit 0
 - 1: `grep -c 'factory_common.org_context' apps/web-server/factory_common/README.md` → 1
+- 2 red: `env -u PYTHONPATH PYTHONPATH=apps/backend:apps/web-server $V/python -m pytest -q -p no:cacheprovider tests/test_org_context_decompose.py tests/test_decompose_planner.py tests/test_plan_service.py` → 1 error during collection (ImportError: plan.recon.org_context does not exist), tests only, before the code change
+- 2 red: `env -u PYTHONPATH PYTHONPATH=apps/backend:apps/web-server $V/python -m pytest -q -p no:cacheprovider tests/test_invariant_vendored_seams.py` → 2 failed, 20 passed (factory_common.org_context not registered; the new fires-test)
+- 2: `env -u PYTHONPATH PYTHONPATH=apps/backend:apps/web-server $V/python -m pytest -q -p no:cacheprovider tests/test_org_context_decompose.py tests/test_decompose_planner.py tests/test_plan_service.py` → 48 passed
+- 2: `env -u PYTHONPATH PYTHONPATH=apps/backend:apps/web-server $V/python -m pytest -q -p no:cacheprovider tests/test_invariant_vendored_seams.py` → 22 passed
+- 2: `env -u PYTHONPATH $V/python scripts/check_invariant_ownership.py` → OK: all 33 packages under apps/backend, apps/web-server declare an invariant or say why not.
+- 2: `scripts/ratchet_lint.py --base origin/dev --package apps/backend --package apps/web-server --package scripts` → ratchet PASSED: no changed file regressed (ruff + mypy); new violations: none.
+- 2: `ruff format --check` on the six changed Python files → 6 files already formatted
+- 3: `grep -c 'PFACTORY_ORG_CONTEXT' docs/dev/environment-reference.md` → 1
+- O1: tests/test_org_context_decompose.py
+- O2: tests/test_org_context_decompose.py
+- O3: tests/test_org_context_decompose.py
+- O4: apps/web-server/factory_common/org_context.py
+- O5: tests/test_org_context_decompose.py
 
 ## Review triage
 
