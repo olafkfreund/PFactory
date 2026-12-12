@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1208
 intent: intent/2026-12-12-1208-projects-json-lock.md
 ---
