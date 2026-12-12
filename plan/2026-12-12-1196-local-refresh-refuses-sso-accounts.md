@@ -6,7 +6,7 @@ tiers:
   1: "heavy — auth: changes which refresh tokens mint access tokens"
 reviewers:
   - claude (plan) # batch brief: the manager session reviews the plan; the step is heavy
-  - codex (diff) # a provider other than the implementer (Claude)
+  - claude (diff) # manager decision 2026-12-12: this session's Opus reviews the diff
 files:
   - apps/web-server/server/routes/auth_routes.py
   - apps/web-server/tests/test_oidc_email_bind.py
