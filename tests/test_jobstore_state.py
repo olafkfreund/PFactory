@@ -696,6 +696,8 @@ def test_renew_emit_lease_extends_only_a_live_lease_of_the_owner(tmp_path):
 def test_delete_removes_an_existing_row_only(make_store):
     store = make_store()
     store.upsert("j1", service_status="ingested")
-    assert store.delete("j1") is True
+    first = store.delete("j1")
+    assert first is True
     assert store.get("j1") is None
-    assert store.delete("j1") is False
+    again = store.delete("j1")
+    assert again is False
