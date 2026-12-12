@@ -6,6 +6,7 @@ import json
 import sqlite3
 import sys
 from typing import TYPE_CHECKING, cast
+from unittest.mock import AsyncMock
 
 import pytest
 from test_project_authz_routes import matrix_env  # noqa: F401
@@ -16,6 +17,9 @@ from server.services.plan_sources import DisabledPlanSources, save_disabled_sour
 from server.services.project_paths import get_projects_file, load_projects, save_projects
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
+    from fastapi.testclient import TestClient
     from sqlalchemy.ext.asyncio import AsyncSession
 
 URL = "/api/projects/proj-a/settings"
@@ -98,6 +102,22 @@ def test_read_sources(matrix_env, monkeypatch):  # noqa: F811
         }
     for project in ("unknown", "proj-b"):
         assert client.get(url, params={"project_id": project}).status_code == 404
+
+
+def test_scoped_read_does_not_audit_denial(
+    matrix_env: tuple["TestClient", "Path", "Path"],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _, _ = matrix_env
+    denial = AsyncMock()
+    monkeypatch.setattr(project_authz, "_audit_denial", denial)
+    for principal, can_edit in (("viewer-a", False), ("admin-a", True)):
+        response = client.get(
+            "/api/plan/meta/adapters?project_id=proj-a", headers={"X-Principal": principal}
+        )
+        assert response.status_code == 200
+        assert response.json()["can_edit"] is can_edit
+        denial.assert_not_called()
 
 
 def test_mixed_settings_keep_env_and_audit_separate(matrix_env, tmp_path):  # noqa: F811

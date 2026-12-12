@@ -209,6 +209,9 @@ Revert the merge. Saved `disabledPlanSources` keys are then ignored, which is to
 - 5: `ruff format --check $(git diff --name-only origin/dev -- '*.py')` → 13 files already formatted.
 - 5: `ruff check --statistics $(git diff --name-only origin/dev -- '*.py')` → 209 findings across the PR. The four Python files touched in r1 have the same findings by rule and message as their committed versions (90 total).
 
+- 3 red: `pytest -q apps/web-server/tests/test_plan_sources.py -k scoped_read_does_not_audit_denial` → 1 failed. The successful viewer-a GET recorded one gate.rejected event for the admin role.
+- 3: `env -u PYTHONPATH PYTHONPATH=apps/backend:apps/web-server /mnt/code/Source-home/GitHub/PFactory/apps/backend/.venv/bin/python -m pytest -q apps/web-server/tests/test_plan_sources.py apps/web-server/tests/test_project_authz_routes.py tests/test_plan_source_filter.py tests/test_plan_control_sources.py tests/test_plan_mcp_proxy_sources.py tests/test_enrich*.py` → 48 passed, 1 deprecation warning. Viewer and admin reads return their expected edit capability without recording a denial.
+
 ## Review triage
 
 - codex-plan r1: 10 findings
@@ -230,3 +233,6 @@ Revert the merge. Saved `disabledPlanSources` keys are then ignored, which is to
 - claude-diff r1 F4 checkout settings read the registry before taking the writer lock => fixed (apps/web-server/server/routes/projects.py)
 - claude-diff r1 F5 PATCH errors lost FastAPI validation messages => fixed (apps/frontend-web/src/lib/planning-api.ts)
 - claude-diff r1 F6 panel saves retained deployment-disabled sources => fixed (apps/frontend-web/src/components/planning/ProvidersPanel.tsx)
+
+- claude-diff r2: 1 findings
+- claude-diff r2 F1 scoped reads recorded a false admin gate rejection when computing can_edit => fixed (apps/web-server/server/routes/plan_meta.py)
