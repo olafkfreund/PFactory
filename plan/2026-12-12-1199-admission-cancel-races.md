@@ -147,3 +147,7 @@ Revert the merge commit.
 - claude-plan r1 F3 the shielded _drop_after_insert task is referenced only by the shield => fixed (plan): it is added to _detached_runs
 - claude-plan r1 F4 nothing drains _detached_runs when the process stops => rejected: lease fallback accepted in spec
 - claude-plan r1 F5 reviewers wording names the manager, not a fresh Opus agent => fixed (plan)
+- claude-diff r1: 3 findings
+- claude-diff r1 F1 SlotDenied imported inside the test function => rejected: recorded deviation, the job_store fixture puts apps/web-server on sys.path
+- claude-diff r1 F2 asyncio.wait wrapper is global => rejected: installed just before the second cancel, no other asyncio.wait on the loop path
+- claude-diff r1 F3 30 s waits => rejected: upper bounds only, no sleeps
