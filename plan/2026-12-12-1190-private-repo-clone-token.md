@@ -118,3 +118,8 @@ Revert the merge commit.
 - codex-plan r1 F3 the URL predicate accepted more than owner/repo (empty port, query, fragment, extra path) => fixed (spec/plan: full-URL regex and negative table)
 - codex-plan r1 F4 the spec misdescribed the exposure (token is in GIT_PASS env, not a 0600 file) and failure logs => fixed (spec exposure model corrected; git never prints a password, and the bound askpass refuses other prompts, so no network test is added)
 - codex-plan r1 F5 Auto-Fix refresh would clone without the credential and go stale => fixed (intent O3, plan)
+- codex-diff r2: 3 findings
+- codex-diff r2 F1 Auto-Fix refresh overrides a helper-based credential path for a project registered with a stored credential => rejected: the plan's decision (Auto-Fix refresh uses the pod token for github.com URLs). Before the change refresh passed no credential, and the pod image configures no git helper, so a helper-based refresh path does not exist today. Persisting the credential source is a schema change outside this plan.
+- codex-diff r2 F2 an inherited GIT_PASS_PROMPT binds an unbound credential => fixed (GIT_PASS_PROMPT always set, empty when unbound; test_unbound_credential_ignores_an_inherited_binding)
+- codex-diff r2 F3 the negative case does not exercise the exact ': ' match => fixed (suffixed-prompt case in test_askpass_matches_the_exact_prompt)
+

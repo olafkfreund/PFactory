@@ -221,6 +221,16 @@ def test_askpass_matches_the_exact_prompt():
         )
         longer = _run_askpass(env, "Password for 'https://x-access-token@GitHub.com.evil.test': ")
         assert (longer.stdout, longer.returncode) == ("", 1)
+        suffixed = _run_askpass(env, "Password for 'https://x-access-token@GitHub.com': extra")
+        assert (suffixed.stdout, suffixed.returncode) == ("", 1)
+
+
+def test_unbound_credential_ignores_an_inherited_binding(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An inherited GIT_PASS_PROMPT never binds a credential given no host."""
+    monkeypatch.setenv("GIT_PASS_PROMPT", "Password for 'https://u@elsewhere.test'")
+    with _git_askpass_env("u", "tok") as env:
+        assert env["GIT_PASS_PROMPT"] == ""
+        assert _run_askpass(env, "Password for 'https://u@git.example.com:8443': ").stdout == "tok"
 
 
 def test_credential_helper_reset_wins_over_inherited_git_config(monkeypatch, tmp_path):

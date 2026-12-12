@@ -225,8 +225,8 @@ def _git_askpass_env(
             "GIT_PASS": token,
             **_no_credential_helper_env(),
         }
-        if host:
-            env["GIT_PASS_PROMPT"] = f"Password for 'https://{username}@{host}'"
+        # Always set, so an inherited binding never applies to an unbound credential.
+        env["GIT_PASS_PROMPT"] = f"Password for 'https://{username}@{host}'" if host else ""
         yield env
     finally:
         with contextlib.suppress(OSError):
