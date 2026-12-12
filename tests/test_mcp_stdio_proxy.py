@@ -40,6 +40,7 @@ if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
 
+from plan.service import EmitInProgressError, PlanInputError, PlanServiceError  # noqa: E402
 from server import config  # noqa: E402
 from server.database.engine import get_db  # noqa: E402
 from server.mcp_remote.auth import AuthenticatedKey, MCPAuthError  # noqa: E402
@@ -916,3 +917,47 @@ def test_task_logs_proxy_returns_200_with_and_without_tail(monkeypatch, query):
     )
     assert r.status_code == 200, r.text
     assert r.json() == {"task_id": "p1:t1", "phases": {}}
+
+
+@pytest.mark.parametrize(
+    ("error", "status", "retry_after"),
+    [
+        (EmitInProgressError("artifact intake in progress; retry"), 409, "5"),
+        (PlanInputError("bad input"), 422, None),
+        (PlanServiceError("conflict"), 409, None),
+    ],
+)
+def test_ingest_approved_maps_service_errors(monkeypatch, error, status, retry_after):
+    from tests.test_ingest_approved import _artifacts
+
+    proxy = _proxy_module()
+    artifacts = _artifacts()
+
+    async def no_guard(*_args):
+        pass
+
+    async def raise_error(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(config.get_settings(), "API_TOKEN", "legacy-secret-token-for-test")
+    monkeypatch.setattr(proxy.PlanAccessChecker, "check", no_guard)
+    monkeypatch.setattr(
+        proxy, "require_repo_project_role", AsyncMock(return_value=SimpleNamespace(
+            project_id="project-1", org_id="org-1"
+        )),
+    )
+    monkeypatch.setattr(proxy, "SERVICE", SimpleNamespace(ingest_approved_async=raise_error))
+    app = FastAPI()
+    app.include_router(proxy.router)
+    app.dependency_overrides[get_db] = lambda: None
+    response = TestClient(app).post(
+        "/api/mcp-stdio/plan/sessions/ingest-approved",
+        headers={"Authorization": "Bearer legacy-secret-token-for-test"},
+        json={
+            "slug": "2026-11-23-3865-factory-cli", "provider": "github",
+            "repo": "owner/repo", "base_ref": "main", "branch": "feat/x",
+            "head_sha": "b" * 40, "artifacts": artifacts,
+        },
+    )
+    assert response.status_code == status
+    assert response.headers.get("Retry-After") == retry_after

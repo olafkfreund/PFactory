@@ -315,8 +315,8 @@ async def test_cancelled_caller_keeps_renewing_until_the_worker_ends():
 
 
 @pytest.mark.asyncio
-async def test_cancelled_caller_still_records_emitted():
-    """A cancelled caller's worker still records its emitted status on completion (#1168)."""
+async def test_cancelled_caller_operation_ends_its_own_row():
+    """A cancelled caller's worker still ends its own row on completion (#1168, #1115)."""
     sys.modules["server.jobstore"].lease_heartbeat_interval = lambda: 0.01
     store = FakeStore()
     svc = PlanService(persist=False, job_store=store)
@@ -324,6 +324,7 @@ async def test_cancelled_caller_still_records_emitted():
 
     def op():
         release.wait(timeout=5.0)
+        store.rows.pop("j", None)  # an operation owns its row's end state (#1115)
         return "done"
 
     try:
@@ -337,14 +338,14 @@ async def test_cancelled_caller_still_records_emitted():
 
         release.set()
         await _wait_until(lambda: not svc._detached_runs)
-        assert store.rows["j"]["service_status"] == "emitted"
+        assert "j" not in store.rows  # nothing written after the operation ended it
     finally:
         release.set()
 
 
 @pytest.mark.asyncio
 async def test_cancelled_caller_still_records_failure(caplog):
-    """A cancelled caller's failing worker marks failed without unretrieved logs (#1168)."""
+    """A cancelled caller's failing worker leaves no row and no unretrieved logs (#1168, #1115)."""
     sys.modules["server.jobstore"].lease_heartbeat_interval = lambda: 0.01
     store = FakeStore()
     svc = PlanService(persist=False, job_store=store)
@@ -352,6 +353,7 @@ async def test_cancelled_caller_still_records_failure(caplog):
 
     def op():
         release.wait(timeout=5.0)
+        store.rows.pop("j", None)  # an operation owns its row's end state (#1115)
         raise RuntimeError("boom")
 
     with caplog.at_level(logging.WARNING, logger="asyncio"):
@@ -366,7 +368,7 @@ async def test_cancelled_caller_still_records_failure(caplog):
 
             release.set()
             await _wait_until(lambda: not svc._detached_runs)
-            assert store.rows["j"]["service_status"] == "failed"
+            assert "j" not in store.rows  # no failed row recreated after the delete
             await asyncio.sleep(0)
             gc.collect()
             assert not any(
@@ -375,6 +377,32 @@ async def test_cancelled_caller_still_records_failure(caplog):
             )
         finally:
             release.set()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_caller_process_failure_still_records_failed(monkeypatch):
+    """Without an operation, a cancelled caller's failing process() still marks failed (#1168)."""
+    sys.modules["server.jobstore"].lease_heartbeat_interval = lambda: 0.01
+    store = FakeStore()
+    svc = PlanService(persist=False, job_store=store)
+    release = threading.Event()
+
+    def process(session_id, **_kw):
+        release.wait(timeout=5.0)
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(svc, "process", process)
+    try:
+        task = asyncio.create_task(svc._durable_admit("j"))
+        await _wait_until(lambda: len(store.heartbeats) >= 1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        release.set()
+        await _wait_until(lambda: not svc._detached_runs)
+        assert store.rows["j"]["service_status"] == "failed"
+    finally:
+        release.set()
 
 
 class BlockingGrantStore(FakeStore):

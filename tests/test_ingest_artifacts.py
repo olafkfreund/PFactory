@@ -77,3 +77,20 @@ def test_steps_keep_preamble_wrapping_and_code_headings() -> None:
     assert "Unindented continuation" in epic.children[0].body
     assert "## Fake heading" in epic.children[0].body
     assert len(epic.children) == 2
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "```text\n1. not a step\n2) nor this\n```\n",
+        "````md\n~~~\n## Not a heading\n1. not a step\n2) nor this\n````\n",
+    ],
+)
+def test_numbered_lines_inside_a_fence_are_not_steps(block: str) -> None:
+    _, epic = ingest_artifacts({
+        "intent": "# Intent: Example",
+        "spec": "## Verification\n- Works",
+        "plan": f"## Steps\n1. Build\n{block}2. Test\n",
+    })
+    assert [c.title for c in epic.children] == ["Build", "Test"]
+    assert "1. not a step" in epic.children[0].body
