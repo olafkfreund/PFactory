@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 1115
 spec: spec/2026-12-05-1115-ingest-approved-followups.md
 coders:        # this wave is Fable-only: every step goes to a Claude Code worker
@@ -10,6 +10,7 @@ coders:        # this wave is Fable-only: every step goes to a Claude Code worke
   5: claude    # independent: parser only, own test
   6: claude    # independent: tests only
   7: claude    # last: changelog and the full check
+  8: codex     # owner rule (2026-12-10): Codex and agy implement, Claude manages
 tiers:
   1: "standard — one new SQL UPDATE and its fake, with a regression test on the real store"
   2: "heavy — concurrency: claim lease, renewal thread, cross-replica wait"
@@ -18,9 +19,11 @@ tiers:
   5: "standard — new fence-tracking helper used by two parser loops, with a regression test"
   6: "standard — two new service-path tests, no product code"
   7: "light — changelog entry and the full test run"
+  8: "heavy — concurrency: a renewal blocked on a row lock must not extend an expired lease (diff review, 2026-12-12)"
 reviewers:
   - codex (plan)   # plan review before approval (wave rule)
   - codex (diff)   # diff review by a provider other than the implementer
+  - claude (diff)  # step 8 is implemented by Codex, so Claude reviews the final diff
 files:
   - apps/backend/plan/service.py                          # ingest-approved block, store Protocol, _durable_admit operation branch
   - apps/backend/plan/ingest/artifacts.py                 # fence helper, _section, step loop
@@ -33,6 +36,8 @@ files:
   - tests/test_mcp_stdio_proxy.py
   - tests/test_jobstore_state.py                          # JobStateStore.delete and the PlanSessionStore renewal test
   - CHANGELOG.md
+  - tests/postgres/test_emit_lease_renew_pg.py            # step 8 regression on real PostgreSQL
+  - tests/test_plan_service_durable_state.py              # dev merge: two #1168 tests use an operation that ends its own row
   - plan/2026-12-05-1115-ingest-approved-followups.md
 dependencies: []
 ---
@@ -139,6 +144,20 @@ from that commit; re-locate by the quoted names after a rebase.
    → verify by `pytest tests/test_ingest_approved.py tests/test_mcp_stdio_proxy.py tests/test_ingest_artifacts.py tests/test_jobstore_state.py tests/test_issue_stage_machine.py tests/test_emit_resumable.py` and a commit that passes the pre-commit hooks
    Deps: 1-6
    Traps: never skip hooks. The hook uses the main clone's `apps/backend/.venv` on its own; symlink it into the worktree only if a hook asks for it.
+
+8. `apps/web-server/server/jobstore/plan_session_store.py` `_renew_coro` (step 1): scope extension after the diff review (2026-12-12). On PostgreSQL `now()` is fixed at the start of the transaction. An `UPDATE` that waits on the row lock re-checks `emit_lease_until >= now()` against that old time when the lock frees, so it can extend a lease that expired while it waited.
+   - In `_renew_coro`, on the `postgresql` dialect, compare and extend against the wall clock read after the lock is held: `now = func.clock_timestamp()`, `until = func.clock_timestamp() + func.make_interval(0, 0, 0, 0, 0, 0, ttl)`. `clock_timestamp()` is evaluated per row at re-check time. SQLite keeps `_now_and_until`, since it has no row locks.
+   - Leave `_now_and_until`, `acquire_emit_lease` and `delete_if_lease_owner` unchanged.
+   - New `tests/postgres/test_emit_lease_renew_pg.py`, marked `postgres` and `slow` like its neighbours, using the `test_postgres_url` fixture and the table setup of `tests/postgres/test_jobstore_for_update.py`:
+     - insert a row and `acquire_emit_lease(id, "A", 2)`;
+     - in a separate raw connection, `BEGIN; SELECT ... FOR UPDATE` on that row;
+     - call `renew_emit_lease(id, "A", 60)` in a thread, and wait until it blocks;
+     - sleep past the deadline (3 s), then commit the locking transaction;
+     - the renewal returns False, and `acquire_emit_lease(id, "B", 60)` is True.
+     The test must fail with `func.now()` (record a red run where PostgreSQL is reachable). Without `TEST_POSTGRES_URL` it skips locally and runs in the CI `postgres-acceptance` job.
+   → verify by `pytest tests/test_jobstore_state.py -k renew` (SQLite unchanged) and the new test against a PostgreSQL (`TEST_POSTGRES_URL`); CI `postgres-acceptance` must be green.
+   Deps: 1
+   Traps: `clock_timestamp()` exists only on PostgreSQL; keep the dialect branch. Do not touch other leases.
 
 ## Post-merge
 
