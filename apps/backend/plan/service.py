@@ -1338,6 +1338,7 @@ class PlanService:
                 )
             )
             started = threading.Event()
+            granted = threading.Event()
 
             def _drop_ticket() -> None:
                 try:
@@ -1361,10 +1362,15 @@ class PlanService:
                 await asyncio.shield(insert)
                 return cast(
                     tuple[PlanSession, bool],
-                    await self._durable_admit(job_id, operation=_review),
+                    await self._durable_admit(job_id, operation=_review, on_granted=granted.set),
                 )
+            except asyncio.CancelledError:
+                if not granted.is_set():  # #1199: once granted, the ticket ends with the worker.
+                    with suppress(Exception):
+                        await asyncio.shield(_drop_after_insert())
+                raise
             except BaseException:
-                if not started.is_set():  # cancelled or failed before the worker ran
+                if not started.is_set():  # failed before the worker ran
                     with suppress(Exception):
                         await asyncio.shield(_drop_after_insert())
                 raise
@@ -1898,6 +1904,7 @@ class PlanService:
         external_runner=None,
         llm=None,
         operation: Callable[[], Any] | None = None,
+        on_granted: Callable[[], None] | None = None,
     ) -> Any:
         """Grant a slot via the durable store, then run ``process`` off-loop.
 
@@ -1950,6 +1957,8 @@ class PlanService:
             except SlotDenied:
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, 1.0)  # bounded exponential backoff
+        if on_granted is not None:
+            on_granted()  # #1199: no await since the grant, so a cancel cannot land before this
         # Renew this job's lease while the pipeline runs, so a HEALTHY long plan
         # is never reclaimed as a dead one. Runs on the event loop, which the
         # off-loop worker deliberately keeps free (#219).
