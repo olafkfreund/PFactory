@@ -152,3 +152,19 @@ def test_the_application_dockerfile_does_not_touch_the_package_index():
         f"root Dockerfile touches the Chainguard package index: {hits}. "
         "Install packages in docker/base.Dockerfile (Factory#3880)."
     )
+
+
+def test_the_application_installs_the_wheel_the_base_builds() -> None:
+    # real_ladybug has no cp315 wheel: the base builds it, the application
+    # must take it from there and never compile it (Factory#4000).
+    base = _instructions((_ROOT / "docker/base.Dockerfile").read_text())
+    assert re.search(r"^COPY --from=ladybug-wheel /wheels /opt/wheels$", base, re.M)
+    app = _instructions((_ROOT / "Dockerfile").read_text())
+    install = [
+        ln
+        for ln in app.splitlines()
+        if "pip install" in ln and "requirements.txt" in ln
+    ]
+    assert len(install) == 1, install
+    assert "--find-links /opt/wheels" in install[0]
+    assert "--only-binary real-ladybug" in install[0]
