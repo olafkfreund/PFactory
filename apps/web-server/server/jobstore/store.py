@@ -346,7 +346,7 @@ class JobStateStore:
 
     def delete(self, job_id: str) -> bool:
         """Remove a job row; True when one existed (#1115 admission tickets)."""
-        return self._run(self._delete_async(job_id))
+        return bool(self._run(self._delete_async(job_id)))
 
     async def _delete_async(self, job_id: str) -> bool:
         async with self._sessionmaker() as session, session.begin():
