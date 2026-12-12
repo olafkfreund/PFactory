@@ -36,6 +36,7 @@ from server.routes.project_authz import (
 )
 from server.services import task_log_store
 from server.services.git_utils import confine_to_workspace, git_run, safe_spec_component
+from server.services.plan_sources import DisabledPlanSources, save_disabled_sources
 from server.services.project_paths import (
     NO_LOCAL_CLONE_DETAIL,
     get_projects_file,
@@ -929,6 +930,9 @@ class ProjectSettingsUpdate(BaseModel):
 
     model_config = ConfigDict(populate_by_name=True)
 
+    disabled_plan_sources: DisabledPlanSources | None = Field(
+        default=None, alias="disabledPlanSources"
+    )
     model: str | None = None
     # BUG-1.2-003: Validate memoryBackend against allowed values
     memoryBackend: MemoryBackendType | None = None
@@ -966,9 +970,22 @@ class ProjectSettingsUpdate(BaseModel):
         return v
 
 
-@router.patch("/{project_id}/settings", dependencies=[Depends(require_project_access("admin"))])
-async def update_project_settings(project_id: str, settings: ProjectSettingsUpdate):
+@router.patch("/{project_id}/settings")
+async def update_project_settings(
+    project_id: str,
+    settings: ProjectSettingsUpdate,
+    principal: Annotated[dict[str, Any], Depends(require_project_access("admin"))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict[str, Any]:
     """Update project settings."""
+    if settings.model_fields_set != {"disabled_plan_sources"}:
+        _update_checkout_settings(project_id, settings)
+    if settings.disabled_plan_sources is not None:
+        await save_disabled_sources(project_id, settings.disabled_plan_sources, principal, db)
+    return {"success": True, "message": "Project settings updated successfully"}
+
+
+def _update_checkout_settings(project_id: str, settings: ProjectSettingsUpdate) -> None:
     projects = load_projects()
     if project_id not in projects:
         raise HTTPException(
@@ -992,7 +1009,7 @@ async def update_project_settings(project_id: str, settings: ProjectSettingsUpda
 
         # Map ProjectSettingsUpdate fields to environment variables
         # Only update non-None values
-        settings_dict = settings.model_dump(exclude_none=True)
+        settings_dict = settings.model_dump(exclude_none=True, exclude={"disabled_plan_sources"})
 
         env_mapping = {
             "model": "AI_FACTORY_MODEL",
@@ -1064,8 +1081,6 @@ async def update_project_settings(project_id: str, settings: ProjectSettingsUpda
         project_data["updated_at"] = datetime.now().isoformat()
 
         save_projects(projects)
-
-        return {"success": True, "message": "Project settings updated successfully"}
 
     except HTTPException:
         raise

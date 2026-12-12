@@ -7,8 +7,15 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from typing import Annotated, Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends, Request
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from plan.enrich.sources import deployment_sources, known_sources
+from server.database.engine import get_db
+from server.routes.project_authz import authorize_project, visible_project_ids
+from server.services.plan_sources import resolve_disabled_sources
 
 _BACKEND_DIR = Path(__file__).resolve().parents[3] / "backend"
 if str(_BACKEND_DIR) not in sys.path:
@@ -68,21 +75,22 @@ async def providers() -> dict:
 
 
 @router.get("/adapters")
-async def adapters() -> dict:
-    from plan.enrich.base import available_adapters
-    from plan.enrich.knowledge.base import available_connectors
-
-    for mod in ("kubernetes", "openshift", "azure", "aws", "gcp"):
-        try:
-            __import__(f"plan.enrich.adapters.{mod}")
-        except Exception:
-            pass
-    for mod in ("git_markdown", "backstage", "confluence", "gitbook", "notion"):
-        try:
-            __import__(f"plan.enrich.knowledge.{mod}")
-        except Exception:
-            pass
-    return {
-        "infra_adapters": available_adapters(),
-        "knowledge_connectors": available_connectors(),
-    }
+async def adapters(
+    request: Request, db: Annotated[AsyncSession, Depends(get_db)], project_id: str | None = None
+) -> dict:
+    infra, knowledge = known_sources()
+    result: dict[str, Any] = {"infra_adapters": infra, "knowledge_connectors": knowledge}
+    if project_id is not None:
+        user = getattr(request.state, "user", None)
+        await authorize_project(user, project_id, db, "viewer")
+        enabled_adapters, enabled_connectors = deployment_sources()
+        disabled_adapters, disabled_connectors = resolve_disabled_sources(project_id)
+        result.update(
+            enabled={"adapters": enabled_adapters, "connectors": enabled_connectors},
+            disabled={
+                "adapters": sorted(disabled_adapters),
+                "connectors": sorted(disabled_connectors),
+            },
+            can_edit=project_id in await visible_project_ids(user, db, "admin"),
+        )
+    return result

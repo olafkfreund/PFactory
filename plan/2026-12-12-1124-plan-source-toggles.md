@@ -177,9 +177,22 @@ Revert the merge. Saved `disabledPlanSources` keys are then ignored, which is to
 
 ## Deviations
 
-None yet.
+- Verification for steps 1–3 also used the ratchet's comparisons on the working-tree files. Its normal discovery checks the committed range, which excludes these unstaged implementation edits.
 
 ## Evidence
+
+- 1 red: `pytest -q apps/web-server/tests/test_plan_sources.py -k sources_persist` → 2 failed. The admin PATCH returned 200 but the registry lookup raised KeyError for disabledPlanSources. The initial service-key fixture also returned 403 with its member-level project:write scope.
+- 1: `pytest -q apps/web-server/tests/test_plan_sources.py apps/web-server/tests/test_project_authz_routes.py` → 32 passed. Includes an admin-scoped service key, a committed audit row, no-op and mixed PATCHes, and cold registration of best-practices.
+- 2 red: `pytest -q tests/test_plan_source_filter.py -k test_project_filter` → 1 failed. Project A ran kubernetes, aws and best-practices after its PATCH. The test expected only aws.
+- 2: `pytest -q tests/test_plan_source_filter.py tests/test_enrich*.py` → 9 passed, including singleton startup wiring, project isolation, unbound sessions and registry failure.
+- 3: `pytest -q apps/web-server/tests/test_plan_sources.py tests/test_plan_control_sources.py tests/test_plan_mcp_proxy_sources.py` → 8 passed, including unscoped and scoped reads, MCP scopes, project roles, audit and tool-level HTTP 403 reporting.
+- 3: `ruff format --check $(git ls-files -mo --exclude-standard | rg '\.py$')` → 13 files already formatted.
+- 3: `ruff check $(git ls-files -mo --exclude-standard | rg '\.py$')` → 211 findings. The same files at origin/dev have 225. All six new Python files are clean.
+- 3: `PATH=$V:$PATH env -u PYTHONPATH $V/python scripts/ratchet_lint.py --base origin/dev --package apps/backend --package apps/web-server --package scripts` → no changed Python files in the committed range.
+- 3: Working-tree comparison against origin/dev using the ratchet helpers → no per-file Ruff or mypy regression in the ten changed Python files under the requested packages.
+- O1: tests/test_plan_source_filter.py
+- O3: apps/web-server/tests/test_plan_sources.py
+- O4: tests/test_plan_mcp_proxy_sources.py
 
 ## Review triage
 
