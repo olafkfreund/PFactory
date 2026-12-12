@@ -18,6 +18,8 @@ issue Factory#161):
 - `factory_common.client_errors` - `InputRejectedError`, the exception
   `assert_safe_outbound_url` raises. It subclasses `ValueError`, so every
   existing `except ValueError` around a guard call keeps catching it.
+- `factory_common.org_context` - `build_org_context()`, the bounded, redacted org context
+  pack (CONTRIBUTING, CODEOWNERS, AGENTS.md, CLAUDE.md, templates, ADRs) for agent prompts.
 
 It sits beside `server/` rather than inside it because the modules use absolute
 imports (`from factory_common.http import ...`), so the package must be
