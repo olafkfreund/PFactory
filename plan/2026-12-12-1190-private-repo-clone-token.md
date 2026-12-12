@@ -123,3 +123,4 @@ Revert the merge commit.
 - codex-diff r2 F2 an inherited GIT_PASS_PROMPT binds an unbound credential => fixed (GIT_PASS_PROMPT always set, empty when unbound; test_unbound_credential_ignores_an_inherited_binding)
 - codex-diff r2 F3 the negative case does not exercise the exact ': ' match => fixed (suffixed-prompt case in test_askpass_matches_the_exact_prompt)
 
+- codex-diff r3: 0 findings (no explicit verdict line; F2 and F3 confirmed fixed, and the F1 rejection confirmed against the Dockerfiles and the Helm and GitOps manifests)
