@@ -141,9 +141,14 @@ Revert the merge commit. The old pin and module set come back together.
 
 ## Deviations
 
-None yet.
+- Step 1: hub `main` had moved, so the pin is `b9936d513da67b65461488a0aa95e9e922545f44`, not the `46b35a7f` the plan names as the 2026-12-12 example. The step takes `origin/main` at run time; the hub diff under `factory_common/` is still the one new file.
 
 ## Evidence
+
+- 1: `git -C $HUB show $PIN:shared/factory-common/factory_common/org_context.py | cmp - apps/web-server/factory_common/org_context.py` → exit 0, no output (PIN b9936d513da67b65461488a0aa95e9e922545f44)
+- 1: `git -C $HUB merge-base --is-ancestor $PIN origin/main` → exit 0
+- 1: `env -u PYTHONPATH PYTHONPATH=apps/web-server $V/python -c "from factory_common.org_context import build_org_context"` → exit 0
+- 1: `grep -c 'factory_common.org_context' apps/web-server/factory_common/README.md` → 1
 
 ## Review triage
 
