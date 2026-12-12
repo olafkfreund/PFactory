@@ -150,3 +150,6 @@ None yet.
 - claude-plan r1 F3 ensure_tracked_project would rewrite and sync the file on every pipeline call => fixed (plan): it takes the lock itself and writes only on insert (D2); a test pins the unchanged modification time
 - claude-plan r1 F4 the rival depends on _add_project reading with read_text; shape-flip race; two env variables => fixed (plan): step 2 trap keeps pf.read_text(); the shape-flip race is listed under Not in this task; D3 adds the one-line comment on PFACTORY_WORKSPACE_ROOT and APP_PROJECTS_DATA_DIR
 - claude-plan r1 F5 reviewer reasons do not say why Claude reviews with agent-team on => fixed (plan): both reviewer entries name the owner's direction for this batch
+- claude-plan r2: 2 findings
+- claude-plan r2 F1 only initialize_project has a concurrency case among the projects routes => rejected: the other routes share the helper, and the diff review checks that each one raises before mutating
+- claude-plan r2 F2 green is not shown yet => rejected: green is proven during implementation
