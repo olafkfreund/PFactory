@@ -236,3 +236,4 @@ Revert the merge. Saved `disabledPlanSources` keys are then ignored, which is to
 
 - claude-diff r2: 1 findings
 - claude-diff r2 F1 scoped reads recorded a false admin gate rejection when computing can_edit => fixed (apps/web-server/server/routes/plan_meta.py)
+- claude-diff r3: 0 findings
