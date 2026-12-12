@@ -150,6 +150,7 @@ Revert the merge commit. No data migration: the file format is unchanged, and a 
 - 1: step 1's verify command plus `tests/test_cli_integration_endpoints.py tests/test_fleet_provider_propagation.py tests/test_git_provider_base_url_guard.py apps/web-server/tests/test_github_token_kwarg_365.py` (the files that replace the registry functions by name): 163 passed, 27 skipped; the `save_projects(` grep prints nothing; `~/.pfactory/projects.json` size and mtime unchanged by the run.
 - 2 red: `pytest tests/test_projects_json_lock.py -k add_project` before the code change: 3 failed (the rival case with `'disabledPlanSources'` missing, the wait case with "_add_project wrote while the web-server held the lock", the atomic case with `DID NOT RAISE`), 1 passed (the list shape).
 - 2: `pytest tests/test_projects_json_lock.py tests/test_mcp_project_create.py tests/test_mcp_task_control.py`: 16 passed, 1 skipped.
+- 3: `grep -c "projects registry (#1208)" CHANGELOG.md` prints `1`.
 
 ## Review triage
 
