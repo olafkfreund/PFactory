@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 1124
 spec: spec/2026-12-12-1124-plan-source-toggles.md
 coders:
@@ -39,6 +39,7 @@ files:
   - apps/frontend-web/src/shared/i18n/locales/fr/settings.json
   - apps/frontend-web/src/shared/i18n/locales/pt-BR/settings.json
   - tests/test_plan_mcp_proxy_sources.py # new, if proxy tests do not fit test_plan_sources.py
+  - tests/test_mcp_stdio_proxy.py # route and scope inventory must list the two new proxy routes
 dependencies: []
 ---
 
@@ -178,6 +179,8 @@ Revert the merge. Saved `disabledPlanSources` keys are then ignored, which is to
 ## Deviations
 
 - Verification for steps 1–3 also used the ratchet's comparisons on the working-tree files. Its normal discovery checks the committed range, which excludes these unstaged implementation edits.
+
+- CI: `tests/test_mcp_stdio_proxy.py` keeps an inventory of every plan proxy route and its scope. The two new routes are added to it: `GET /plan/meta/adapters` as a read gated by `mcp:read`, and `PATCH /projects/{project_id}/plan-sources` as a write gated by `plan:write`. The file was added to `files:` and the plan re-approved.
 
 ## Evidence
 

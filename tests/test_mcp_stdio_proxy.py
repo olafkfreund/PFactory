@@ -446,6 +446,8 @@ def test_every_plan_tool_has_a_proxy_route():
         ("GET", "/api/mcp-stdio/plan/sessions/{session_id}"),
         ("GET", "/api/mcp-stdio/plan/sessions/{session_id}/audit-pack"),
         ("GET", "/api/mcp-stdio/plan/meta/categories"),
+        ("GET", "/api/mcp-stdio/plan/meta/adapters"),
+        ("PATCH", "/api/mcp-stdio/projects/{project_id}/plan-sources"),
         ("POST", "/api/mcp-stdio/plan/sessions/ingest"),
         ("POST", "/api/mcp-stdio/plan/sessions/ingest-text"),
         ("POST", "/api/mcp-stdio/plan/sessions/ingest-approved"),
@@ -470,6 +472,7 @@ def test_plan_writes_need_plan_write_and_reads_need_mcp_read():
         "/api/mcp-stdio/plan/sessions/{session_id}/emit-contract",
         "/api/mcp-stdio/plan/sessions/{session_id}/approve",
         "/api/mcp-stdio/plan/sessions/{session_id}/reject",
+        "/api/mcp-stdio/projects/{project_id}/plan-sources",
     }
     seen = {
         r.path: _scopes_of(r)
