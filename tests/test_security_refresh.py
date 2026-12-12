@@ -152,3 +152,39 @@ def test_the_application_dockerfile_does_not_touch_the_package_index():
         f"root Dockerfile touches the Chainguard package index: {hits}. "
         "Install packages in docker/base.Dockerfile (Factory#3880)."
     )
+
+
+def test_the_application_installs_the_wheel_the_base_builds() -> None:
+    # real_ladybug has no cp315 wheel: the base builds it, the application
+    # must take it from there and never compile it (Factory#4000).
+    base = _instructions((_ROOT / "docker/base.Dockerfile").read_text())
+    assert re.search(r"^COPY --from=ladybug-wheel /wheels /opt/wheels$", base, re.M)
+    app = _instructions((_ROOT / "Dockerfile").read_text())
+    install = [ln for ln in app.splitlines() if "pip install" in ln and "requirements.txt" in ln]
+    assert len(install) == 1, install
+    assert "--find-links /opt/wheels" in install[0]
+    assert "--only-binary real-ladybug" in install[0]
+
+
+def test_base_bumps_merge_themselves_only_while_the_required_job_builds_them() -> None:
+    # Dependabot bumps of docker/base.Dockerfile merge without a person
+    # (Factory#4000). That is safe only while a required job builds the
+    # base and the application on it.
+    automerge = (_WORKFLOWS / "dependabot-digest-automerge.yml").read_text()
+    patterns = re.findall(r"grep -qvE '([^']+)'", automerge)
+    assert len(patterns) == 1, patterns
+    only_dockerfiles = re.compile(patterns[0])
+    assert only_dockerfiles.search("Dockerfile")
+    assert only_dockerfiles.search("docker/base.Dockerfile")
+    assert not only_dockerfiles.search("apps/backend/x.py")
+    # Only the base is built by the required job; other *.Dockerfile wait for a person.
+    assert not only_dockerfiles.search("docker/runners/python.Dockerfile")
+
+    ci = (_WORKFLOWS / "ci.yml").read_text()
+    job = ci[ci.index("\n  docker-acceptance:\n") + 1 :]
+    following = re.search(r"^  [A-Za-z0-9_-]+:\s*$", job[1:], re.M)
+    job = job[: following.start() + 1] if following else job
+    assert "name: docker (P0 acceptance)" in job  # the required check's name
+    assert "fetch-depth: 2" in job
+    assert "HEAD^1 HEAD -- docker/base.Dockerfile" in job
+    assert "-f docker/base.Dockerfile --target runtime" in job

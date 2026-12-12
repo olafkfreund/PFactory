@@ -1,8 +1,17 @@
 # PFactory runtime base: install Wolfi packages before building the application.
-# Held on the last Python 3.14 digest: the application does not build on 3.15
-# (real_ladybug has no cp315 wheel), see Factory#4000. The python-3.14 floors
-# below fail the build if the image changes minor.
-FROM cgr.dev/chainguard/python:latest-dev@sha256:96cb9c155159daf6b21e70555f244081909ff161c5589112ddf308624c1a1c77 AS runtime
+# Follows cgr.dev/chainguard/python:latest-dev (Python 3.15). real_ladybug has
+# no cp315 wheel, so this stage builds one and the main Dockerfile installs it
+# from /opt/wheels (Factory#4000). CXXFLAGS: its vendored thrift headers miss
+# <cstdint> under GCC 16; drop the flag once upstream fixes the include.
+FROM cgr.dev/chainguard/python:latest-dev@sha256:4ce2a816a359b0fd231a23361edaa15284143d2209bfc3e85ea4fca8a4dfc8d5 AS ladybug-wheel
+USER root
+RUN apk add --no-cache cmake
+RUN python3 -m venv /tmp/venv \
+ && CXXFLAGS="-include cstdint" /tmp/venv/bin/pip wheel --no-cache-dir --no-deps \
+        --no-binary real-ladybug -w /wheels "real_ladybug>=0.13.0" \
+ && [ "$(ls /wheels/real_ladybug-*.whl | wc -l)" = 1 ]
+
+FROM cgr.dev/chainguard/python:latest-dev@sha256:4ce2a816a359b0fd231a23361edaa15284143d2209bfc3e85ea4fca8a4dfc8d5 AS runtime
 LABEL org.opencontainers.image.source="https://github.com/olafkfreund/PFactory"
 
 USER root
@@ -53,12 +62,13 @@ USER root
 #                        Named together: same brotli origin.
 #   py3-pip-wheel 26.2.1-r2 — CVE-2026-114613 (HIGH), msgpack map-deserialization
 #                        leak in pip's vendored msgpack 1.2.1; fixed in 26.2.2-r1
-#                        (vendors 1.2.3). python-3.14 depends on it, so it cannot
+#                        (vendors 1.2.3). python-3.15 depends on it, so it cannot
 #                        be apk-deleted with the other pip packages below.
 #   libexpat1 2.8.5-r0 — CVE-2026-113351 and CVE-2026-115506, both HIGH, both
 #                        fixed in 2.10.0-r0.
-#   python-3.14 (+ -base, -base-dev, -dev) 3.14.8_git20261001-r1 — CVE-2026-119170,
-#                        HIGH, fixed in 3.14.10_git20261111-r0.
+#   python-3.15 (+ -base, -base-dev, -dev) 3.15.2_git20261204-r0 — the version
+#                        the pinned digest ships. Not a CVE floor: the build fails
+#                        when the image changes Python minor (Factory#4000).
 # Floors rather than == pins, so the build stays green as Wolfi revs further
 # (1.38.0-r1 and later already exist); drop each once the base digest ships it.
 # Verified present in the Wolfi x86_64 APKINDEX before pinning — a floor above
@@ -95,10 +105,10 @@ RUN echo "security refresh: ${SECURITY_REFRESH}" \
         "libbrotlienc1>=1.2.0-r7" \
         "py3-pip-wheel>=26.2.2-r1" \
         "libexpat1>=2.10.0-r0" \
-        "python-3.14>=3.14.10_git20261111-r0" \
-        "python-3.14-base>=3.14.10_git20261111-r0" \
-        "python-3.14-base-dev>=3.14.10_git20261111-r0" \
-        "python-3.14-dev>=3.14.10_git20261111-r0" \
+        "python-3.15>=3.15.2_git20261204-r0" \
+        "python-3.15-base>=3.15.2_git20261204-r0" \
+        "python-3.15-base-dev>=3.15.2_git20261204-r0" \
+        "python-3.15-dev>=3.15.2_git20261204-r0" \
         git \
         gh \
         gnupg \
@@ -111,5 +121,8 @@ RUN if apk info 2>/dev/null | grep -q '^nodejs'; then \
     fi
 
 # Runtime pip is supplied to virtualenvs by py3-pip-wheel, then removed there.
-RUN apk del --no-cache py3.14-pip py3.14-pip-base \
- && ! apk info -e py3.14-pip && ! apk info -e py3.14-pip-base
+RUN apk del --no-cache py3.15-pip py3.15-pip-base \
+ && ! apk info | grep -E '^py3\.[0-9]+-pip'
+
+# Built in the ladybug-wheel stage; the main Dockerfile installs from here.
+COPY --from=ladybug-wheel /wheels /opt/wheels

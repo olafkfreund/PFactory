@@ -253,7 +253,10 @@ RUN python3 -m venv /home/projects/MagesticAI/.venv
 # allows apk + npm only, so an in-pod `pip install` could not reach PyPI
 # anyway). test_pip_absent_from_final_image pins the absence so a future base
 # image cannot silently reintroduce a vulnerable pip.
+# real_ladybug has no cp315 wheel: docker/base.Dockerfile builds one into
+# /opt/wheels, and --only-binary keeps the compile out of this image (Factory#4000).
 RUN /home/projects/MagesticAI/.venv/bin/pip install --no-cache-dir \
+        --find-links /opt/wheels --only-binary real-ladybug \
         -r /home/projects/MagesticAI/apps/web-server/requirements.txt \
         -r /home/projects/MagesticAI/apps/backend/requirements.txt \
  && /home/projects/MagesticAI/.venv/bin/pip uninstall -y pip
