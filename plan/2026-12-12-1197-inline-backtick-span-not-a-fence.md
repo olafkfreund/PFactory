@@ -6,7 +6,7 @@ tiers:
   1: "standard — one local parser condition with regression tests"
 reviewers:
   - claude (plan) # batch brief: the manager session reviews the plan; the step is not light
-  - codex (diff) # a provider other than the implementer (Claude)
+  - claude (diff) # manager decision 2026-12-12: this session's Opus reviews the diff
 files:
   - apps/backend/plan/ingest/artifacts.py
   - tests/test_ingest_artifacts.py
