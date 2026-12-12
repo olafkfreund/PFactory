@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1196
 spec: spec/2026-12-12-1196-local-refresh-refuses-sso-accounts.md
 tiers:
