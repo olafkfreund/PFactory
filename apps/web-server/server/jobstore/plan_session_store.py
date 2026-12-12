@@ -232,7 +232,11 @@ class PlanSessionStore:
         return bool(self._run(self._renew_coro(session_id, owner, ttl_seconds)))
 
     async def _renew_coro(self, session_id: str, owner: str, ttl: int) -> bool:
-        now, until = self._now_and_until(ttl)
+        if self.supports_row_locking:
+            now = func.clock_timestamp()
+            until = now + func.make_interval(0, 0, 0, 0, 0, 0, ttl)
+        else:
+            now, until = self._now_and_until(ttl)
         stmt = (
             update(PlanSessionRow)
             .where(
@@ -244,6 +248,19 @@ class PlanSessionStore:
             .returning(PlanSessionRow.session_id)
         )
         async with self._sessionmaker() as session, session.begin():
+            if self.supports_row_locking:
+                # A lock-only blocker leaves the tuple unchanged, so PostgreSQL
+                # can use a predicate it evaluated before waiting for the lock.
+                locked_id = await session.scalar(
+                    select(PlanSessionRow.session_id)
+                    .where(
+                        PlanSessionRow.session_id == session_id,
+                        PlanSessionRow.emit_lease_owner == owner,
+                    )
+                    .with_for_update()
+                )
+                if locked_id is None:
+                    return False
             return (await session.execute(stmt)).scalar_one_or_none() is not None
 
     def delete_if_lease_owner(self, session_id: str, owner: str) -> bool:

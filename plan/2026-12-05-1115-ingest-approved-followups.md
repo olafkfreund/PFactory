@@ -261,9 +261,14 @@ review (codex) must check B1 and B2 against the code. Review output is advice, n
   `ruff check apps/backend/plan/service.py tests/test_ingest_approved.py` reported the same
   35 diagnostics as `HEAD`, with zero added. `git diff --check` passed.
 
+- Step 8 (Codex, 2026-12-12): `clock_timestamp()` in the single `UPDATE`, as planned, still renewed an expired lease on PostgreSQL 16. With a lock-only blocker the tuple is unchanged, so PostgreSQL kept the predicate it evaluated before the wait. The renewal transaction therefore first takes `SELECT ... FOR UPDATE` on the owner's row, then runs the `UPDATE` with `clock_timestamp()`. The branch is gated on `supports_row_locking`; SQLite is unchanged.
+- Dev merge (2026-12-12): `origin/dev` was merged into the branch. `service.py` keeps dev's detached run (#1168/#1188) with this plan's rule that an `operation` owns its row's end state. The two #1168 tests in `tests/test_plan_service_durable_state.py` now use an operation that ends its own row (commit 572ada4e).
+
 ## Evidence
 
-None yet.
+- 8 red: `TEST_POSTGRES_URL=<throwaway postgres:16> python -m pytest -q tests/postgres/test_emit_lease_renew_pg.py` → with `func.now()`: `assert await renewal is False` → `E assert True is False`, 1 failed (Codex run 103278c6)
+- 8: same command with the row lock and `clock_timestamp()` → 1 passed; `pytest tests/test_jobstore_state.py tests/test_ingest_approved.py tests/postgres/test_emit_lease_renew_pg.py` without PostgreSQL → 55 passed, 1 skipped
+
 
 ## Review triage
 
