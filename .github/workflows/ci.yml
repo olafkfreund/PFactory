@@ -677,13 +677,16 @@ jobs:
   docker-acceptance:
     name: docker (P0 acceptance)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     # Docker is preinstalled on ubuntu-latest runners. Tests opt-in via
     # `-m docker`; all are skipped until P0.1+ implementations land,
     # so this job is green from day 1 and turns red the moment an
     # implementation chunk lands but its acceptance test doesn't pass.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The base-change step compares against the first parent.
+          fetch-depth: 2
 
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
         with:
@@ -761,6 +764,28 @@ jobs:
         # fixture, so the fixture's own build is a pure cache hit and the
         # tests keep owning every assertion.
         run: docker build -t pfactory:p0-test .
+
+      # Factory#4000: Dependabot bumps of docker/base.Dockerfile merge by
+      # themselves, so a pull request that changes that file must prove
+      # here, in a required job, that the base builds and the application
+      # builds on it. --builder default: the Buildx container builder set
+      # up above cannot see a local tag.
+      - name: Base change, build the base and the application on it
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" != pull_request ] || git diff --quiet HEAD^1 HEAD -- docker/base.Dockerfile; then
+            echo 'docker/base.Dockerfile is not changed by a pull request: nothing to build'
+            exit 0
+          fi
+          df -h
+          docker buildx build --builder default -f docker/base.Dockerfile --target runtime -t pfactory-base:pr .
+          work="$(mktemp -d)"
+          git archive HEAD | tar -x -C "$work"
+          sed -i -E 's|^FROM ghcr\.io/olafkfreund/pfactory-base:[^ ]+ AS runtime$|FROM pfactory-base:pr AS runtime|' "$work/Dockerfile"
+          grep -qx 'FROM pfactory-base:pr AS runtime' "$work/Dockerfile"
+          docker buildx build --builder default -t pfactory:base-pr "$work"
+          docker run --rm pfactory:base-pr /home/projects/MagesticAI/.venv/bin/python \
+            -c 'import sys, real_ladybug; print("application on the changed base:", sys.version, real_ladybug.__version__)'
 
       - name: Pytest docker acceptance
         env:
