@@ -6,6 +6,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -220,10 +221,61 @@ def test_local_refresh_token_stops_at_bind() -> None:
             with pytest.raises(HTTPException) as excinfo:
                 await auth_routes.refresh(body, db=db)
             assert excinfo.value.status_code == 401
-            # A token the SSO login issued (it carries a jti) still refreshes here.
+            # A token the SSO login issued (it carries a jti) is refused here too (#1196).
             sso = auth_routes.RefreshRequest(
                 refresh_token=oidc_routes._create_refresh_token(user, jti="any")
             )
-            assert (await auth_routes.refresh(sso, db=db)).access_token
+            with pytest.raises(HTTPException) as excinfo:
+                await auth_routes.refresh(sso, db=db)
+            assert excinfo.value.status_code == 401
 
     asyncio.run(run())
+
+
+def test_local_refresh_refuses_a_linked_account(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG, logger="server")
+    user_id = ""
+
+    async def run() -> None:
+        nonlocal user_id
+        async with _session() as db:
+            user_id = await _seed_user(db, sub=SUB, password_hash="")
+            user = await db.get(User, user_id)
+            assert user is not None
+            db.add(
+                OidcRefreshSession(
+                    user_id=user.id,
+                    jti="live",
+                    oidc_sub=SUB,
+                    expires_at=datetime.now(UTC).replace(tzinfo=None) + timedelta(hours=1),
+                )
+            )
+            await db.commit()
+            live = oidc_routes._create_refresh_token(user, jti="live")
+            tokens = {
+                # No OidcRefreshSession row: the SSO session was revoked.
+                "revoked": oidc_routes._create_refresh_token(user, jti="revoked"),
+                "local": auth_routes._create_refresh_token(user),
+                "live": live,
+            }
+            for name, token in tokens.items():
+                with pytest.raises(HTTPException) as excinfo:
+                    await auth_routes.refresh(
+                        auth_routes.RefreshRequest(refresh_token=token), db=db
+                    )
+                assert excinfo.value.status_code == 401, name
+                assert "/api/auth/oidc/refresh" in excinfo.value.detail, name
+
+            # The inactive check comes first, so an inactive linked account keeps its answer.
+            user.is_active = False
+            await db.commit()
+            with pytest.raises(HTTPException) as excinfo:
+                await auth_routes.refresh(auth_routes.RefreshRequest(refresh_token=live), db=db)
+            assert excinfo.value.status_code == 401
+            assert excinfo.value.detail == "User not found or inactive"
+
+    asyncio.run(run())
+    refused = [r.getMessage() for r in caplog.records if "#1196" in r.getMessage()]
+    assert len(refused) == 3
+    assert all(user_id in message for message in refused)
+    assert all(EMAIL not in record.getMessage() for record in caplog.records)
