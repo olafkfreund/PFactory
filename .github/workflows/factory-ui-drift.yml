@@ -6,7 +6,6 @@ name: factory-ui drift gate
 # shared/factory-ui/ surface:
 #   apps/frontend-web/src/components/CommandPalette.tsx
 #   apps/frontend-web/src/components/PortalSwitcher.tsx
-#   apps/frontend-web/src/components/ProjectBreadcrumb.tsx
 #
 # These copies MUST stay byte-identical to the hub canonical. This job checks out
 # the hub at a PINNED SHA and runs the hub's own drift gate
@@ -22,7 +21,6 @@ on:
     paths:
       - "apps/frontend-web/src/components/CommandPalette.tsx"
       - "apps/frontend-web/src/components/PortalSwitcher.tsx"
-      - "apps/frontend-web/src/components/ProjectBreadcrumb.tsx"
       - "apps/frontend-web/src/components/factory-ui/AppShell.tsx"
       - "apps/frontend-web/src/components/factory-ui/ProjectSwitcher.tsx"
       - "apps/frontend-web/src/components/factory-ui/PipelineStrip.tsx"
@@ -45,7 +43,7 @@ permissions:
 env:
   # Pinned Factory hub commit carrying the canonical @factory/ui components.
   # Bump deliberately when re-vendoring (see header).
-  HUB_PIN_SHA: "1e0881478590289ad1f3f0264bc0a39b699c7387"
+  HUB_PIN_SHA: "46b35a7f1f8c76a60fc3d0ef20aa70b1775b5df5"
 
 jobs:
   drift:
