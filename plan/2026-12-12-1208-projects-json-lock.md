@@ -168,8 +168,8 @@ Revert the merge commit. No data migration: the file format is unchanged, and a 
 - claude-plan r2 F1 only initialize_project has a concurrency case among the projects routes => rejected: the other routes share the helper, and the diff review checks that each one raises before mutating
 - claude-plan r2 F2 green is not shown yet => rejected: green is proven during implementation
 - claude-diff r1: 4 findings
-- claude-diff r1 F1 the test guard patched only `project_paths.get_projects_file`, so `plan_sources.save_disabled_sources` and `routes.projects._update_checkout_settings`, which import the name, could still write the real `~/.pfactory` => fixed (this commit): the guard now sets `PROJECTS_DATA_DIR` on the settings object in both conftests; `test_no_module_resolves_the_registry_under_the_real_home` proves it for `plan_sources`, `routes.projects` and `project_paths`.
-- claude-diff r1 F2 dead `save_projects` patches in `tests/test_project_clone_pod_token.py` and `tests/test_fleet_provider_propagation.py` => fixed (this commit): deleted.
-- claude-diff r1 F3 unrelated reformat of `tests/conftest.py` => fixed (this commit): the file is `origin/dev` plus the fixture only.
-- claude-diff r1 F4 the `registry` fixture patches only `project_paths.get_projects_file` => fixed (this commit): covered by F1; a name imported elsewhere now resolves to the guard's temporary directory.
+- claude-diff r1 F1 the test guard patched only `project_paths.get_projects_file`, so `plan_sources.save_disabled_sources` and `routes.projects._update_checkout_settings`, which import the name, could still write the real `~/.pfactory` => fixed (28b20645): the guard now sets `PROJECTS_DATA_DIR` on the settings object in both conftests; `test_no_module_resolves_the_registry_under_the_real_home` proves it for `plan_sources`, `routes.projects` and `project_paths`.
+- claude-diff r1 F2 dead `save_projects` patches in `tests/test_project_clone_pod_token.py` and `tests/test_fleet_provider_propagation.py` => fixed (28b20645): deleted.
+- claude-diff r1 F3 unrelated reformat of `tests/conftest.py` => fixed (28b20645): the file is `origin/dev` plus the fixture only.
+- claude-diff r1 F4 the `registry` fixture patches only `project_paths.get_projects_file` => fixed (28b20645): covered by F1; a name imported elsewhere now resolves to the guard's temporary directory.
 
