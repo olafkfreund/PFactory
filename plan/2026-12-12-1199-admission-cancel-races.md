@@ -6,8 +6,8 @@ tiers:
   1: "heavy — concurrency change on the admission ticket (cap can be exceeded)"
   2: "heavy — concurrency change on the slot release and its ordering against the ticket delete"
 reviewers:
-  - claude (plan) # both steps are heavy; the manager reviews the plan
-  - claude (diff) # the manager session reviews the diff against this plan
+  - claude (plan) # both steps are heavy; a fresh Opus agent reviews the plan
+  - claude (diff) # a fresh Opus agent reviews the diff against this plan
 files:
   - apps/backend/plan/service.py
   - tests/test_admission_cancel_races.py
@@ -35,6 +35,8 @@ All code changes are in `apps/backend/plan/service.py`. The store (`apps/web-ser
     `release = asyncio.create_task(self._release_cancelled_grant(store, session_id, grant), name=f"release-grant:{session_id}")`, `self._detached_runs.add(release)`, `release.add_done_callback(self._detached_runs.discard)`, `await asyncio.shield(release)`. The `raise` after it stays.
   - `_release_cancelled_grant` is not changed.
 - **Ticket drop waits for a pending release.** In `ingest_approved_async`'s `_drop_after_insert`, between the insert wait and `await asyncio.to_thread(_drop_ticket)`: collect `pending = [t for t in self._detached_runs if t.get_name() == f"release-grant:{job_id}"]` and, when non-empty, `await asyncio.wait(pending)`.
+  - The wait has no timeout. A `try_start` that hangs makes a twice-cancelled caller wait as long as a once-cancelled caller already waits today (that path awaits the release, which awaits the grant), so this adds no new kind of hang.
+- **The drop task is referenced.** Both `except` blocks in `ingest_approved_async` run the drop as `drop = asyncio.ensure_future(_drop_after_insert())`, add it to `self._detached_runs` with `drop.add_done_callback(self._detached_runs.discard)`, and `await asyncio.shield(drop)` inside the existing `with suppress(Exception):`. A small local helper holds these lines once. A caller cancelled again during the drop then leaves a referenced task behind, not one only the shield holds.
 - **Docstring.** In `_durable_admit`'s docstring, after the #1188 sentence: the release runs detached so a second cancellation cannot skip it, and `on_granted` fires once the slot is held (#1199).
 - **Fallback, unchanged:** a row left `running` without a release is reclaimed by the lease after `PFACTORY_PLAN_LEASE_TTL_SECONDS` (default 600 s) by the next `try_start`. Checked on `origin/dev` `aaf8f01f`.
 
@@ -81,7 +83,11 @@ The tests start from the bug-hunt file `/tmp/claude-1000/s/660918055287/scratchp
 
 2. **Race 2 and the drop order.** Add two tests to `tests/test_admission_cancel_races.py`. Both replace `jobs.try_start` with a wrapper that calls the real one, sets `entered`, waits on `release`, and sets `finished` in a `finally`; both patch `PlanService._release_cancelled_grant` with a `staticmethod` wrapper that sets an asyncio event `in_release` and then awaits the real one.
    - `test_second_cancel_while_releasing_the_grant_frees_the_slot`: `jobs.upsert("job-1199", service_status="ingested")`; start `service._durable_admit("job-1199", operation=<recorder>)`; wait for `entered` (through `to_thread`); cancel; `await asyncio.wait_for(in_release.wait(), 10)`; cancel again; set `release`; expect `CancelledError`; wait for `finished`; `await asyncio.gather(*list(service._detached_runs), return_exceptions=True)`. Assert the recorder never ran, `jobs.get("job-1199")["service_status"] == "failed"` and `jobs.running_count() == 0`.
-   - `test_twice_cancelled_artifact_review_leaves_no_ticket`: the same double cancellation through `_ingest_async(service)`, with `PlanService.ingest_approved` patched to `pytest.fail`. Set `release` before awaiting the task (the ticket drop now waits for the release). Afterwards wait for `finished` and the detached tasks, then assert `jobs.get(ids[0]) is None` and `jobs.running_count() == 0`.
+   - `test_twice_cancelled_artifact_review_leaves_no_ticket`: the same double cancellation through `_ingest_async(service)`, with `PlanService.ingest_approved` patched to `pytest.fail`. Two more wrappers make the order observable without a sleep:
+     - `jobs.delete` is wrapped to call the real one and then `loop.call_soon_threadsafe(deleted.set)`, where `deleted` is an asyncio event;
+     - `asyncio.wait` is patched on the module with a wrapper that sets an asyncio event `drop_waiting` and then awaits the real `asyncio.wait`. The test keeps a reference to the real function for its own use.
+
+     After the second cancel the test awaits whichever of `deleted` and `drop_waiting` comes first (real `asyncio.wait`, `FIRST_COMPLETED`, bounded by `wait_for(..., 10)`), and only then sets `release`. With the ordering lines present, `drop_waiting` comes first and the delete happens after the release; without them, `deleted` comes first and the release then re-creates the row. Then expect `CancelledError` from the task, wait for `finished` and the detached tasks, and assert `jobs.get(ids[0]) is None` and `jobs.running_count() == 0`.
 
    Run the first test and keep the failing output for the red line. Apply the Race 2 decision only, run the second test, and keep its failing output (a `failed` ticket row is expected) for the O3 Evidence line. Then apply the drop-order decision and the docstring sentence.
    → verify by:
@@ -117,3 +123,10 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- claude-plan r1: 5 findings
+- claude-plan r1 F1 [blocker] the red run of test 3 without the ordering lines is a race between the delete and the test setting release => fixed (plan): the test waits for a deleted or drop_waiting event before it sets release
+- claude-plan r1 F2 asyncio.wait(pending) in the ticket drop has no timeout => fixed (plan): stated with the decision; a hung try_start holds a twice-cancelled caller no longer than the once-cancelled path does today
+- claude-plan r1 F3 the shielded _drop_after_insert task is referenced only by the shield => fixed (plan): it is added to _detached_runs
+- claude-plan r1 F4 nothing drains _detached_runs when the process stops => rejected: lease fallback accepted in spec
+- claude-plan r1 F5 reviewers wording names the manager, not a fresh Opus agent => fixed (plan)
