@@ -2,7 +2,7 @@ name: factory-ui drift gate
 
 # Blocking drift gate for the vendored @factory/ui portal chrome.
 #
-# PFactory hand-vendors three shared components from the Factory hub's canonical
+# PFactory hand-vendors shared components from the Factory hub's canonical
 # shared/factory-ui/ surface:
 #   apps/frontend-web/src/components/CommandPalette.tsx
 #   apps/frontend-web/src/components/PortalSwitcher.tsx
