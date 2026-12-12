@@ -194,6 +194,13 @@ Revert the merge. Saved `disabledPlanSources` keys are then ignored, which is to
 - O3: apps/web-server/tests/test_plan_sources.py
 - O4: tests/test_plan_mcp_proxy_sources.py
 
+- 4: 8d2974c7
+- 4: `npx vitest run src/components/planning src/lib/__tests__/planning-api.test.ts` → 11 files, 106 passed (manager rerun)
+- 4: `npx tsc --noEmit -p .` → 0 errors
+- 5: `pytest -q apps/web-server/tests/test_plan_sources.py apps/web-server/tests/test_project_authz_routes.py tests/test_plan_source_filter.py tests/test_plan_control_sources.py tests/test_plan_mcp_proxy_sources.py tests/test_enrich*.py` → 43 passed
+- 5: `scripts/ratchet_lint.py --base origin/dev --package apps/backend --package apps/web-server --package scripts` → ratchet PASSED, no new violations
+- O2: apps/frontend-web/src/components/planning/__tests__/ProvidersPanel.test.tsx
+
 ## Review triage
 
 - codex-plan r1: 10 findings
