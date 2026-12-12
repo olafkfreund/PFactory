@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 1209
 intent: intent/2026-12-12-1209-admission-second-caller.md
 ---
@@ -8,7 +8,7 @@ intent: intent/2026-12-12-1209-admission-second-caller.md
 
 ## Design
 
-Three small changes, built on PR #1204's branch.
+Four small changes, based on `dev` (PR #1204 is merged).
 
 ### 1. The store gets a conditional release
 
@@ -23,7 +23,7 @@ UPDATE job_states
    AND admission ->> 'started_at' = :started_at
 ```
 
-It returns True when a row matched. `try_start` already writes `admission.started_at` (an ISO timestamp with microseconds) on every grant and returns it, so the value identifies one grant and no schema change is needed. In SQLAlchemy the JSON comparison is `JobState.admission["started_at"].as_string() == started_at`, which works on PostgreSQL and SQLite. The write is atomic, so a release racing a reclaim or a new grant either matches its own grant or matches nothing.
+It returns True when a row matched, and False without touching anything when `started_at` is empty or None. `try_start` already writes `admission.started_at` (an ISO timestamp with microseconds) on every grant and returns it, so the value identifies one grant and no schema change is needed. In SQLAlchemy the JSON comparison is `JobState.admission["started_at"].as_string() == started_at`, which works on PostgreSQL and SQLite. The write is atomic, so a release racing a reclaim or a new grant either matches its own grant or matches nothing.
 
 ### 2. The service refuses a second run and releases conditionally
 
@@ -33,13 +33,21 @@ In `PlanService._durable_admit`, the answer of `try_start` is read. When it is a
 
 `EmitInProgressError` is reused on purpose. It is already the service's "someone else is on it, retry" error, the routes already map it to 409 elsewhere, and the two internal callers of `process_async` (`bootstrap_issue_stage` and `poll_issue_stage`, both run from `stage_poller.py`) already catch it and try again on the next tick.
 
-### 3. What the callers answer
+### 3. An edit is refused while the run is in progress
+
+Refusing on `granted: False` is not enough on its own. `update_plan` sets the session to `ingested` and saves it; `_save` calls `_mirror`, which writes that status over the durable row, and `ingested` maps to `queued`. A row that was `running` now reads `queued`, so the `try_start` that follows grants a second slot next to the run in progress. Both edit paths go through `update_plan`: the `process` route when it carries an edit, and `apply_suggestions` (the service method calls `update_plan`).
+
+So `update_plan` gets a guard before it changes anything: when a durable store is configured and the session's row has `lifecycle_state == "running"`, it raises `EmitInProgressError("session '<id>' is being processed; edit it when the run ends")`. Nothing is saved, so nothing is mirrored. The guard reads the row with the store's existing `get`. Like `_mirror`, it is best-effort: if the store cannot be read, it logs a warning and lets the edit through.
+
+`update_plan` has two callers: the `process` route and `PlanService.apply_suggestions`, whose only caller is the `suggestions/apply` route. The MCP `plan_process` proxy calls the `process` route without an edit. There is no internal caller. Both routes get the 409 arm below, so the refusal reaches the client as 409.
+
+### 4. What the callers answer
 
 How each `process_async` caller answers today, and after this change:
 
 | Caller | Today for a service error | For "already being processed" |
 |---|---|---|
-| `plan_pipeline.process` (line 651) | `StaleSessionError` 409, `ArtifactSessionError` 409, `PlanInputError` 400, other `PlanServiceError` 404 | **409** (added to the `StaleSessionError` arm) |
+| `plan_pipeline.process` (line 651) | `StaleSessionError` 409, `ArtifactSessionError` 409, `PlanInputError` 400, other `PlanServiceError` 404 | **409** (added to the `StaleSessionError` arm), for the refused edit and for the refused run |
 | `plan_pipeline.apply_suggestions` (line 698) | the same chain | **409** (the same change) |
 | `github.py` PR intake (line 586) | `PlanServiceError` 400 | unchanged: it processes a session it created a moment before, so the row cannot be running |
 | `bootstrap_issue_stage`, `poll_issue_stage` | the stage poller logs `EmitInProgressError` at debug and retries next tick | unchanged, retried next tick |
@@ -53,6 +61,7 @@ Why 409 and not "return the running session": both routes exist to return the re
 - **Return the running session with 200.** Rejected above: it reports someone else's run as this call's result.
 - **Wait for the running job, then run.** The second caller would queue like a `SlotDenied` caller and run once the first ends. It keeps "edit then re-run" in one call, but a double click then runs the pipeline twice (LLM cost twice), and after a pod crash the caller would hang until the lease lapses (10 minutes by default) instead of getting an answer.
 - **Only the conditional release, keep starting on `granted: False`.** Leaves two pipelines on one session and one slot; the owner decided against it on the issue.
+- **Stop the mirror from downgrading a running row** instead of refusing the edit. It would keep the slot, but the edit would be saved while the pipeline is still working on the old text, and the result of that run would then be stored over the edited session or fail as stale. Refusing the edit is simpler to reason about.
 - **Only the refusal, keep the unconditional release.** With the refusal the reported sequence is closed, but a release delayed past a reclaim and a new grant would still fail the new owner's row. The owner asked for both.
 - **A new lease-token column.** A migration for something `admission.started_at` already provides.
 - **A new exception class.** `EmitInProgressError` already has the meaning and the handlers.
@@ -60,7 +69,10 @@ Why 409 and not "return the running session": both routes exist to return the re
 ## Risks
 
 - **A retry right after a pod crash is refused until the lease lapses.** The dead pod's row stays `running` until its lease expires (`PFACTORY_PLAN_LEASE_TTL_SECONDS`, default 600 s). Today a retry in that window is told `granted: False` and runs anyway; after this change it gets 409 until the lease lapses and the next grant reclaims the row. That is the price of never running two pipelines on one row.
-- **An edit or accepted suggestions are saved before the 409.** Both routes write first and process second. If the session is already running, the write is kept and the re-run is refused. Retrying the same `process` call is safe (the same edit is applied again). Retrying `apply_suggestions` may find its suggestions already applied; the caller can call `process` instead. Today the same request starts a second concurrent pipeline, which is worse.
+- **An edit during a run is refused with 409 and not saved.** The caller repeats the same request when the run has ended. Today the same request saves the edit and starts a second concurrent pipeline.
+- **A small window remains in the edit guard.** It reads the row and then saves. If the first run's grant lands between the read and the save, the save still mirrors `ingested` over the new `running` row. That needs an edit and a first process of the same session within a few milliseconds; closing it needs the mirror itself to be conditional, which is a larger change.
+- **Other saves during a run are out of scope.** `approve`, `reject`, `discard` and the stage machine also save, and so also mirror their status over a running row. They do not lead into a second `process` in the same request, and they are unchanged here.
+- **An unreadable store lets the edit through.** Same rule as the mirror: a database hiccup must not break the request. In that case the mirror write will usually fail too.
 - **Two grants of one row with the same `started_at`.** They would need the same microsecond timestamp on the same job after a release in between; not a practical risk.
 - **PR #1204 changes before it merges.** This branch is based on its head `304c8fe0`; a later change there means merging it in again.
 - No host or deployment is touched.
@@ -70,4 +82,5 @@ Why 409 and not "return the running session": both routes exist to return the re
 - O1: a service test on the fake store. The first caller's grant is committed and its answer held back; a second caller for the same job raises `EmitInProgressError` and its operation never runs. Red before the change (the operation runs).
 - O2: store tests on SQLite (`tests/test_jobstore_state.py`) and PostgreSQL (`tests/postgres/test_jobstore_for_update.py`): the release with the wrong `started_at` returns False and leaves the row `running`; with the right one it fails the row and frees the slot; after a new grant the old value no longer matches; a row that is not `running` is untouched. A service test on the fake: a cancelled caller whose row was granted again leaves that row `processing`. Red before the change.
 - O3: `tests/test_plan_routes_conflict.py`: both routes answer 409 for `EmitInProgressError`. Red before the change (404).
-- O4: the existing tests in `tests/test_plan_service_durable_state.py`, `tests/test_jobstore_state.py` and `tests/test_plan_routes_conflict.py` pass; one of them (`test_cancelled_grant_errors_still_raise_cancelled`) is updated to fail the new release call instead of `upsert`. The backend and web-server suites and the lint ratchet pass.
+- O5: a service test starts a real run on the fake store, held inside the review runner, and calls `update_plan`: it raises, the row stays `processing`, a second `process_async` is refused, and the title is unchanged after the run. A route test with no stubbed error runs a first `process` request, held inside the pipeline, and sends a second request through each edit route: 409, one pipeline run, plan text unchanged. Red before the change.
+- O4: the existing tests in `tests/test_plan_service_durable_state.py`, `tests/test_jobstore_state.py` and `tests/test_plan_routes_conflict.py` pass, as do `tests/test_admission_cancel_races.py`, `tests/test_ingest_approved.py` and `tests/test_plan_suggestions_apply.py`; one of them (`test_cancelled_grant_errors_still_raise_cancelled`) is updated to fail the new release call instead of `upsert`. The backend and web-server suites and the lint ratchet pass.
