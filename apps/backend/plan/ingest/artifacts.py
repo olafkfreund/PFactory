@@ -21,13 +21,18 @@ def _fenced(lines: list[str]) -> list[bool]:
     """True for each fence line and each line inside a code fence (#1115).
 
     A fence opens with three or more backticks or tildes and closes only on a
-    line of the same character, at least as long, with nothing after it.
+    line of the same character, at least as long, with nothing after it. A
+    backtick run does not open a fence when the rest of its line has a backtick.
     """
     marks: list[bool] = []
     opening = ""
     for line in lines:
         match = re.match(r"^\s*(`{3,}|~{3,})(.*)$", line)
         if not opening:
+            # CommonMark: a backtick fence's info string has no backtick, so
+            # "```a``` then b" is a code span, not a fence (#1197).
+            if match and match.group(1)[0] == "`" and "`" in match.group(2):
+                match = None
             opening = match.group(1) if match else ""
             marks.append(bool(match))
         else:
