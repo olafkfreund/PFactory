@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from agents.tools_pkg.tools import task_control
 from server.routes import context as context_routes
 from server.routes import projects as projects_routes
 from server.services import auto_fix_service, project_paths
@@ -139,3 +140,65 @@ def test_an_existing_tracked_project_does_not_rewrite_the_registry(registry: Pat
     before = registry.stat().st_mtime_ns, registry.stat().st_ino
     assert projects_routes.ensure_tracked_project("olafkfreund/my-app") == pid
     assert (registry.stat().st_mtime_ns, registry.stat().st_ino) == before
+
+
+# --- the backend's writer (agents.tools_pkg.tools.task_control._add_project) ---
+
+_ENTRY = {"id": "p2", "name": "p2", "root_path": "/x", "created_at": "t"}
+
+
+def test_add_project_keeps_a_rival_write(rival: Rival, registry: Path) -> None:
+    finish = rival(1)
+    task_control._add_project(_ENTRY, "by_id", registry.parent)
+    after = finish()
+    assert after["p2"]["path"] == "/x"
+    assert "disabledPlanSources" in after["p1"]["settings"]
+
+
+def test_add_project_waits_for_the_web_server_lock(registry: Path) -> None:
+    held, release = threading.Event(), threading.Event()
+
+    def _hold() -> None:
+        with project_paths.updating_projects() as projects:
+            held.set()
+            release.wait(5)
+            projects["p1"]["name"] = "held"
+
+    holder = threading.Thread(target=_hold)
+    holder.start()
+    assert held.wait(5)
+    adder = threading.Thread(
+        target=task_control._add_project, args=(_ENTRY, "by_id", registry.parent)
+    )
+    adder.start()
+    adder.join(0.3)
+    waited = adder.is_alive()
+    release.set()
+    holder.join(5)
+    adder.join(5)
+    assert waited, "_add_project wrote while the web-server held the lock"
+    after = json.loads(registry.read_text())
+    assert after["p1"]["name"] == "held"
+    assert "p2" in after
+
+
+def test_add_project_replaces_the_file_atomically(
+    registry: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = registry.read_bytes()
+
+    def _fail(*_a: object, **_k: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr("os.replace", _fail)
+    with pytest.raises(OSError, match="disk full"):
+        task_control._add_project(_ENTRY, "by_id", registry.parent)
+    assert registry.read_bytes() == before
+    assert not list(registry.parent.glob(".projects.json.*"))
+
+
+def test_add_project_still_appends_in_the_list_shape(tmp_path: Path) -> None:
+    (tmp_path / "projects.json").write_text(json.dumps({"projects": [{"id": "p1"}]}))
+    task_control._add_project(_ENTRY, "list", tmp_path)
+    after = json.loads((tmp_path / "projects.json").read_text())
+    assert [p["id"] for p in after["projects"]] == ["p1", "p2"]
