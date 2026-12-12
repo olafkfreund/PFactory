@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1199
 spec: spec/2026-12-12-1199-admission-cancel-races.md
 tiers:
