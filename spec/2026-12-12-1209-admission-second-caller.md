@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1209
 intent: intent/2026-12-12-1209-admission-second-caller.md
 ---
