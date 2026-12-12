@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1205
 spec: spec/2026-12-12-1205-disabled-source-findings.md
 tiers:
