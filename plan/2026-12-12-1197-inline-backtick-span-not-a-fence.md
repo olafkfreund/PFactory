@@ -22,7 +22,7 @@ PFactory, branch `fix/1197-inline-backtick-span-not-a-fence` off `dev`. The PR s
 ## Decisions carried from the spec
 
 - Problem: `_fenced` in `apps/backend/plan/ingest/artifacts.py` (about lines 20-42) opens a code fence on any line that starts with three or more backticks, including an inline span such as `` ```a``` then b ``. Nothing closes it, so the rest of the plan counts as code. Inside the steps, later numbered steps fold into the previous one (regression from #1193); before `## Steps`, ingest fails with `plan needs numbered steps`.
-- Fix, one condition in the opening branch (`if not opening:`): a backtick opener counts only when the rest of its line (`match.group(2)`) contains no backtick. This is CommonMark's rule for a backtick fence's info string.
+- Fix, one condition in the opening branch (`if not opening:`): a backtick opener counts only when the rest of its line (`match.group(2)`) contains no backtick. This is CommonMark's rule for a backtick fence's info string. It applies to an opening backtick run of any length (three or more), not only to three backticks: ` ````a```` b ` is a span too.
   ```python
   if not opening:
       # CommonMark: a backtick fence's info string has no backtick, so
@@ -90,3 +90,7 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- claude-plan r1: 2 findings
+- claude-plan r1 F1 say "a backtick run of any length", not "triple" => fixed (plan)
+- claude-plan r1 F2 the tilde case is a guard, not a red test => rejected: no action, plan already doesn't count it red
