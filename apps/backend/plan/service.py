@@ -1339,6 +1339,7 @@ class PlanService:
                 )
             )
             started = threading.Event()
+            granted = threading.Event()
 
             def _drop_ticket() -> None:
                 try:
@@ -1356,18 +1357,34 @@ class PlanService:
             async def _drop_after_insert() -> None:
                 with suppress(BaseException):  # the insert may still be in flight
                     await insert
+                # #1199: a detached release writes `failed`; delete after it, not before.
+                pending = [
+                    t for t in self._detached_runs if t.get_name() == f"release-grant:{job_id}"
+                ]
+                if pending:
+                    await asyncio.wait(pending)
                 await asyncio.to_thread(_drop_ticket)
+
+            async def _drop_shielded() -> None:
+                drop = asyncio.ensure_future(_drop_after_insert())
+                self._detached_runs.add(drop)
+                drop.add_done_callback(self._detached_runs.discard)
+                with suppress(Exception):
+                    await asyncio.shield(drop)
 
             try:
                 await asyncio.shield(insert)
                 return cast(
                     tuple[PlanSession, bool],
-                    await self._durable_admit(job_id, operation=_review),
+                    await self._durable_admit(job_id, operation=_review, on_granted=granted.set),
                 )
+            except asyncio.CancelledError:
+                if not granted.is_set():  # #1199: once granted, the ticket ends with the worker.
+                    await _drop_shielded()
+                raise
             except BaseException:
-                if not started.is_set():  # cancelled or failed before the worker ran
-                    with suppress(Exception):
-                        await asyncio.shield(_drop_after_insert())
+                if not started.is_set():  # failed before the worker ran
+                    await _drop_shielded()
                 raise
         sem = self._admission_semaphore()
         if sem is None:
@@ -1899,6 +1916,7 @@ class PlanService:
         external_runner=None,
         llm=None,
         operation: Callable[[], Any] | None = None,
+        on_granted: Callable[[], None] | None = None,
     ) -> Any:
         """Grant a slot via the durable store, then run ``process`` off-loop.
 
@@ -1922,7 +1940,9 @@ class PlanService:
         next grant reclaims the row. Nothing here has to run for that to work —
         that is the point. A cancelled caller leaves the work and its renewal
         running until the thread ends (#1168). A caller cancelled during the
-        grant releases any slot it acquired (#1188).
+        grant releases any slot it acquired (#1188). That release runs detached,
+        so a second cancellation cannot skip it, and ``on_granted`` fires once
+        the slot is held (#1199).
 
         An ``operation`` owns its row's end state: nothing is written here for
         it, because a ``failed`` upsert after the operation deleted its row
@@ -1946,11 +1966,20 @@ class PlanService:
                 await asyncio.shield(grant)
                 break
             except asyncio.CancelledError:
-                await self._release_cancelled_grant(store, session_id, grant)
+                # #1199: detached, so a second cancellation cannot skip the release.
+                release = asyncio.create_task(
+                    self._release_cancelled_grant(store, session_id, grant),
+                    name=f"release-grant:{session_id}",
+                )
+                self._detached_runs.add(release)
+                release.add_done_callback(self._detached_runs.discard)
+                await asyncio.shield(release)
                 raise
             except SlotDenied:
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, 1.0)  # bounded exponential backoff
+        if on_granted is not None:
+            on_granted()  # #1199: no await since the grant, so a cancel cannot land before this
         # Renew this job's lease while the pipeline runs, so a HEALTHY long plan
         # is never reclaimed as a dead one. Runs on the event loop, which the
         # off-loop worker deliberately keeps free (#219).
