@@ -138,9 +138,16 @@ Revert the merge commit. No data migration: the file format is unchanged, and a 
 
 ## Deviations
 
-None yet.
+- Step 1: three files outside the plan's list changed, all tests. `tests/conftest.py` and `apps/web-server/tests/conftest.py` gain an autouse fixture that points `get_projects_file` at a temporary file whenever it would resolve to `~/.pfactory`. `tests/test_auto_fix_pull_on_poll.py`: `test_add_project_persists_cloned_from` reads the registry instead of capturing a replaced `save_projects`. Reason: several tests replace `server.routes.projects.load_projects` / `save_projects` by name. Once the writers go through `updating_projects`, those replacements no longer intercept the write, and the first run of step 1's verify command wrote four test projects into the developer's real `~/.pfactory/projects.json`. Those four entries were removed again (matched by their pytest temp paths and timestamp); the two real entries were left as they were. With the fixture the real file's size and mtime are unchanged across the run.
+- Step 1: `tests/test_project_clone_pod_token.py` and `tests/test_fleet_provider_propagation.py` still replace `save_projects` by name. They pass, but those replacements no longer capture anything; they are left as they are.
+- Step 1: `ensure_tracked_project` gets the registry path through the module (`project_paths.get_projects_file()`), not the name imported into `routes/projects.py`, so a test that redirects the registry in `project_paths` also redirects this writer's lock and write.
+- Step 1: in `initialize_project` the entry is updated in place inside the block (`projects[project_id][...]`); the earlier `project_data` local is gone.
+- Step 1: the `ensure_tracked_project` no-rewrite test lives in `tests/test_projects_json_lock.py`, not in `apps/web-server/tests/test_ensure_tracked_project.py`: that file's helpers are untyped, and a typed test calling them adds a mypy error under the ratchet. The old file is unchanged.
 
 ## Evidence
+
+- 1 red: `pytest tests/test_projects_json_lock.py apps/web-server/tests/test_ensure_tracked_project.py` before the code change: 6 failed (the four site cases with `'disabledPlanSources'` missing from the file, the two `updating_projects` cases with `AttributeError`), 6 passed.
+- 1: step 1's verify command plus `tests/test_cli_integration_endpoints.py tests/test_fleet_provider_propagation.py tests/test_git_provider_base_url_guard.py apps/web-server/tests/test_github_token_kwarg_365.py` (the files that replace the registry functions by name): 163 passed, 27 skipped; the `save_projects(` grep prints nothing; `~/.pfactory/projects.json` size and mtime unchanged by the run.
 
 ## Review triage
 

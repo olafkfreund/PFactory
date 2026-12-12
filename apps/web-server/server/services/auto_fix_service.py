@@ -77,22 +77,21 @@ def get_config(project_id: str) -> dict[str, Any] | None:
 
 def save_config(project_id: str, config: dict[str, Any]) -> bool:
     """Persist the config into projects.json under settings.autoFix."""
-    from ..routes.projects import load_projects, save_projects
+    from .project_paths import updating_projects
 
-    projects = load_projects()
-    if project_id not in projects:
-        return False
+    with updating_projects() as projects:
+        if project_id not in projects:
+            return False
 
-    project = projects[project_id]
-    settings = project.setdefault("settings", {})
-    existing_queue = (settings.get("autoFix") or {}).get("queue", [])
-    settings["autoFix"] = {
-        **DEFAULT_AUTO_FIX_CONFIG,
-        **config,
-        # Preserve queue across config updates
-        "queue": existing_queue,
-    }
-    save_projects(projects)
+        project = projects[project_id]
+        settings = project.setdefault("settings", {})
+        existing_queue = (settings.get("autoFix") or {}).get("queue", [])
+        settings["autoFix"] = {
+            **DEFAULT_AUTO_FIX_CONFIG,
+            **config,
+            # Preserve queue across config updates
+            "queue": existing_queue,
+        }
     return True
 
 
@@ -109,15 +108,14 @@ def get_queue(project_id: str) -> list[dict[str, Any]]:
 
 def _set_queue(project_id: str, queue: list[dict[str, Any]]) -> None:
     """Replace the queue in projects.json."""
-    from ..routes.projects import load_projects, save_projects
+    from .project_paths import updating_projects
 
-    projects = load_projects()
-    if project_id not in projects:
-        return
-    settings = projects[project_id].setdefault("settings", {})
-    auto_fix = settings.setdefault("autoFix", dict(DEFAULT_AUTO_FIX_CONFIG))
-    auto_fix["queue"] = queue
-    save_projects(projects)
+    with updating_projects() as projects:
+        if project_id not in projects:
+            return
+        settings = projects[project_id].setdefault("settings", {})
+        auto_fix = settings.setdefault("autoFix", dict(DEFAULT_AUTO_FIX_CONFIG))
+        auto_fix["queue"] = queue
 
 
 def _upsert_queue_item(project_id: str, item: dict[str, Any]) -> None:
