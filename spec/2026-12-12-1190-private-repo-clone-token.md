@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 1190
 intent: intent/2026-12-12-1190-private-repo-clone-token.md
 ---
@@ -8,12 +8,15 @@ intent: intent/2026-12-12-1190-private-repo-clone-token.md
 
 ## Design
 
-In `apps/web-server/server/routes/projects.py`, where clone mode resolves `credential` (about line 668): keep `gitCredentialId` first; otherwise call a new module-level helper `_pod_github_credential(git_url) -> tuple[str, str] | None`:
+All in `apps/web-server/server/services/project_workspace_service.py` unless named.
 
-- `urllib.parse.urlsplit(git_url)`; return `None` unless `scheme == "https"`, `hostname` (lower-cased) is exactly `github.com`, there is no port and no userinfo (`username is None and password is None`).
-- `token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")`; return `("x-access-token", token)` if set, else `None`.
+1. **Which URLs get the pod token.** New `pod_github_credential(git_url) -> tuple[str, str] | None`. It returns `None` unless the whole URL matches `https://github.com/<owner>/<repo>` with an optional `.git` and optional trailing slash: `re.fullmatch(r"https://(?i:github\.com)/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/?", git_url)` (no userinfo, port, empty port, query, fragment or extra path segment). Then `token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")`; it returns `("x-access-token", token)` if set.
+2. **Bind the password to the destination.** `_git_askpass_env(username, token, *, host=None)` exports `GIT_PASS_PROMPT=f"Password for 'https://{username}@{host}'"` when `host` is given. The askpass script answers a password only to a prompt that starts with `$GIT_PASS_PROMPT`, and exits 1 for any other password prompt. Git builds that prompt from the host it is actually talking to, so after a redirect, a URL rewrite or a pull from another remote, the prompt names another host and no password is given. Without `host` (TFactory's `routes/specs.py` caller, if present) the old answer-anything behaviour stays. `clone_or_update` passes `host=urlsplit(git_url).hostname`, which binds stored credentials too.
+3. **No credential helper.** The same env adds `GIT_CONFIG_COUNT=1`, `GIT_CONFIG_KEY_0=credential.helper`, `GIT_CONFIG_VALUE_0=` (empty). An empty `credential.helper` resets the helper list, so no helper is asked first or stores the credential afterwards.
+4. **Route.** In `apps/web-server/server/routes/projects.py` (clone mode, about line 668): `gitCredentialId` first; otherwise `credential = pod_github_credential(project.gitUrl)`.
+5. **Refresh.** In `apps/web-server/server/services/auto_fix_service.py` `_pull_clone_if_any`, pass `credential=pod_github_credential(git_url)` to `clone_or_update`.
 
-The tuple goes to the existing `clone_or_update(credential=...)`, which injects only the username into the URL, feeds the token through GIT_ASKPASS from a 0600 file and strips the username from `origin` afterwards. This is the pattern TFactory's spec-ingest clone already uses (`routes/specs.py`, `x-access-token` with `GITHUB_TOKEN`/`GH_TOKEN`), here narrowed to github.com.
+Exposure model: the token is in no argv, no URL, no `.git/config` and no log line. Git does not print a password in its stderr, and the askpass refuses mismatched prompts. It sits in `GIT_PASS` in the git child's environment, as stored credentials do today.
 
 ## Alternatives rejected
 
@@ -23,9 +26,12 @@ The tuple goes to the existing `clone_or_update(credential=...)`, which injects 
 ## Risks
 
 - Any signed-in user who can register a project can clone a private repo the pod token can read, as in AIFactory today. Registration already requires the project-create permission and the repo-claim checks.
+- The askpass binding also applies to stored credentials: a stored credential no longer answers a prompt for a host other than the clone URL's host. That is the intended hardening.
+- Git's prompt text (`Password for '<scheme>://<user>@<host>': `) has been stable for years. A test runs the real script with the exact prompt so a change is caught.
 - An unset token keeps today's behaviour (public repos clone, private ones fail with the same error).
 
 ## Verification
 
 - O1: route test with `gitUrl="https://github.com/o/r.git"`, no credential id and `GITHUB_TOKEN` set: the fake `clone_or_update` receives `("x-access-token", token)`; the same with only `GH_TOKEN`.
-- O2: helper table test: `http://github.com/...`, `https://gitlab.com/...`, `https://github.com.evil.test/...`, `https://github.com:8443/...`, `https://u@github.com/...`, `git@github.com:o/r.git` give `None`; an explicit `gitCredentialId` still passes the stored credential; no token set gives `None`.
+- O2: a table test of `pod_github_credential` (accepted forms and `None` for http, other hosts, `github.com.evil.test`, ports, empty port, userinfo, query, fragment, extra path, ssh, no token). A test runs the real askpass script with the `_git_askpass_env` environment: the matching prompt gets the token; `Password for 'https://x-access-token@evil.test': ` gets nothing and exit 1; `Username for ...` gets the user. The env holds `GIT_CONFIG_KEY_0=credential.helper` with an empty value. A stored-credential test shows `gitCredentialId` wins.
+- O3: an Auto-Fix test shows `_pull_clone_if_any` passes `("x-access-token", token)` for a github.com `clonedFrom`, and `None` for another host.
