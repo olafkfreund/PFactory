@@ -151,6 +151,7 @@ Revert the merge commit. No data migration: the file format is unchanged, and a 
 - 2 red: `pytest tests/test_projects_json_lock.py -k add_project` before the code change: 3 failed (the rival case with `'disabledPlanSources'` missing, the wait case with "_add_project wrote while the web-server held the lock", the atomic case with `DID NOT RAISE`), 1 passed (the list shape).
 - 2: `pytest tests/test_projects_json_lock.py tests/test_mcp_project_create.py tests/test_mcp_task_control.py`: 16 passed, 1 skipped.
 - 3: `grep -c "projects registry (#1208)" CHANGELOG.md` prints `1`.
+- All steps: `pytest apps/web-server/tests tests -k "project or registry or auto_fix or context or plan_source or mcp"`: 890 passed, 7 skipped, 4 failed. The four failures are all in `tests/test_mcp_remote_session_key.py` and fail the same way on a clean `origin/dev` checkout (4 failed there too). `~/.pfactory/projects.json` size and mtime unchanged by the run. Ratchet PASSED.
 
 ## Review triage
 
