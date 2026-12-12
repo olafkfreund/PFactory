@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1197
 intent: intent/2026-12-12-1197-inline-backtick-span-not-a-fence.md
 ---
