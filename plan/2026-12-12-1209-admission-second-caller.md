@@ -38,10 +38,11 @@ Who does what: one Fable team session implements all three steps in order, and n
 - **Error class:** `EmitInProgressError` is reused. The stage poller already catches it for the two internal `process_async` callers and retries on the next tick.
 - **Routes:** `plan_pipeline.process` and `plan_pipeline.apply_suggestions` answer 409 for it, by adding it to their `StaleSessionError` arm. `github.py` PR intake is unchanged: it processes a session it has just created.
 - **Not chosen:** returning the running session, waiting for the running job, a conditional mirror, a new column, a new exception class.
-- **Accepted costs:** a retry right after a pod crash gets 409 until the dead pod's lease lapses (600 s by default). An edit during a run is refused with 409 and not saved. The edit guard reads and then saves, so a first grant landing in those few milliseconds is not caught. Other saves during a run (`approve`, `reject`, `discard`, the stage machine) still mirror over a running row and are out of scope.
+- **Accepted costs:** a retry right after a pod crash gets 409 until the dead pod's lease lapses (600 s by default). Edits (`process` with a body, `suggestions/apply`) stay refused with 409 after a crash until a plain `process` with no body reclaims the dead row in `try_start`: the edit guard reads `lifecycle_state` only, and `_to_dict` does not expose `lease_expires_at` (plan review finding, accepted, no code). An edit during a run is refused with 409 and not saved. The edit guard reads and then saves, so a first grant landing in those few milliseconds is not caught. Other saves during a run (`approve`, `reject`, `discard`, the stage machine) still mirror over a running row and are out of scope.
 - **Three limits left open by plan review round 2, settled 2026-12-19 (owner pre-approved the planner's recommendation on each):**
   - *Read-then-save window in the edit guard:* accepted, no code. Closing it needs a conditional mirror or a row lock held across the session save, which the spec rejected; the window is a few milliseconds, and a second grant in it is still refused a second run by the `granted: False` check, so the worst case is one saved edit on a session whose run has just started.
   - *An unreadable store lets the edit through:* accepted, fail open, as written in the edit-guard decision. Failing closed would turn a job-store outage into refused edits for every session, and `_mirror` is already best-effort on the same store. The step 2 test for this arm stays.
+  - *Follow-up scope (plan review, low):* the stage machine at `service.py` 3043-3045 sets `session.plan`, calls `_save` and then `process_async`; if it overlaps a run of the same session that is the same two-runs path as #1209. The follow-up issue names this call site next to approve/reject/discard.
   - *`approve`, `reject`, `discard` and the stage machine also mirror over a running row:* out of scope here, no code. It is a separate defect with its own callers and tests; the manager files a follow-up issue when the PR opens and links it in the PR body.
 
 ## Done when
@@ -640,6 +641,7 @@ Revert the squash commit on `dev`. No data changes: `release_grant` writes only 
 
 ## Deviations
 
+- Plan review (READY) folded in step 2: the crash-then-edit 409 cost and the stage-machine call site are recorded under Decisions; no code change.
 - The branch was first cut from PR #1204's head `304c8fe0`, because #1204 changed the same functions and was still open. After #1204 was squash-merged, the unpushed branch was rebased with `git rebase --onto origin/dev 304c8fe0`, before any push. The files this plan touches were identical between `304c8fe0` and `dev`.
 
 ## Evidence
