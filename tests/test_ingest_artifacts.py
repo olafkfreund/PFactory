@@ -84,6 +84,7 @@ def test_steps_keep_preamble_wrapping_and_code_headings() -> None:
     [
         "```text\n1. not a step\n2) nor this\n```\n",
         "````md\n~~~\n## Not a heading\n1. not a step\n2) nor this\n````\n",
+        "~~~ `x`\n1. not a step\n2) nor this\n~~~\n",
     ],
 )
 def test_numbered_lines_inside_a_fence_are_not_steps(block: str) -> None:
@@ -94,3 +95,22 @@ def test_numbered_lines_inside_a_fence_are_not_steps(block: str) -> None:
     })
     assert [c.title for c in epic.children] == ["Build", "Test"]
     assert "1. not a step" in epic.children[0].body
+
+
+def test_inline_triple_backtick_span_in_a_step_keeps_later_steps() -> None:
+    _, epic = ingest_artifacts({
+        "intent": "# Intent: Example",
+        "spec": "## Verification\n- Works",
+        "plan": "## Steps\n1. First\n   ```a``` then b\n2. Second\n3. Third\n",
+    })
+    assert [c.title for c in epic.children] == ["First", "Second", "Third"]
+    assert "```a``` then b" in epic.children[0].body
+
+
+def test_inline_triple_backtick_span_before_steps_is_not_a_fence() -> None:
+    _, epic = ingest_artifacts({
+        "intent": "# Intent: Example",
+        "spec": "## Verification\n- Works",
+        "plan": "```make test``` is the check for every step.\n\n## Steps\n1. First\n2. Second\n",
+    })
+    assert [c.title for c in epic.children] == ["First", "Second"]
