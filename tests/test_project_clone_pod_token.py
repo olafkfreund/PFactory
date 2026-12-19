@@ -82,9 +82,6 @@ async def test_create_project_uses_pod_token(
     def fake_load_projects() -> dict:
         return {}
 
-    def fake_save_projects(data: dict) -> None:
-        pass
-
     async def fake_clone(**kwargs: object) -> Path:
         recorded.update(kwargs)
         path = tmp_path / "o-r"
@@ -92,7 +89,6 @@ async def test_create_project_uses_pod_token(
         return path
 
     monkeypatch.setattr("server.routes.projects.load_projects", fake_load_projects)
-    monkeypatch.setattr("server.routes.projects.save_projects", fake_save_projects)
     monkeypatch.setattr("server.routes.projects.clone_or_update", fake_clone)
 
     await create_project(ProjectCreate(gitUrl="https://github.com/o/r.git"))
@@ -110,9 +106,6 @@ async def test_stored_credential_wins(tmp_path: Path, monkeypatch: pytest.Monkey
     def fake_load_projects() -> dict:
         return {}
 
-    def fake_save_projects(data: dict) -> None:
-        pass
-
     async def fake_resolve(cred_id: str) -> tuple[str, str]:
         assert cred_id == "c1"
         return ("user", "stored")
@@ -124,7 +117,6 @@ async def test_stored_credential_wins(tmp_path: Path, monkeypatch: pytest.Monkey
         return path
 
     monkeypatch.setattr("server.routes.projects.load_projects", fake_load_projects)
-    monkeypatch.setattr("server.routes.projects.save_projects", fake_save_projects)
     monkeypatch.setattr("server.routes.projects._resolve_git_credential", fake_resolve)
     monkeypatch.setattr("server.routes.projects.clone_or_update", fake_clone)
 

@@ -44,7 +44,12 @@ def load_projects() -> dict[str, dict[str, Any]]:
 
 
 def save_projects(projects: dict[str, dict[str, Any]]) -> None:
-    """Save projects to disk."""
+    """Replace the registry on disk.
+
+    For a change based on a load use :func:`updating_projects`: this locks only
+    the write, so a caller that loaded earlier overwrites whatever another
+    writer saved in between (#1208).
+    """
     projects_file = get_projects_file()
     with locked_projects_file(projects_file):
         write_project_registry(projects_file, projects)
@@ -60,6 +65,21 @@ def locked_projects_file(path: Path) -> Iterator[None]:
             yield
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+@contextmanager
+def updating_projects() -> Iterator[dict[str, dict[str, Any]]]:
+    """Load the registry under its lock; write it back when the block ends.
+
+    A block that raises writes nothing. The lock is not re-entrant and blocks
+    the calling thread: inside the block never ``await``, and never call
+    ``save_projects`` or another writer of the registry (#1208).
+    """
+    path = get_projects_file()
+    with locked_projects_file(path):
+        projects = load_projects()
+        yield projects
+        write_project_registry(path, projects)
 
 
 def write_project_registry(path: Path, projects: dict[str, dict[str, Any]]) -> None:

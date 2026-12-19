@@ -34,7 +34,7 @@ from server.routes.project_authz import (
     scope_role_ceiling,
     visible_project_ids,
 )
-from server.services import task_log_store
+from server.services import project_paths, task_log_store
 from server.services.git_utils import confine_to_workspace, git_run, safe_spec_component
 from server.services.plan_sources import DisabledPlanSources, save_disabled_sources
 from server.services.project_paths import (
@@ -45,6 +45,7 @@ from server.services.project_paths import (
     resolve_project_path,
     resolve_project_path_or_error,
     save_projects,
+    updating_projects,
     write_project_registry,
 )
 from server.services.project_workspace_service import (
@@ -266,30 +267,34 @@ def ensure_tracked_project(repo: str, org_id: str | None = None) -> str | None:
     # GitHub. An unqualified reference is GitHub, exactly as before.
     provider, repo = parse_repo_ref(repo) or ("github", repo)
     try:
-        projects = load_projects()
-        # Reuse an existing project registered for this repo (don't overwrite a
-        # real clone's record).
-        for pid, pdata in projects.items():
-            existing_provider = (pdata.get("settings") or {}).get("gitProvider", "github")
-            if canonical_repo_ref(pdata.get("repo"), existing_provider) == canonical_repo_ref(
-                repo, provider
-            ):
-                return pid
-        project_id = (f"{provider}-" if provider != "github" else "") + repo.replace("/", "-")
-        if project_id not in projects:
-            projects[project_id] = {
-                "name": repo.split("/")[-1],
-                "repo": repo,
-                "path": "",  # repo-only; no local clone yet
-                "source": "plan-session",
-                "created_at": datetime.now().isoformat(),
-                # The declared host, so the project's own provider resolution
-                # agrees with the contract that created it.
-                "settings": {"gitProvider": provider},
-            }
-            if org_id:
-                projects[project_id]["org_id"] = org_id
-            save_projects(projects)
+        # Not updating_projects(): this runs on every pipeline call and almost
+        # always finds the project, so it writes only when it inserts (#1208).
+        registry = project_paths.get_projects_file()
+        with locked_projects_file(registry):
+            projects = load_projects()
+            # Reuse an existing project registered for this repo (don't overwrite
+            # a real clone's record).
+            for pid, pdata in projects.items():
+                existing_provider = (pdata.get("settings") or {}).get("gitProvider", "github")
+                if canonical_repo_ref(pdata.get("repo"), existing_provider) == canonical_repo_ref(
+                    repo, provider
+                ):
+                    return pid
+            project_id = (f"{provider}-" if provider != "github" else "") + repo.replace("/", "-")
+            if project_id not in projects:
+                projects[project_id] = {
+                    "name": repo.split("/")[-1],
+                    "repo": repo,
+                    "path": "",  # repo-only; no local clone yet
+                    "source": "plan-session",
+                    "created_at": datetime.now().isoformat(),
+                    # The declared host, so the project's own provider resolution
+                    # agrees with the contract that created it.
+                    "settings": {"gitProvider": provider},
+                }
+                if org_id:
+                    projects[project_id]["org_id"] = org_id
+                write_project_registry(registry, projects)
         return project_id
     except Exception:
         logger.exception("[projects] ensure_tracked_project failed for repo=%s", sanitize_log(repo))
@@ -740,10 +745,6 @@ async def create_project(project: ProjectCreate, org_id: str | None = None) -> d
                 detail=f"Path is not a directory: {project.path}",
             )
 
-    # Check if already registered
-    projects = load_projects()
-    _check_project_overlap(project_path.resolve(), org_id)
-
     # Create project entry
     project_id = str(uuid4())
     now = datetime.now().isoformat()
@@ -763,8 +764,10 @@ async def create_project(project: ProjectCreate, org_id: str | None = None) -> d
         if project.branch:
             project_data["clonedBranch"] = project.branch
 
-    projects[project_id] = project_data
-    save_projects(projects)
+    with updating_projects() as projects:
+        # Check if already registered, under the lock that covers the insert.
+        _check_project_overlap(project_path.resolve(), org_id)
+        projects[project_id] = project_data
 
     response = project_to_response(project_id, project_data)
     if created_directory:
@@ -814,40 +817,39 @@ async def get_project(
 @router.put("/{project_id}", dependencies=[Depends(require_project_access("admin"))])
 async def update_project(project_id: str, project: ProjectCreate):
     """Update a project's metadata."""
-    projects = load_projects()
-    if project_id not in projects:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Project not found",
-        )
-
-    # Update fields
-    project_data = projects[project_id]
-    if project.path:
-        try:
-            project_path = confine_to_workspace(
-                project.path
-            )  # #335: confine updated path to the workspace
-        except ValueError:
+    # Every raise below comes before the first change to the entry, so a
+    # refused update writes nothing.
+    with updating_projects() as projects:
+        if project_id not in projects:
             raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="path outside the allowed workspace",
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Project not found",
             )
-        _check_project_overlap(project_path.resolve(), project_data.get("org_id"), project_id)
-        if not project_path.exists():
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Path does not exist: {project.path}",
-            )
-        project_data["path"] = str(project_path.resolve())
 
-    if project.name:
-        project_data["name"] = project.name
+        # Update fields
+        project_data = projects[project_id]
+        if project.path:
+            try:
+                project_path = confine_to_workspace(
+                    project.path
+                )  # #335: confine updated path to the workspace
+            except ValueError:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="path outside the allowed workspace",
+                )
+            _check_project_overlap(project_path.resolve(), project_data.get("org_id"), project_id)
+            if not project_path.exists():
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Path does not exist: {project.path}",
+                )
+            project_data["path"] = str(project_path.resolve())
 
-    project_data["updated_at"] = datetime.now().isoformat()
+        if project.name:
+            project_data["name"] = project.name
 
-    projects[project_id] = project_data
-    save_projects(projects)
+        project_data["updated_at"] = datetime.now().isoformat()
 
     return project_to_response(project_id, project_data)
 
@@ -859,15 +861,13 @@ async def update_project(project_id: str, project: ProjectCreate):
 )
 async def remove_project(project_id: str):
     """Remove a project (unregister, does not delete files)."""
-    projects = load_projects()
-    if project_id not in projects:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Project not found",
-        )
-
-    del projects[project_id]
-    save_projects(projects)
+    with updating_projects() as projects:
+        if project_id not in projects:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Project not found",
+            )
+        del projects[project_id]
 
 
 @router.post("/{project_id}/initialize", dependencies=[Depends(require_project_access("member"))])
@@ -879,8 +879,6 @@ async def initialize_project(project_id: str):
     # Raises 404 for an unknown id and 409 for a repo-only project, so the
     # ".pfactory" below is never built onto a relative path (#647).
     project_path = resolve_project_path(project_id)
-    projects = load_projects()
-    project_data = projects[project_id]
 
     try:
         # Create .pfactory directory structure
@@ -888,10 +886,9 @@ async def initialize_project(project_id: str):
         (magestic_ai_dir / "specs").mkdir(parents=True, exist_ok=True)
 
         # Update timestamp and autoBuildPath
-        project_data["updated_at"] = datetime.now().isoformat()
-        project_data["autoBuildPath"] = ".pfactory"
-        projects[project_id] = project_data
-        save_projects(projects)
+        with updating_projects() as projects:
+            projects[project_id]["updated_at"] = datetime.now().isoformat()
+            projects[project_id]["autoBuildPath"] = ".pfactory"
 
         # Return nested format expected by frontend
         return {"success": True, "data": {"success": True}}
