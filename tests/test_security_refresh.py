@@ -152,3 +152,12 @@ def test_the_application_dockerfile_does_not_touch_the_package_index():
         f"root Dockerfile touches the Chainguard package index: {hits}. "
         "Install packages in docker/base.Dockerfile (Factory#3880)."
     )
+
+
+def test_the_base_image_unpins_world_before_upgrading():
+    """The chainguard base pins every package in /etc/apk/world, so `apk upgrade`
+    alone moves nothing (#733) and glibc kept CVE-2026-136270 (#1216)."""
+    text = _instructions((_ROOT / "docker/base.Dockerfile").read_text())
+    assert re.search(r"sed -i\b[^&]*/etc/apk/world\s+&&\s+apk upgrade\b", text), (
+        "docker/base.Dockerfile must strip /etc/apk/world constraints and then apk upgrade"
+    )
