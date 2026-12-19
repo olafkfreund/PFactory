@@ -399,6 +399,41 @@ def test_reclaim_is_idempotent_and_single_shot_under_concurrency(make_store):
     assert store.reclaim_expired() == 0
 
 
+def test_release_grant_fails_only_the_grant_that_still_owns_the_row(make_store):
+    """#1209: a cancelled caller's release must not fail a later grant of the row."""
+    store = make_store(max_concurrent=1)
+    store.upsert("j", service_status="ingested")
+    first = store.try_start("j")["admission"]["started_at"]
+    assert store.release_grant("j", "not-this-grant", error="stale") is False
+    assert store.release_grant("j", None, error="no stamp") is False
+    assert store.release_grant("j", "", error="no stamp") is False
+    assert store.get("j")["lifecycle_state"] == "running"
+
+    assert store.release_grant("j", first, error="caller cancelled") is True
+    row = store.get("j")
+    assert (row["lifecycle_state"], row["service_status"]) == ("failed", "failed")
+    assert row["error"] == "caller cancelled"
+    assert row["ended_at"] is not None
+    assert store.running_count() == 0  # the slot is free again
+
+    second = store.try_start("j")["admission"]["started_at"]
+    assert second != first
+    assert store.release_grant("j", first, error="stale") is False  # a later grant owns it
+    row = store.get("j")
+    assert row["lifecycle_state"] == "running"
+    assert row["admission"]["started_at"] == second
+
+
+def test_release_grant_ignores_a_row_that_is_not_running(make_store):
+    store = make_store()
+    store.upsert("j", service_status="ingested")
+    started = store.try_start("j")["admission"]["started_at"]
+    store.upsert("j", service_status="processed")
+    assert store.release_grant("j", started, error="late") is False
+    assert store.get("j")["service_status"] == "processed"
+    assert store.release_grant("missing", started, error="late") is False
+
+
 def test_heartbeat_only_renews_a_running_row(make_store):
     store = make_store()
     store.upsert("q", service_status="ingested")

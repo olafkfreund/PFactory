@@ -121,3 +121,22 @@ def test_double_start_same_job_is_safe(test_postgres_url, pg_schema):
 
     # Idempotent: the job is running exactly once regardless of the races.
     assert store.running_count() == 1
+
+
+@pytest.mark.usefixtures("pg_schema")
+def test_release_grant_is_conditional_on_postgres(test_postgres_url):
+    """#1209: the release UPDATE matches ``admission.started_at`` in a real JSON column."""
+    store = JobStateStore(database_url=test_postgres_url, max_concurrent=1)
+    store.upsert("j", service_status="ingested")
+    first = store.try_start("j")["admission"]["started_at"]
+    assert store.release_grant("j", "not-this-grant", error="stale") is False
+    assert store.release_grant("j", first, error="caller cancelled") is True
+    assert store.get("j")["lifecycle_state"] == "failed"
+    assert store.running_count() == 0
+
+    second = store.try_start("j")["admission"]["started_at"]
+    assert store.release_grant("j", first, error="stale") is False
+    row = store.get("j")
+    assert row["lifecycle_state"] == "running"
+    assert row["admission"]["started_at"] == second
+    store.close()
