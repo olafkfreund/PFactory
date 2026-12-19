@@ -649,7 +649,8 @@ async def process(
                 criteria=updates.criteria,
             )
         return _session_dict(await SERVICE.process_async(session_id))
-    except StaleSessionError as exc:  # another replica changed the session (#758)
+    # Stale: another replica changed the session (#758). In progress: it is already running (#1209).
+    except (EmitInProgressError, StaleSessionError) as exc:
         raise HTTPException(status_code=409, detail=client_error(exc)) from exc
     except ArtifactSessionError as exc:
         raise HTTPException(status_code=409, detail=client_error(exc)) from exc
@@ -698,7 +699,8 @@ async def apply_suggestions(
             session = await service.process_async(session_id)
         else:
             session = service.get(session_id)
-    except StaleSessionError as exc:  # another replica changed the session (#758)
+    # Stale: another replica changed the session (#758). In progress: it is already running (#1209).
+    except (EmitInProgressError, StaleSessionError) as exc:
         raise HTTPException(status_code=409, detail=client_error(exc)) from exc
     except ArtifactSessionError as exc:
         raise HTTPException(status_code=409, detail=client_error(exc)) from exc
