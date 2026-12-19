@@ -26,7 +26,7 @@ dependencies: []
 
 Everything needed is on this page. PFactory, branch `fix/1209-admission-second-caller`, base `dev`; the PR targets `dev`.
 
-Who does what: one Fable team session implements all three steps in order, and nothing is handed off. The plan review and the diff review are both done by Claude Opus (the manager session), by the owner's direction for this batch.
+Who does what: one Fable team session implements all three steps in order, and nothing is handed off. The plan review was done by Claude (rounds 1 and 2, see Review triage). The diff review is done by one fresh Claude agent given only this plan path, `git diff` and the reviewer contract.
 
 ## Decisions carried from the spec
 
@@ -39,6 +39,10 @@ Who does what: one Fable team session implements all three steps in order, and n
 - **Routes:** `plan_pipeline.process` and `plan_pipeline.apply_suggestions` answer 409 for it, by adding it to their `StaleSessionError` arm. `github.py` PR intake is unchanged: it processes a session it has just created.
 - **Not chosen:** returning the running session, waiting for the running job, a conditional mirror, a new column, a new exception class.
 - **Accepted costs:** a retry right after a pod crash gets 409 until the dead pod's lease lapses (600 s by default). An edit during a run is refused with 409 and not saved. The edit guard reads and then saves, so a first grant landing in those few milliseconds is not caught. Other saves during a run (`approve`, `reject`, `discard`, the stage machine) still mirror over a running row and are out of scope.
+- **Three limits left open by plan review round 2, settled 2026-12-19 (owner pre-approved the planner's recommendation on each):**
+  - *Read-then-save window in the edit guard:* accepted, no code. Closing it needs a conditional mirror or a row lock held across the session save, which the spec rejected; the window is a few milliseconds, and a second grant in it is still refused a second run by the `granted: False` check, so the worst case is one saved edit on a session whose run has just started.
+  - *An unreadable store lets the edit through:* accepted, fail open, as written in the edit-guard decision. Failing closed would turn a job-store outage into refused edits for every session, and `_mirror` is already best-effort on the same store. The step 2 test for this arm stays.
+  - *`approve`, `reject`, `discard` and the stage machine also mirror over a running row:* out of scope here, no code. It is a separate defect with its own callers and tests; the manager files a follow-up issue when the PR opens and links it in the PR body.
 
 ## Done when
 
@@ -650,3 +654,7 @@ None yet.
 - claude-plan r1 F3 step 2's check must include tests/test_admission_cancel_races.py and tests/test_ingest_approved.py => fixed (plan step 2 verify command)
 - claude-plan r1 F4 the plan contradicted itself on who implements and who reviews => fixed (plan header paragraph; the reviewers comments are gone)
 - claude-plan r1 F5 step 3 should be light unless the route tests grow it => fixed (plan tiers: step 3 stays standard, with the reason)
+- claude-plan r2: 3 findings
+- claude-plan r2 F1 the edit guard reads then saves, so a grant landing in between is not caught => rejected: accepted cost, recorded under Decisions (owner pre-approval 2026-12-19)
+- claude-plan r2 F2 an unreadable store lets the edit through => rejected: fail open kept, recorded under Decisions (owner pre-approval 2026-12-19)
+- claude-plan r2 F3 approve, reject and discard also mirror over a running row => rejected: out of scope, follow-up issue filed when the PR opens, recorded under Decisions
