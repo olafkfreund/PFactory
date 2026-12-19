@@ -377,6 +377,38 @@ class JobStateStore:
         ttl = lease_ttl_seconds() if ttl_seconds is None else ttl_seconds
         return _now() + timedelta(seconds=ttl)
 
+    def release_grant(self, job_id: str, started_at: str | None, *, error: str) -> bool:
+        """Fail ``job_id`` only while the grant stamped ``started_at`` still owns it (#1209).
+
+        For a caller cancelled before it saw its grant. False when the row is no
+        longer ``running``, when a later grant has replaced
+        ``admission.started_at`` (that row is someone else's run), or when
+        ``started_at`` is empty.
+        """
+        return bool(self._run(self._release_grant_async(job_id, started_at, error)))
+
+    async def _release_grant_async(self, job_id: str, started_at: str | None, error: str) -> bool:
+        if not started_at:  # no grant to match: never release on a missing stamp
+            return False
+        async with self._sessionmaker() as session, session.begin():
+            res = await session.execute(
+                update(JobState)
+                .where(
+                    JobState.job_id == job_id,
+                    JobState.lifecycle_state == "running",
+                    JobState.admission["started_at"].as_string() == started_at,
+                )
+                .values(
+                    service_status="failed",
+                    lifecycle_state="failed",
+                    error=error,
+                    ended_at=_now(),
+                    lease_expires_at=None,
+                )
+                .execution_options(synchronize_session=False)
+            )
+            return _rowcount(res) > 0
+
     def heartbeat(self, job_id: str, *, ttl_seconds: int | None = None) -> bool:
         """Renew ``job_id``'s lease; True when a ``running`` row was renewed.
 

@@ -1544,6 +1544,26 @@ class PlanService:
             self._sessions[session.session_id] = session
         return session
 
+    def _refuse_edit_while_running(self, session_id: str) -> None:
+        """Refuse an edit while the session's durable row is ``running`` (#1209).
+
+        Saving an edit mirrors ``ingested`` over the row, which reads as
+        ``queued``: the next ``try_start`` would grant a second run next to the
+        one in progress. Best-effort like the mirror: a store that cannot be
+        read does not block the edit.
+        """
+        if self._job_store is None:
+            return
+        try:
+            row = cast(Any, self._job_store).get(session_id)
+        except Exception as exc:  # noqa: BLE001 - same rule as _mirror
+            logger.warning("could not read the durable row of %s: %s", session_id, exc)
+            return
+        if isinstance(row, dict) and row.get("lifecycle_state") == "running":
+            raise EmitInProgressError(
+                f"session {session_id!r} is being processed; edit it when the run ends"
+            )
+
     def update_plan(
         self,
         session_id: str,
@@ -1573,6 +1593,7 @@ class PlanService:
             raise PlanServiceError(
                 f"session '{session_id}' is {session.status}; edits no longer apply"
             )
+        self._refuse_edit_while_running(session_id)
         if title is not None:
             if not title.strip():
                 raise PlanInputError("title cannot be empty")
@@ -1898,10 +1919,11 @@ class PlanService:
             return
         if isinstance(result, dict) and result.get("granted") is True:
             try:
+                # Conditional: a later grant of this row is another caller's run (#1209).
                 await asyncio.to_thread(
-                    store.upsert,
+                    store.release_grant,
                     session_id,
-                    service_status="failed",
+                    (result.get("admission") or {}).get("started_at"),
                     error="caller cancelled before work started (#1188)",
                 )
             except Exception:  # noqa: BLE001
@@ -1963,7 +1985,12 @@ class PlanService:
                 # Grant happens in a worker thread (the store's sync API drives
                 # its own loop via asyncio.run; calling it on the event loop
                 # would conflict), so run it via to_thread.
-                await asyncio.shield(grant)
+                granted = await asyncio.shield(grant)
+                if isinstance(granted, dict) and granted.get("granted") is False:
+                    # The row is another caller's run: never start a second one (#1209).
+                    raise EmitInProgressError(
+                        f"session {session_id!r} is already being processed; retry"
+                    )
                 break
             except asyncio.CancelledError:
                 # #1199: detached, so a second cancellation cannot skip the release.

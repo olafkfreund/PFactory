@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import ClassVar
@@ -25,7 +26,12 @@ pytest.importorskip("fastapi")
 
 from fastapi import HTTPException  # noqa: E402
 
+from plan.annotate.models import AnnotationResult, SuggestedEdit  # noqa: E402
+from plan.annotate.remediate import with_replacements  # noqa: E402
+from plan.service import PlanService  # noqa: E402
 from server.routes import plan_pipeline as pp  # noqa: E402
+from tests.conftest import persist  # noqa: E402
+from tests.test_plan_service_durable_state import FakeStore  # noqa: E402
 
 
 class _Request:
@@ -69,6 +75,9 @@ def _call(route: str):
             sid, pp.RejectBody(approver="a", feedback="f"), _Request(), None
         ),
         "process": lambda: pp.process(sid, _Request(), None),
+        "apply_suggestions": lambda: pp.apply_suggestions(
+            sid, pp.ApplySuggestionsBody(accepted=[]), _Request(), None
+        ),
     }
     return asyncio.run(calls[route]())
 
@@ -129,6 +138,13 @@ def test_emit_releases_db_before_service_runs(monkeypatch):
 @pytest.mark.parametrize("route", ["approve", "discard", "reject", "process"])
 def test_stale_write_is_409(monkeypatch, route):
     exc = pp.StaleSessionError("changed by another replica; reload and retry")
+    assert _status(monkeypatch, route, exc) == 409
+
+
+@pytest.mark.parametrize("route", ["process", "apply_suggestions"])
+def test_process_of_a_running_session_is_409(monkeypatch, route):
+    """#1209: "already being processed" is a retry, not a missing session (404)."""
+    exc = pp.EmitInProgressError("session 'PLAN-1' is already being processed; retry")
     assert _status(monkeypatch, route, exc) == 409
 
 
@@ -222,3 +238,68 @@ def test_approve_uses_authenticated_principal_and_commits_audit(monkeypatch, use
     assert observed["audit"]["org_id"] == user.get("org_id")
     assert observed["audit"]["action"] == "plan_session.approve"
     assert observed["committed"] is True
+
+
+# ── a real second request while the first run is in progress (#1209) ─────────
+
+_PLAN = """# Refund API
+Add a REST API endpoint to the payments microservice.
+## Acceptance Criteria
+- User can request a refund through the API
+"""
+
+
+@pytest.mark.parametrize("route", ["process", "apply_suggestions"])
+def test_edit_then_process_during_a_run_is_409_and_runs_nothing(monkeypatch, route):
+    """No stubbed error: the durable row says the session is running."""
+    store = FakeStore(max_concurrent=4)
+    svc = PlanService(persist=False, job_store=store)
+    session = svc.ingest_text(_PLAN, title="Refund API")
+    sid = session.session_id
+    session.annotation = AnnotationResult(
+        suggestions=with_replacements(
+            [SuggestedEdit(id="s1", suggestion="missing required tag 'owner'")]
+        )
+    )
+    persist(svc, session)
+    entered, finish = threading.Event(), threading.Event()
+    runs: list[str] = []
+
+    def pipeline(session_id, **_kwargs):
+        runs.append(session_id)
+        entered.set()
+        assert finish.wait(timeout=5.0)
+        return svc.get(session_id)
+
+    async def allow(*_args, **_kwargs):
+        return SimpleNamespace(project_id="o-r", org_id="default")
+
+    monkeypatch.setattr(svc, "process", pipeline)
+    monkeypatch.setattr(pp, "SERVICE", svc)
+    monkeypatch.setattr(pp, "_guard_session", allow)
+    monkeypatch.setattr(pp, "_session_dict", lambda s: s)
+
+    async def second_request():
+        if route == "process":
+            body = pp.PlanUpdateBody(title="Edited during the run")
+            return await pp.process(sid, _Request(), None, body)
+        accepted = [pp.AcceptedSuggestion(id="s1")]
+        return await pp.apply_suggestions(
+            sid, pp.ApplySuggestionsBody(accepted=accepted), _Request(), None
+        )
+
+    async def scenario() -> int:
+        first = asyncio.create_task(pp.process(sid, _Request(), None))
+        assert await asyncio.to_thread(entered.wait, 5)
+        try:
+            with pytest.raises(HTTPException) as info:
+                await asyncio.wait_for(second_request(), 3)
+        finally:
+            finish.set()
+        await first
+        return info.value.status_code
+
+    before = (session.plan.title, session.plan.description)
+    assert asyncio.run(scenario()) == 409
+    assert runs == [sid]  # one pipeline run, not two
+    assert (svc.get(sid).plan.title, svc.get(sid).plan.description) == before
