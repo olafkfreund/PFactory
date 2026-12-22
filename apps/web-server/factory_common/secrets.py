@@ -95,10 +95,15 @@ SECRET_PATTERNS: tuple[SecretPattern, ...] = (
         r"(?:A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}",
         "AWS access key id.",
     ),
+    # The second branch redacts a key cut off before its footer; without it,
+    # many BEGIN lines with no END take quadratic time (Factory#4033).
     _p(
         "private-key-block",
-        r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----",
-        "PEM/OpenSSH private-key header.",
+        r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY(?: BLOCK)?-----"
+        r"(?:[\s\S]*?-----END (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY(?: BLOCK)?-----"
+        r"|[\s\S]*)",
+        "PEM/OpenSSH private key, header through footer "
+        "(or to the end of the text when the footer is missing).",
     ),
     _p(
         "authorization-bearer",
@@ -115,9 +120,13 @@ SECRET_PATTERNS: tuple[SecretPattern, ...] = (
         r"(?i:private-token)\s*[:=]\s*(?P<secret>[A-Za-z0-9._-]{8,})",
         "GitLab PRIVATE-TOKEN header value.",
     ),
+    # The scheme part starts at the LAST letter before "://" (one letter, then only
+    # digits and "+.-"), so a long run is read once. Widening the class back to
+    # [A-Za-z0-9+.-] finds the same secrets in quadratic time (Factory#4023).
+    # The letter is either case: schemes are case-insensitive (Factory#4024).
     _p(
         "url-userinfo",
-        r"(?P<scheme>[a-z][a-z0-9+.-]*://)(?P<user>[^:@/\s]+):(?P<secret>[^@/\s]+)@",
+        r"(?P<scheme>[A-Za-z][0-9+.-]*://)(?P<user>[^:@/\s]+):(?P<secret>[^@/\s]+)@",
         "Credential embedded in a URL (scheme://user:secret@host).",
     ),
 )

@@ -236,6 +236,19 @@ class HttpGitHubProvider:
             return False
         return True
 
+    async def reopen_issue(self, number: IssueRef) -> bool:
+        """Reopen an issue; ``False`` on any HTTP or transport error, as :meth:`close_issue`."""
+        number = str(as_issue_int(number, "GitHub"))  # a bad key is a caller error, not "False"
+        try:
+            async with self._client() as client:
+                resp = await client.patch(
+                    f"/repos/{self._repo}/issues/{number}", json={"state": "open"}
+                )
+                resp.raise_for_status()
+        except httpx.HTTPError:
+            return False
+        return True
+
     async def assign_to_user(self, issue_number: IssueRef, assignees: list[str]) -> None:
         """Assign users or the Copilot agent; the algorithm is shared with the gh provider."""
         await assign_actors(

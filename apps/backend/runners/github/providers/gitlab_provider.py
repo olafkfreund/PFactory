@@ -438,6 +438,16 @@ class GitLabProvider(FanoutCommentsMixin):
             )
             return resp.status_code == 200
 
+    async def reopen_issue(self, number: IssueRef) -> bool:
+        """Reopen GitLab issue."""
+        iid = as_issue_int(number, "GitLab")
+        async with self._client() as client:
+            resp = await client.put(
+                f"/api/v4/projects/{self._project_id}/issues/{iid}",
+                json={"state_event": "reopen"},
+            )
+            return bool(resp.status_code == httpx.codes.OK)
+
     async def add_comment(self, issue_or_pr_number: IssueRef, body: str) -> int:
         """Add a general comment to an issue or merge request."""
         iid = as_issue_int(issue_or_pr_number, "GitLab")

@@ -448,6 +448,10 @@ class AzureDevOpsProvider(FanoutCommentsMixin):
             resp.raise_for_status()
             return self._parse_work_item(resp.json())
 
+    async def reopen_issue(self, number: IssueRef) -> bool:
+        """Not supported: reopening needs a target state the caller cannot name."""
+        raise NotImplementedError("reopen_issue is not supported for Azure DevOps")
+
     async def close_issue(self, number: IssueRef, comment: str | None = None) -> bool:
         """Close an ADO work item."""
         wi_id = as_issue_int(number, "Azure DevOps")
