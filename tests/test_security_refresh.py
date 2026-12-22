@@ -201,7 +201,12 @@ def test_base_bumps_merge_themselves_only_while_the_required_job_builds_them() -
     job = job[: following.start() + 1] if following else job
     assert "name: docker (P0 acceptance)" in job  # the required check's name
     assert "fetch-depth: 2" in job
-    assert "HEAD^1 HEAD -- docker/base.Dockerfile" in job
+    # The whole gate: skipped off pull requests or for an unchanged base only.
+    assert (
+        "set -euo pipefail\n"
+        '          if [ "$GITHUB_EVENT_NAME" != pull_request ] || '
+        "git diff --quiet HEAD^1 HEAD -- docker/base.Dockerfile; then\n"
+    ) in job
     assert "-f docker/base.Dockerfile --target runtime" in job
     # The application is built on that base and imports the wheel there.
     assert '|FROM pfactory-base:pr AS runtime|\' "$work/Dockerfile"' in job
