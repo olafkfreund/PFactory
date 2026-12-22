@@ -149,7 +149,6 @@ async def test_add_project_persists_cloned_from(tmp_path, monkeypatch):
     ``clonedFrom`` (+ optional ``clonedBranch``) on the project entry
     so the pull-on-poll hook can find it later."""
     from server.routes.projects import ProjectCreate, create_project
-
     from server.services import project_paths
 
     # The registry itself is a temporary file (conftest keeps tests off the real

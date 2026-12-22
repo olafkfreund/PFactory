@@ -16,10 +16,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+
 from agents.tools_pkg.tools import task_control
 from server.config import get_settings
-from server.routes import context as context_routes
-from server.routes import projects as projects_routes
+from server.routes import context as context_routes, projects as projects_routes
 from server.services import auto_fix_service, project_paths
 
 Rival = Callable[[int], Callable[[], dict[str, Any]]]
@@ -86,8 +86,7 @@ def test_initialize_project(rival: Rival) -> None:
 def test_context_mirror(rival: Rival) -> None:
     finish = rival(2)  # read 1 is _project_path; read 2 is the load that gets saved
     update = context_routes.ProjectEnvUpdate(gitRepo="o/r")
-    answer = asyncio.run(context_routes.update_project_env("p1", update))
-    print("ANSWER", answer)
+    asyncio.run(context_routes.update_project_env("p1", update))
     p1 = finish()["p1"]
     assert p1["settings"]["gitRepo"] == "o/r"
     assert "disabledPlanSources" in p1["settings"]
