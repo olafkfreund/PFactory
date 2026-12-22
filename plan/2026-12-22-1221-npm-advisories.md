@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1221
 tiers:
   1: "light - one-line version cap, covered by the existing OIDC tests"
@@ -99,6 +99,6 @@ None yet.
 - codex-plan r1: 5 findings
 - codex-plan r1 F1 [blocker] The replaced http-cache-semantics path may not be the copy npm uses => rejected: the pinned image has one copy, at that path, and make-fetch-happen resolves it; Trivy scans the finished image, global CLIs included
 - codex-plan r1 F2 [blocker] No rendering check for hast-util-raw on parse5 8 => fixed (plan step 2)
-- codex-plan r1 F3 [blocker] A security change needs the heavy tier => open: the owner decides at approval
+- codex-plan r1 F3 [blocker] A security change needs the heavy tier => rejected: the owner approved a single plan as a one-time exception (2026-12-22)
 - codex-plan r1 F4 Trivy uses --ignore-unfixed and is skipped unless CI=true => fixed (O2 and Tests)
 - codex-plan r1 F5 npm version and parse5 version not exact => fixed (plan step 2)
