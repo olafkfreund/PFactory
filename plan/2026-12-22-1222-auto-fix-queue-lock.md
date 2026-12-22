@@ -32,7 +32,7 @@ Approved decisions:
 - The tracker skips an item that changed since it read it. It does not
   overwrite and does not merge; the next poll looks again.
 - `start_auto_fix`'s two writes stay unconditional: they record its own call
-  and, for the second, an assignment already made at the provider.
+  and, for the second, the delegation runner's outcome.
 - No new lock, no format change, no dependency.
 
 ## Done when
@@ -62,6 +62,13 @@ Approved decisions:
              assert sorted(q["issueNumber"] for q in queue) == [1, 2]
 
    - Run it on the unchanged code and record the failure as `1 red`.
+   - Add the refused-write test:
+
+         def test_a_missing_expected_item_writes_nothing(registry: Path) -> None:
+             before = registry.read_bytes()
+             assert not auto_fix_service._upsert_queue_item("p1", _item(1), expected=_item(1))
+             assert registry.read_bytes() == before
+
    - `test_set_queue` (line 105) becomes `test_upsert_queue_item`: same rival,
      calls `_upsert_queue_item("p1", _item(1))`, asserts the queue is
      `[_item(1)]` and `disabledPlanSources` survived.
@@ -77,7 +84,8 @@ Approved decisions:
            """Add or update a queue item keyed by issueNumber+repo.
 
            The queue is read and written under one lock (#1222). With ``expected``,
-           write only if the stored item still equals it. Returns whether it wrote.
+           store only if the stored item still equals it. Returns False, and writes
+           nothing, when the project is missing or ``expected`` no longer matches.
            """
            from .project_paths import updating_projects
 
@@ -85,9 +93,9 @@ Approved decisions:
            with updating_projects() as projects:
                if project_id not in projects:
                    return False
-               settings = projects[project_id].setdefault("settings", {})
-               auto_fix = settings.setdefault("autoFix", dict(DEFAULT_AUTO_FIX_CONFIG))
-               queue = auto_fix.setdefault("queue", [])
+               # Look up without creating anything, so a refused write changes nothing.
+               settings = projects[project_id].get("settings") or {}
+               queue = (settings.get("autoFix") or {}).get("queue", [])
                for i, existing in enumerate(queue):
                    if (existing["issueNumber"], existing.get("repo", "")) == key:
                        if expected is not None and existing != expected:
@@ -96,7 +104,9 @@ Approved decisions:
                        return True
                if expected is not None:
                    return False
-               queue.append(item)
+               settings = projects[project_id].setdefault("settings", {})
+               auto_fix = settings.setdefault("autoFix", dict(DEFAULT_AUTO_FIX_CONFIG))
+               auto_fix.setdefault("queue", []).append(item)
            return True
 
    The two calls in `start_auto_fix` (lines 511, 535) do not change.
@@ -107,7 +117,8 @@ Approved decisions:
 
 2. Red first, then fix.
    `tests/test_projects_json_lock.py`: import `delegation_tracker` from
-   `server.services` and `SimpleNamespace` from `types`, and add
+   `server.services`, `SimpleNamespace` from `types` and `AsyncMock` from
+   `unittest.mock`, and add
 
        @pytest.mark.parametrize("found", [True, False])  # PR found -> in_review, else declined
        @pytest.mark.parametrize("edited", [True, False])
@@ -127,11 +138,14 @@ Approved decisions:
                    return [pr] if found else []
 
            monkeypatch.setattr(auto_fix_service, "_provider_for", lambda _id: Provider())
+           emit = AsyncMock()  # the item has no specId, so the real one would send nothing
+           monkeypatch.setattr(delegation_tracker, "_emit_status", emit)
            summary = asyncio.run(delegation_tracker.scan_delegated_tasks("p1"))
            [stored] = auto_fix_service.get_queue("p1")
            moved = "in_review" if found else "declined"
            assert stored["status"] == ("building" if edited else moved)
            assert len(summary["promoted"]) + len(summary["declined"]) == (0 if edited else 1)
+           assert [c.args[2] for c in emit.await_args_list] == ([] if edited else [moved])
 
    Run it before the tracker change and record the `edited` failures as `2 red`.
 
@@ -170,6 +184,8 @@ A fresh worktree needs `apps/backend/.venv` built as `.github/workflows/ci.yml`
       scripts/ratchet_lint.py --base origin/dev --package apps/backend \
       --package apps/web-server --package scripts
 
+Run the ratchet after committing the code: it compares `origin/dev...HEAD`.
+
 Expected: all pass, no new ruff or mypy violations. Drop `-n 6` if
 `pytest-xdist` is not installed, and say so.
 
@@ -187,4 +203,7 @@ None yet.
 
 ## Review triage
 
-None yet.
+- codex r1: 3 findings
+- codex r1 F1 [blocker] a refused tracker write could still write empty containers to the registry => fixed (plan/2026-12-22-1222-auto-fix-queue-lock.md)
+- codex r1 F2 [blocker] the tracker test could not detect a status event for a skipped item => fixed (plan/2026-12-22-1222-auto-fix-queue-lock.md)
+- codex r1 F3 the reason given for the unconditional second start write was too strong => fixed (plan/2026-12-22-1222-auto-fix-queue-lock.md)

@@ -15,8 +15,9 @@ intent: intent/2026-12-22-1222-auto-fix-queue-lock.md
    ready-made queue invites the same fault again.
 2. `_upsert_queue_item` gets an optional keyword `expected` and returns `bool`.
    With `expected`, it writes only when the stored item with that key still
-   equals `expected`; a changed or missing item is left alone and it returns
-   `False`. A missing project also returns `False`.
+   equals `expected`; a changed or missing item is left alone, nothing is
+   written (no empty `settings` or `autoFix` is created) and it returns `False`.
+   A missing project also returns `False`.
 3. `apps/web-server/server/services/delegation_tracker.py`: both writes pass
    `expected=item` (the item read before the provider call). The item is added
    to `promoted` / `declined`, and the status event is sent, only when the write
@@ -28,9 +29,10 @@ than overwrite or merge. Skipping loses nothing, because the tracker's result is
 derived from the provider and is worked out again on the next poll.
 
 Decision on `start_auto_fix`: its second write (the `delegated` outcome) stays
-unconditional. It records an action already taken at the provider (the issue was
-assigned), so dropping it would lose information, and it builds its item from
-its own call, not from a queue read.
+unconditional. It records the outcome of the delegation runner, which has
+already acted at the provider (comment, assignment where supported), so dropping
+it would lose information. It builds its item from its own call, not from a
+queue read.
 
 ## Alternatives rejected
 
@@ -54,5 +56,6 @@ its own call, not from a queue read.
 - O1: a test starts a second `_upsert_queue_item` at the first one's read of the
   registry and asserts both items are stored (fails before the fix).
 - O2: a test changes the item while the fake provider call runs and asserts the
-  newer item stays and nothing is reported (fails before the fix).
+  newer item stays, nothing is reported and no status event is sent (fails
+  before the fix).
 - O3: the same test without the change asserts `in_review` / `declined`.
