@@ -106,31 +106,36 @@ def get_queue(project_id: str) -> list[dict[str, Any]]:
     return (settings.get("autoFix") or {}).get("queue", [])
 
 
-def _set_queue(project_id: str, queue: list[dict[str, Any]]) -> None:
-    """Replace the queue in projects.json."""
+def _upsert_queue_item(
+    project_id: str, item: dict[str, Any], *, expected: dict[str, Any] | None = None
+) -> bool:
+    """Add or update a queue item keyed by issueNumber+repo.
+
+    The queue is read and written under one lock (#1222). With ``expected``,
+    store only if the stored item still equals it. Returns False, and writes
+    nothing, when the project is missing or ``expected`` no longer matches.
+    """
     from .project_paths import updating_projects
 
+    key = (item["issueNumber"], item.get("repo", ""))
     with updating_projects() as projects:
         if project_id not in projects:
-            return
+            return False
+        # Look up without creating anything, so a refused write changes nothing.
+        settings = projects[project_id].get("settings") or {}
+        queue = (settings.get("autoFix") or {}).get("queue", [])
+        for i, existing in enumerate(queue):
+            if (existing["issueNumber"], existing.get("repo", "")) == key:
+                if expected is not None and existing != expected:
+                    return False
+                queue[i] = item
+                return True
+        if expected is not None:
+            return False
         settings = projects[project_id].setdefault("settings", {})
         auto_fix = settings.setdefault("autoFix", dict(DEFAULT_AUTO_FIX_CONFIG))
-        auto_fix["queue"] = queue
-
-
-def _upsert_queue_item(project_id: str, item: dict[str, Any]) -> None:
-    """Add or update a queue item keyed by issueNumber+repo."""
-    queue = get_queue(project_id)
-    key = (item["issueNumber"], item.get("repo", ""))
-    found = False
-    for i, existing in enumerate(queue):
-        if (existing["issueNumber"], existing.get("repo", "")) == key:
-            queue[i] = item
-            found = True
-            break
-    if not found:
-        queue.append(item)
-    _set_queue(project_id, queue)
+        auto_fix.setdefault("queue", []).append(item)
+    return True
 
 
 def _existing_issue_numbers(project_path: Path) -> set[int]:

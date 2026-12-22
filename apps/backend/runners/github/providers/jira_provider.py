@@ -326,6 +326,10 @@ class JiraProvider(FanoutCommentsMixin):
         created = await self._request("POST", "/issue", "create_issue", json={"fields": fields})
         return await self.fetch_issue(created["key"])
 
+    async def reopen_issue(self, number: IssueRef) -> bool:
+        """Not supported: reopening needs a target state the caller cannot name."""
+        raise NotImplementedError("reopen_issue is not supported for Jira")
+
     async def close_issue(self, number: IssueRef, comment: str | None = None) -> bool:
         """Transition to a Done-category status. Raises rather than pretending."""
         key = self._key(number)
