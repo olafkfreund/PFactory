@@ -203,3 +203,9 @@ def test_base_bumps_merge_themselves_only_while_the_required_job_builds_them() -
     assert "fetch-depth: 2" in job
     assert "HEAD^1 HEAD -- docker/base.Dockerfile" in job
     assert "-f docker/base.Dockerfile --target runtime" in job
+    # The application is built on that base and imports the wheel there.
+    assert '|FROM pfactory-base:pr AS runtime|\' "$work/Dockerfile"' in job
+    assert '-t pfactory:base-pr "$work"' in job
+    assert re.search(
+        r"docker run --rm pfactory:base-pr \S+ \\\n\s+-c 'import sys, real_ladybug;", job
+    )
