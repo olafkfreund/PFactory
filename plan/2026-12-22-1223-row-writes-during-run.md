@@ -98,6 +98,9 @@ Revert the merge commit. No schema or data change.
   stamp even over a finished row (not only over a running one), and a held row is
   heartbeated, so the spec's "a handoff is held without heartbeat" no longer holds.
 
+- Diff review r2: the stage poller refuses up front while a run holds the row,
+  and holds it in the closed-PR and needs-human branches.
+
 ## Evidence
 
 - 1 red: `pytest tests/test_plan_row_writes_during_run.py` → 5 failed (approve, reject, discard, stage: 2 grants; superseded run moved the row), 7 passed
@@ -127,3 +130,8 @@ Revert the merge commit. No schema or data change.
 - codex-diff r1 F3 [blocker] superseded run overwrites the finished replacement => fixed (stamped write needs its stamp)
 - codex-diff r1 F4 repeat discard during a run returns success => fixed (check inside the hold)
 - codex-diff r1 F5 no route test for the three 409 handlers => fixed (tests/test_plan_routes_conflict.py)
+- codex-diff r2: 4 findings
+- codex-diff r2 F1 [blocker] the poller discards or flags a session during a run => fixed (test_stage_poll_during_a_run_changes_nothing)
+- codex-diff r2 F2 [blocker] a session left saying reviewing cannot be cleaned up => fixed
+- codex-diff r2 F3 repeat discard moves ended_at => fixed
+- codex-diff r2 F4 PostgreSQL fixture drops shared tables => fixed (own env var, job_states only)

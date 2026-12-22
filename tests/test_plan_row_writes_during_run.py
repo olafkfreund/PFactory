@@ -1,6 +1,7 @@
 """Only the granted run may move a ``running`` job row (#1223).
 
-Real :class:`JobStateStore`: SQLite, or PostgreSQL when ``TEST_POSTGRES_URL`` is set.
+Real :class:`JobStateStore`: SQLite, or the throwaway PostgreSQL database named by
+``ROW_WRITES_TEST_DB_URL`` (its ``job_states`` table is dropped; not for CI's shared one).
 """
 
 from __future__ import annotations
@@ -39,14 +40,14 @@ Helm deploy.
 
 @pytest.fixture
 def store(tmp_path):
-    url = os.environ.get("TEST_POSTGRES_URL") or f"sqlite+aiosqlite:///{tmp_path / 'jobs.db'}"
+    url = os.environ.get("ROW_WRITES_TEST_DB_URL") or f"sqlite+aiosqlite:///{tmp_path / 'jobs.db'}"
 
     async def _schema(*, create: bool) -> None:
         engine = create_async_engine(url)
         async with engine.begin() as conn:
-            await conn.run_sync(JobState.metadata.drop_all)
+            await conn.run_sync(JobState.__table__.drop, checkfirst=True)
             if create:
-                await conn.run_sync(JobState.metadata.create_all)
+                await conn.run_sync(JobState.__table__.create)
         await engine.dispose()
 
     asyncio.run(_schema(create=True))
@@ -398,3 +399,39 @@ def test_repeat_discard_during_a_run_is_refused(svc, store):
 
     with pytest.raises(EmitInProgressError):
         _discard(svc, sid)
+
+
+def test_stage_poll_during_a_run_changes_nothing(svc, store):
+    """A closed stage PR would discard the session: not while a run holds the row."""
+    sid = _processed(svc)
+    svc.get(sid).stage_state = _stage_state()
+    store.try_start(sid)
+    provider = AsyncMock()
+    provider.fetch_pr.return_value = SimpleNamespace(target_branch="main", state="closed")
+
+    with pytest.raises(EmitInProgressError):
+        svc.poll_issue_stage(sid, provider=provider)
+
+    assert svc.get(sid).status == "processed"
+    assert not provider.method_calls
+
+
+def test_a_crashed_session_still_saying_reviewing_can_be_discarded(svc, store):
+    sid = _processed(svc)
+    svc.get(sid).status = "reviewing"
+    store.try_start(sid)
+    store.heartbeat(sid, ttl_seconds=-1)
+
+    _discard(svc, sid)
+
+    assert store.get(sid)["service_status"] == "discarded"
+
+
+def test_an_idle_repeat_discard_leaves_the_row_alone(svc, store):
+    sid = _processed(svc)
+    _discard(svc, sid)
+    before = store.get(sid)
+
+    _discard(svc, sid)
+
+    assert store.get(sid) == before

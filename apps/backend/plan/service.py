@@ -84,6 +84,9 @@ from plan.usage import PlanUsage
 SessionStatus = str
 # ingested | processing | reviewing | processed | failed | approved | rejected | emitted
 
+# Statuses only a run in progress has (#1223).
+_TRANSIENT = frozenset({"processing", "reviewing"})
+
 # Terminal statuses a failed re-process leaves in place (#862).
 _KEEP_ON_FAILED_PROCESS = frozenset({"emitted", "discarded"})
 
@@ -1632,6 +1635,9 @@ class PlanService:
         closed: nothing is changed when the row cannot be shown to be free.
         """
         sid = session.session_id
+        if _HELD_ROW.get() == sid:  # already held further up
+            yield
+            return
         busy = f"session {sid!r} is being processed; retry when the run ends"
         store = cast(Any, self._job_store)
         if store is None:
@@ -1644,9 +1650,11 @@ class PlanService:
         try:
             from server.jobstore import lease_heartbeat_interval  # noqa: PLC0415
 
-            # Creates a missing row; refused while a run holds it.
+            # Creates a missing row; refused while a run holds it. A status left
+            # over from a crashed run is not one a holderless write may carry.
+            status = "ingested" if session.status in _TRANSIENT else session.status
             free = store.mirror_unless_running(
-                sid, service_status=session.status, tenant_id=session.tenant_id
+                sid, service_status=status, tenant_id=session.tenant_id
             )
             grant = store.try_start(sid, capped=False) if free else None
         except Exception as exc:  # noqa: BLE001 - fail closed
@@ -1670,6 +1678,8 @@ class PlanService:
                     shown = self.get(sid)
                 except PlanServiceError:  # deleted elsewhere: end the row anyway
                     shown = session
+                if shown.status in _TRANSIENT:  # writing it would keep the row running
+                    shown = shown.model_copy(update={"status": "failed"})
                 self._mirror(shown)
             finally:
                 _RUN_GRANT.reset(token)
@@ -2719,9 +2729,10 @@ class PlanService:
         retry invites exactly the double-click that would otherwise 400.
         """
         session = self.get(session_id)
-        with self._holding_row(session):  # first: a re-run may hold a discarded plan
-            if session.status == "discarded":
-                return session
+        if session.status == "discarded":
+            self._refuse_while_running(session_id)  # a re-run may hold a discarded plan
+            return session
+        with self._holding_row(session):
             # Captured BEFORE the mutation below — board_state() is derived from
             # status, so reading it afterwards would report "done" for every discard
             # and lose the only interesting part of the record.
@@ -3033,6 +3044,7 @@ class PlanService:
                 )
             ):
                 return session
+            self._refuse_while_running(session_id)  # no stage change during a run (#1223)
             state = StageJobState(
                 **{
                     **raw,
@@ -3044,6 +3056,7 @@ class PlanService:
             provider = provider or get_provider(state.provider, state.repo)
 
             def needs_human(message: str) -> PlanSession:
+                held.enter_context(self._holding_row(session))
                 state.current_stage = "needs_human"
                 state.stage_status = "failed"
                 session.status = "needs_human"
@@ -3060,6 +3073,7 @@ class PlanService:
             if pr.target_branch != state.base_ref:
                 return needs_human("Stage PR target branch changed; human review is required.")
             if pr.state != "open":
+                held.enter_context(self._holding_row(session))
                 state.current_stage = "needs_human"
                 state.stage_status = "failed"
                 session.status = "discarded"
