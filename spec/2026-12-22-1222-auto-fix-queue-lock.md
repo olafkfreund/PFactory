@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1222
 intent: intent/2026-12-22-1222-auto-fix-queue-lock.md
 ---
