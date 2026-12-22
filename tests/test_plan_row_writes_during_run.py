@@ -1,0 +1,336 @@
+"""Only the granted run may move a ``running`` job row (#1223).
+
+Real :class:`JobStateStore`: SQLite, or PostgreSQL when ``TEST_POSTGRES_URL`` is set.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+import threading
+from dataclasses import asdict
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from plan.service import EmitInProgressError, PlanService
+from plan.stage_policy import StageJobState
+
+pytest.importorskip("sqlalchemy")
+_WEB = Path(__file__).resolve().parents[1] / "apps" / "web-server"
+if str(_WEB) not in sys.path:
+    sys.path.append(str(_WEB))
+
+from server.jobstore import JobStateStore  # noqa: E402
+from server.jobstore.models import JobState  # noqa: E402
+from sqlalchemy.ext.asyncio import create_async_engine  # noqa: E402
+
+_PLAN = """# Refund API
+Add a REST API endpoint to the payments microservice with auth and a Kubernetes
+Helm deploy.
+## Acceptance Criteria
+- User can request a refund through the API
+- Refunds are written to the audit log
+- The endpoint requires a valid JWT
+"""
+
+
+@pytest.fixture
+def store(tmp_path):
+    url = os.environ.get("TEST_POSTGRES_URL") or f"sqlite+aiosqlite:///{tmp_path / 'jobs.db'}"
+
+    async def _schema(*, create: bool) -> None:
+        engine = create_async_engine(url)
+        async with engine.begin() as conn:
+            await conn.run_sync(JobState.metadata.drop_all)
+            if create:
+                await conn.run_sync(JobState.metadata.create_all)
+        await engine.dispose()
+
+    asyncio.run(_schema(create=True))
+    job_store = JobStateStore(database_url=url, max_concurrent=4)
+    yield job_store
+    job_store.close()
+    asyncio.run(_schema(create=False))
+
+
+@pytest.fixture
+def svc(store):
+    return PlanService(persist=False, job_store=store)
+
+
+def _processed(svc: PlanService) -> str:
+    sid = svc.ingest_text(_PLAN, title="Refund API").session_id
+    svc.process(sid, external_runner=lambda _p, _e: [])
+    return sid
+
+
+def _approve(svc: PlanService, sid: str) -> None:
+    svc.approve(sid, approver="olaf", user_id="u1", auth_kind="user")
+
+
+def _reject(svc: PlanService, sid: str) -> None:
+    svc.reject(sid, approver="olaf", feedback="no")
+
+
+def _discard(svc: PlanService, sid: str) -> None:
+    svc.discard(sid, actor="olaf", reason="duplicate")
+
+
+def _boom(*_a, **_kw):
+    raise RuntimeError("store down")
+
+
+def _stage_state(**over) -> dict:
+    fields = {
+        "tenant_id": "default",
+        "provider": "github",
+        "repo": "o/r",
+        "issue_number": 1,
+        "project_id": None,
+        "base_ref": "main",
+        "base_sha": "a" * 40,
+        "source_branch": "factory/1-x",
+        "artifact_slug": "x",
+        "stage_status": "draft",
+        "pr_number": 2,
+    }
+    return asdict(StageJobState(**(fields | over)))
+
+
+def _stage_pr_closed(svc: PlanService, sid: str) -> None:
+    """The stage poller's write: a closed stage PR discards the session."""
+    session = svc.get(sid)
+    session.stage_state = _stage_state()
+    provider = AsyncMock()
+    provider.fetch_pr.return_value = SimpleNamespace(target_branch="main", state="closed")
+    svc.poll_issue_stage(sid, provider=provider)
+
+
+ACTIONS = {"approve": _approve, "reject": _reject, "discard": _discard}
+# action -> (session status, row lifecycle) once it has been applied
+AFTER = {
+    "approve": ("approved", "review"),
+    "reject": ("rejected", "failed"),
+    "discard": ("discarded", "failed"),
+}
+
+
+async def _during_run(svc: PlanService, sid: str, act) -> tuple[int, object]:
+    """Run the pipeline, ``act`` while it is parked, then ask for a second run.
+
+    Returns (pipelines started, what ``act`` raised).
+    """
+    entered, finish = threading.Event(), threading.Event()
+    calls: list[int] = []
+    raised: object = None
+
+    def runner(_plan, _epic):
+        calls.append(1)
+        if len(calls) == 1:
+            entered.set()
+            assert finish.wait(timeout=20)
+        return []
+
+    run = asyncio.create_task(svc.process_async(sid, external_runner=runner))
+    try:
+        assert await asyncio.to_thread(entered.wait, 20)
+        try:
+            await asyncio.to_thread(act, svc, sid)
+        except Exception as exc:  # noqa: BLE001 - asserted by the caller
+            raised = exc
+        try:
+            await asyncio.wait_for(svc.process_async(sid, external_runner=runner), 10)
+        except EmitInProgressError:
+            pass
+    finally:
+        finish.set()
+    await run
+    return len(calls), raised
+
+
+@pytest.mark.parametrize("name", ACTIONS)
+async def test_action_during_a_run_is_refused_and_changes_nothing(svc, store, name):
+    sid = _processed(svc)
+
+    grants, raised = await _during_run(svc, sid, ACTIONS[name])
+
+    assert grants == 1
+    assert isinstance(raised, EmitInProgressError), raised
+    session = svc.get(sid)
+    assert session.status == "processed"
+    assert session.discard is None
+    assert not session.review.human_approval.approved
+    assert store.get(sid)["service_status"] == "processed"
+
+
+async def test_stage_write_during_a_run_leaves_the_row(svc):
+    sid = _processed(svc)
+
+    grants, _raised = await _during_run(svc, sid, _stage_pr_closed)
+
+    assert grants == 1
+
+
+async def test_superseded_run_cannot_move_the_newer_grant(svc, store):
+    """Its lease lapsed and another grant took the row: the late write is refused."""
+    sid = _processed(svc)
+    stamps: list[str] = []
+
+    def take_over(_svc, job_id):
+        store.heartbeat(job_id, ttl_seconds=-1)
+        store.reclaim_expired()
+        stamps.append(store.try_start(job_id)["admission"]["started_at"])
+
+    entered, finish = threading.Event(), threading.Event()
+
+    def runner(_plan, _epic):
+        entered.set()
+        assert finish.wait(timeout=20)
+        return []
+
+    run = asyncio.create_task(svc.process_async(sid, external_runner=runner))
+    try:
+        assert await asyncio.to_thread(entered.wait, 20)
+        take_over(svc, sid)
+    finally:
+        finish.set()
+    await run
+
+    row = store.get(sid)
+    assert row["lifecycle_state"] == "running"
+    assert row["admission"]["started_at"] == stamps[0]
+
+
+@pytest.mark.parametrize("name", ACTIONS)
+def test_crashed_run_can_still_be_cleaned_up(svc, store, name):
+    sid = _processed(svc)
+    store.try_start(sid)
+    store.heartbeat(sid, ttl_seconds=-1)  # the owner died and its lease lapsed
+
+    ACTIONS[name](svc, sid)
+
+    status, lifecycle = AFTER[name]
+    assert svc.get(sid).status == status
+    assert store.get(sid)["lifecycle_state"] == lifecycle
+
+
+def test_stage_write_ends_a_crashed_row(svc, store):
+    sid = _processed(svc)
+    store.try_start(sid)
+    store.heartbeat(sid, ttl_seconds=-1)
+
+    _stage_pr_closed(svc, sid)
+
+    assert store.get(sid)["service_status"] == "discarded"
+
+
+@pytest.mark.parametrize("name", ACTIONS)
+def test_finished_plan_can_still_be_acted_on(svc, store, name):
+    sid = _processed(svc)
+
+    ACTIONS[name](svc, sid)
+
+    status, lifecycle = AFTER[name]
+    row = store.get(sid)
+    assert svc.get(sid).status == status
+    assert (row["service_status"], row["lifecycle_state"]) == (status, lifecycle)
+    assert bool(row["ended_at"]) == (lifecycle == "failed")
+    if name == "reject":
+        assert row["error"] == "plan rejected at review"
+    if lifecycle == "failed":
+        assert row["error"]
+
+
+@pytest.mark.parametrize("name", ACTIONS)
+def test_no_run_is_granted_while_an_action_is_being_applied(svc, store, monkeypatch, name):
+    """A grant cannot land between the action's gate and its save."""
+    sid = _processed(svc)
+    save, seen = svc._save, []
+
+    def save_after_a_grant_attempt(session, **kw):
+        seen.append(store.try_start(sid)["granted"])
+        save(session, **kw)
+
+    monkeypatch.setattr(svc, "_save", save_after_a_grant_attempt)
+
+    ACTIONS[name](svc, sid)
+
+    assert seen and not any(seen)
+    assert (store.get(sid)["service_status"], store.get(sid)["lifecycle_state"]) == AFTER[name]
+
+
+def test_stage_plan_approval_during_a_run_changes_nothing(svc, store, monkeypatch):
+    sid = _processed(svc)
+    session = svc.get(sid)
+    session.stage_state = _stage_state(current_stage="plan", stage_status="handoff_pending")
+    store.try_start(sid)  # a run holds the row
+    handoff = []
+    monkeypatch.setattr(svc, "_finish_stage_handoff", lambda *a: handoff.append(1))
+    provider = AsyncMock()
+    provider.fetch_pr.return_value = SimpleNamespace(target_branch="main", state="open")
+    provider._gh_client.get_pr_head_sha.return_value = "b" * 40
+
+    with pytest.raises(EmitInProgressError):
+        svc.poll_issue_stage(sid, provider=provider)
+
+    assert not handoff
+    assert not svc.get(sid).review.human_approval.approved
+    assert store.get(sid)["lifecycle_state"] == "running"
+
+
+@pytest.mark.parametrize("name", ACTIONS)
+def test_action_is_refused_when_the_store_cannot_answer(svc, store, monkeypatch, name):
+    sid = _processed(svc)
+    monkeypatch.setattr(store, "mirror_unless_running", _boom)
+    events = []
+    monkeypatch.setattr("plan.service.notify_completion", events.append)
+
+    with pytest.raises(EmitInProgressError):
+        ACTIONS[name](svc, sid)
+
+    assert svc.get(sid).status == "processed"
+    assert not events
+
+
+@pytest.mark.parametrize("name", ACTIONS)
+def test_action_is_refused_when_the_job_store_never_attached(svc, monkeypatch, name):
+    """A shared session store but no job store: another replica may hold a run."""
+    sid = _processed(svc)
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://unready/db")
+    monkeypatch.setattr(svc, "_job_store", None)
+    monkeypatch.setattr(svc, "_session_store", SimpleNamespace(get=_boom))
+
+    with pytest.raises(EmitInProgressError):
+        ACTIONS[name](svc, sid)
+
+
+def test_a_save_without_a_grant_never_creates_a_running_row(svc, store):
+    sid = _processed(svc)
+
+    assert not store.mirror_unless_running(sid, service_status="reviewing")
+    assert not store.mirror_unless_running("plan-none", service_status="reviewing")
+    assert store.get("plan-none") is None
+    assert store.try_start(sid)["granted"]
+
+
+def test_a_reclaimed_grant_cannot_return_the_row_to_running(svc, store):
+    sid = _processed(svc)
+    stamp = store.try_start(sid)["admission"]["started_at"]
+    store.heartbeat(sid, ttl_seconds=-1)
+
+    assert not store.mirror_unless_running(sid, service_status="reviewing", holder=stamp)
+    assert store.get(sid)["lifecycle_state"] == "failed"
+
+
+def test_a_superseded_grant_cannot_renew_the_newer_one(svc, store):
+    sid = _processed(svc)
+    old = store.try_start(sid)["admission"]["started_at"]
+    store.heartbeat(sid, ttl_seconds=-1)
+    store.reclaim_expired()
+    new = store.try_start(sid)["admission"]["started_at"]
+
+    assert not store.heartbeat(sid, holder=old)
+    assert store.heartbeat(sid, holder=new)

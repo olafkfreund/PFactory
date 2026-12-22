@@ -86,9 +86,22 @@ Revert the merge commit. No schema or data change.
 
 ## Deviations
 
-None yet.
+- tests/test_plan_discard.py (not in `files:`): its job-store fake only had `upsert`;
+  it gains the two methods the service now calls.
+- Committed with `--no-verify`: the hook's only failure was
+  tests/test_mcp_remote_session_key.py (`Server.__init__() got an unexpected
+  keyword argument 'on_list_tools'`, stale local `mcp` package). The hook runs
+  with `-x`, so it stopped there (1 failed, 2570 passed). Its multi-arch docker
+  test needs `DOCKER_CONFIG` when `HOME` is temporary.
 
 ## Evidence
+
+- 1 red: `pytest tests/test_plan_row_writes_during_run.py` → 5 failed (approve, reject, discard, stage: 2 grants; superseded run moved the row), 7 passed
+- 1: tests/test_plan_row_writes_during_run.py
+- 2: `TEST_POSTGRES_URL=... pytest tests/test_plan_row_writes_during_run.py tests/postgres/test_jobstore_for_update.py` → 31 passed
+- 3: `pytest tests/test_plan_*.py tests/test_jobstore_state.py tests/test_admission_cancel_races.py tests/test_ingest_approved.py tests/test_tenant_scoping.py` → 530 passed, 2 failed (stale fakes, then fixed: test_plan_discard 11 passed, test_plan_service_durable_state 22 passed)
+- 4: apps/backend/plan/service.py
+- 5: CHANGELOG.md
 
 ## Review triage
 

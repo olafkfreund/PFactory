@@ -40,7 +40,17 @@ from concurrent.futures import Future
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import bindparam, case, delete as sa_delete, func, select, text, update
+from sqlalchemy import (
+    and_,
+    bindparam,
+    case,
+    delete as sa_delete,
+    func,
+    or_,
+    select,
+    text,
+    update,
+)
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -346,11 +356,18 @@ class JobStateStore:
         artifacts: list[dict[str, Any]] | None = None,
         tenant_id: str | None = None,
         only_over: str | None = None,
+        result: dict[str, Any] | None = None,
+        error: str | None = None,
+        holder: str | None = None,
     ) -> bool:
-        """Write (or create) a job's row unless a run holds it (#1209).
+        """Write (or create) a job's row unless someone else's grant holds it (#1209, #1223).
 
-        False, with nothing written, when the row is ``running``. The check and
-        the write are one UPDATE, so a grant cannot land between them.
+        False, with nothing written, when the row is ``running`` and ``holder`` is
+        not its ``admission.started_at``. An expired lease is reclaimed first, so a
+        dead owner holds nothing. The check and the write are one UPDATE, so a
+        grant cannot land between them. A status that maps to ``running`` is only
+        ever written over the holder's own running row: only :meth:`try_start`
+        creates one, so there is no ownerless, leaseless ``running`` row.
         ``only_over`` writes only while the row still has that service status,
         and never creates one: for undoing the caller's own earlier write.
         """
@@ -358,24 +375,42 @@ class JobStateStore:
             "service_status": service_status,
             "lifecycle_state": lifecycle_state_for(service_status),
         }
+        lifecycle = values["lifecycle_state"]
+        if lifecycle in TERMINAL_LIFECYCLE:
+            values["ended_at"] = _now()
+            if lifecycle == "failed":  # never-overclaim, as upsert does
+                error = error or "plan failed (no detail provided)"
         optional = {
+            "result": result,
+            "error": error,
             "correlation_key": None if correlation_key is None else str(correlation_key),
             "usage": usage,
             "artifacts": artifacts,
             "tenant_id": tenant_id,
         }
         values |= {k: v for k, v in optional.items() if v is not None}
-        return bool(self._run(self._mirror_unless_running_async(job_id, values, only_over)))
+        return bool(self._run(self._mirror_unless_running_async(job_id, values, only_over, holder)))
 
     async def _mirror_unless_running_async(
-        self, job_id: str, values: dict[str, Any], only_over: str | None
+        self, job_id: str, values: dict[str, Any], only_over: str | None, holder: str | None
     ) -> bool:
-        where = [JobState.job_id == job_id, JobState.lifecycle_state != "running"]
+        free = JobState.lifecycle_state != "running"
+        owned = and_(
+            JobState.lifecycle_state == "running",
+            JobState.admission["started_at"].as_string() == holder,
+        )
+        if values["lifecycle_state"] == "running":
+            if not holder:
+                return False
+            where = [JobState.job_id == job_id, owned]
+        else:
+            where = [JobState.job_id == job_id, or_(free, owned) if holder else free]
         if only_over is not None:
             where.append(JobState.service_status == only_over)
         for _ in range(3):
             try:
                 async with self._sessionmaker() as session, session.begin():
+                    await self._reclaim_on(session)
                     res = await session.execute(
                         update(JobState)
                         .where(*where)
@@ -384,7 +419,7 @@ class JobStateStore:
                     )
                     if _rowcount(res):
                         return True
-                    if only_over is not None:
+                    if only_over is not None or values["lifecycle_state"] == "running":
                         return False
                     row = await session.get(JobState, job_id)
                     if row is not None:
@@ -480,7 +515,9 @@ class JobStateStore:
             )
             return _rowcount(res) > 0
 
-    def heartbeat(self, job_id: str, *, ttl_seconds: int | None = None) -> bool:
+    def heartbeat(
+        self, job_id: str, *, ttl_seconds: int | None = None, holder: str | None = None
+    ) -> bool:
         """Renew ``job_id``'s lease; True when a ``running`` row was renewed.
 
         Called periodically by the owner while ``process()`` runs (see
@@ -488,19 +525,23 @@ class JobStateStore:
         longer ``running`` (already terminal, or reclaimed) — the caller has
         nothing to renew. ``ttl_seconds`` overrides the configured TTL (a
         negative value backdates the lease, which is how tests simulate an
-        owner that died).
+        owner that died). ``holder`` renews only that grant, so a superseded run
+        cannot keep a newer one alive (#1223).
         """
-        return self._run(self._heartbeat_async(job_id, ttl_seconds))
+        return self._run(self._heartbeat_async(job_id, ttl_seconds, holder))
 
-    async def _heartbeat_async(self, job_id: str, ttl_seconds: int | None) -> bool:
+    async def _heartbeat_async(
+        self, job_id: str, ttl_seconds: int | None, holder: str | None
+    ) -> bool:
+        where = [JobState.job_id == job_id, JobState.lifecycle_state == "running"]
+        if holder:
+            where.append(JobState.admission["started_at"].as_string() == holder)
         async with self._sessionmaker() as session, session.begin():
             res = await session.execute(
                 update(JobState)
-                .where(
-                    JobState.job_id == job_id,
-                    JobState.lifecycle_state == "running",
-                )
+                .where(*where)
                 .values(lease_expires_at=self._lease_deadline(ttl_seconds))
+                .execution_options(synchronize_session=False)
             )
             return _rowcount(res) > 0
 
@@ -667,7 +708,7 @@ class JobStateStore:
 
     # ── admission: grant a concurrency slot under a row lock ─────────────
 
-    def try_start(self, job_id: str) -> dict[str, Any]:
+    def try_start(self, job_id: str, *, capped: bool = True) -> dict[str, Any]:
         """Atomically grant a concurrency slot for ``job_id`` -> ``running``.
 
         In ONE transaction, serialised against every other replica granting a
@@ -688,9 +729,10 @@ class JobStateStore:
         retries) and is idempotent for a row already ``running`` (returns it
         without consuming a second slot). An unlimited cap (``<= 0``) skips the
         count and starts immediately. The returned ``granted`` flag is true only
-        when this call acquired the slot.
+        when this call acquired the slot. ``capped=False`` skips the cap count:
+        for holding a row while a person's action is applied (#1223).
         """
-        return self._run(self._try_start_async(job_id))
+        return self._run(self._try_start_async(job_id, capped))
 
     async def _acquire_admission_lock(self, session: AsyncSession) -> None:
         """Serialise the admission critical section across replicas.
@@ -708,7 +750,7 @@ class JobStateStore:
                 )
             )
 
-    async def _try_start_async(self, job_id: str) -> dict[str, Any]:
+    async def _try_start_async(self, job_id: str, capped: bool) -> dict[str, Any]:
         async with self._sessionmaker() as session, session.begin():
             # Enter the admission critical section (deadlock-free gate).
             await self._acquire_admission_lock(session)
@@ -737,7 +779,7 @@ class JobStateStore:
             # Count running jobs under the advisory lock — a plain COUNT is
             # accurate here because no other grant can run concurrently.
             cap = self._cap()
-            if cap > 0:
+            if capped and cap > 0:
                 count_stmt = select(func.count()).where(JobState.lifecycle_state == "running")
                 running = int((await session.execute(count_stmt)).scalar_one())
                 if running >= cap:

@@ -164,6 +164,13 @@ class _RecordingJobStore:
     def upsert(self, session_id: str, *, service_status: str, **_: object) -> None:
         self.status[session_id] = service_status
 
+    def mirror_unless_running(self, session_id: str, *, service_status: str, **_: object) -> bool:
+        self.status[session_id] = service_status
+        return True
+
+    def try_start(self, session_id: str, **_: object) -> dict:  # a discard holds the row
+        return {"granted": True, "admission": {"started_at": "grant"}}
+
 
 _DAY = 86400
 # Assertions use membership: on the Postgres CI job the shared store may hold

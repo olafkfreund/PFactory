@@ -59,13 +59,13 @@ class FakeStore:
     def running_count(self) -> int:
         return sum(1 for r in self.rows.values() if r.get("service_status") == "processing")
 
-    def try_start(self, job_id):
+    def try_start(self, job_id, *, capped=True):
         with self._lock:
             row = self.rows.setdefault(job_id, {})
             if row.get("service_status") == "processing":
                 return {**row, "granted": False}
             running = sum(1 for r in self.rows.values() if r.get("service_status") == "processing")
-            if self.max_concurrent > 0 and running >= self.max_concurrent:
+            if capped and self.max_concurrent > 0 and running >= self.max_concurrent:
                 raise FakeStore.SlotDenied("cap reached")
             row["service_status"] = "processing"
             self.grants += 1
@@ -80,15 +80,20 @@ class FakeStore:
             running = row.get("service_status") == "processing"
             return {**row, "lifecycle_state": "running" if running else "other"}
 
-    def mirror_unless_running(self, job_id, *, service_status, only_over=None, **kw) -> bool:
-        """Write (or create) the row unless a run holds it (#1209)."""
+    def mirror_unless_running(
+        self, job_id, *, service_status, only_over=None, holder=None, **kw
+    ) -> bool:
+        """Write (or create) the row unless another grant holds it (#1209, #1223)."""
         with self._lock:
             row = self.rows.setdefault(job_id, {})
-            if row.get("service_status") == "processing":
+            stamp = (row.get("admission") or {}).get("started_at")
+            if row.get("service_status") == "processing" and (holder is None or holder != stamp):
                 return False
             if only_over is not None and row.get("service_status") != only_over:
                 return False
-            row.update(kw, service_status=service_status)
+            row.update({k: v for k, v in kw.items() if v is not None})
+            row["service_status"] = service_status
+            self.upsert_calls.append((job_id, service_status))
             return True
 
     def release_grant(self, job_id, started_at, *, error) -> bool:
@@ -103,7 +108,7 @@ class FakeStore:
             row.update(service_status="failed", error=error)
             return True
 
-    def heartbeat(self, job_id, *, ttl_seconds=None) -> bool:
+    def heartbeat(self, job_id, *, ttl_seconds=None, holder=None) -> bool:
         """Renew a running row's lease; False when there is nothing running."""
         with self._lock:
             self.heartbeats.append(job_id)
@@ -285,7 +290,7 @@ async def test_renew_lease_survives_a_store_hiccup():
     """A transient DB error must not kill a healthy run (best-effort renewal)."""
 
     class Flaky(FakeStore):
-        def heartbeat(self, job_id, *, ttl_seconds=None):
+        def heartbeat(self, job_id, *, ttl_seconds=None, holder=None):
             self.heartbeats.append(job_id)
             raise RuntimeError("connection reset")
 

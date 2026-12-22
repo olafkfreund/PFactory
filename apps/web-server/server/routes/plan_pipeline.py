@@ -769,6 +769,8 @@ async def approve(
         )
     except ArtifactSessionError as exc:
         raise HTTPException(status_code=409, detail=client_error(exc)) from exc
+    except EmitInProgressError as exc:  # a run holds the row (#1223)
+        raise HTTPException(status_code=409, detail=client_error(exc)) from exc
     except StaleSessionError as exc:  # another replica changed the session (#758)
         raise HTTPException(status_code=409, detail=client_error(exc)) from exc
     except PlanServiceError as exc:
@@ -858,6 +860,8 @@ async def reject(
         return _session_dict(
             SERVICE.reject(session_id, approver=body.approver, feedback=body.feedback)
         )
+    except EmitInProgressError as exc:  # a run holds the row (#1223)
+        raise HTTPException(status_code=409, detail=client_error(exc)) from exc
     except StaleSessionError as exc:  # another replica changed the session (#758)
         raise HTTPException(status_code=409, detail=client_error(exc)) from exc
     except PlanServiceError as exc:
@@ -882,6 +886,8 @@ async def discard(
     await _guard_session(session_id, request, db)
     try:
         return _session_dict(SERVICE.discard(session_id, actor=body.actor, reason=body.reason))
+    except EmitInProgressError as exc:  # a run holds the row (#1223)
+        raise HTTPException(status_code=409, detail=client_error(exc)) from exc
     except StaleSessionError as exc:  # another replica changed the session (#758)
         raise HTTPException(status_code=409, detail=client_error(exc)) from exc
     except PlanServiceError as exc:
