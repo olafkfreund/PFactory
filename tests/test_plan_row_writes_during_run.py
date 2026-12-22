@@ -435,3 +435,31 @@ def test_an_idle_repeat_discard_leaves_the_row_alone(svc, store):
     _discard(svc, sid)
 
     assert store.get(sid) == before
+
+
+def test_a_grant_during_the_provider_call_stops_the_stage_save(svc, store):
+    """The poll's early check passed; a run is granted while it asks the provider."""
+    sid = _processed(svc)
+    svc.get(sid).stage_state = _stage_state(current_stage="spec", head_sha="a" * 40)
+    provider = AsyncMock()
+    provider.fetch_pr.return_value = SimpleNamespace(target_branch="main", state="open")
+
+    async def head_sha(_pr):
+        store.try_start(sid)
+        return "b" * 40
+
+    provider._gh_client.get_pr_head_sha.side_effect = head_sha
+
+    with pytest.raises(EmitInProgressError):
+        svc.poll_issue_stage(sid, provider=provider)
+
+    assert svc.get(sid).stage_state["head_sha"] == "a" * 40
+
+
+def test_repeat_discard_is_refused_when_the_row_cannot_be_read(svc, store, monkeypatch):
+    sid = _processed(svc)
+    _discard(svc, sid)
+    monkeypatch.setattr(store, "get", _boom)
+
+    with pytest.raises(EmitInProgressError):
+        _discard(svc, sid)

@@ -101,6 +101,10 @@ Revert the merge commit. No schema or data change.
 - Diff review r2: the stage poller refuses up front while a run holds the row,
   and holds it in the closed-PR and needs-human branches.
 
+- Diff review r3 (not re-reviewed, round cap): every stage poll and bootstrap
+  save now happens under the hold, on all stages, not only plan approval; a
+  repeat discard fails closed when the row cannot be read.
+
 ## Evidence
 
 - 1 red: `pytest tests/test_plan_row_writes_during_run.py` → 5 failed (approve, reject, discard, stage: 2 grants; superseded run moved the row), 7 passed
@@ -135,3 +139,6 @@ Revert the merge commit. No schema or data change.
 - codex-diff r2 F2 [blocker] a session left saying reviewing cannot be cleaned up => fixed
 - codex-diff r2 F3 repeat discard moves ended_at => fixed
 - codex-diff r2 F4 PostgreSQL fixture drops shared tables => fixed (own env var, job_states only)
+- codex-diff r3: 2 findings
+- codex-diff r3 F1 [blocker] a grant during the provider call is not stopped before the stage save => fixed (test_a_grant_during_the_provider_call_stops_the_stage_save)
+- codex-diff r3 F2 [blocker] repeat discard succeeds when the row cannot be read => fixed (test_repeat_discard_is_refused_when_the_row_cannot_be_read)

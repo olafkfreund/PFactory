@@ -114,7 +114,7 @@ __all__ = [
 # The grant this context holds, as (session_id, admission.started_at): set for a
 # pipeline run and for an action holding the row. Only that may move it (#1223).
 _RUN_GRANT: ContextVar[tuple[str, str] | None] = ContextVar("plan_run_grant", default=None)
-# While an action holds a row, saves skip it: leaving the hold writes it once.
+# While an action or a stage step holds a row, saves skip it: leaving the hold writes it once.
 _HELD_ROW: ContextVar[str | None] = ContextVar("plan_held_row", default=None)
 
 
@@ -1641,9 +1641,7 @@ class PlanService:
         busy = f"session {sid!r} is being processed; retry when the run ends"
         store = cast(Any, self._job_store)
         if store is None:
-            # A shared session store but no job store: boot found the table
-            # unready, and another replica may hold a run we cannot see.
-            if os.environ.get("DATABASE_URL", "").strip() and self._session_store is not None:
+            if self._runs_unseen():
                 raise EmitInProgressError(f"cannot confirm session {sid!r} is not running; retry")
             yield
             return
@@ -1898,9 +1896,21 @@ class PlanService:
         emit_usage_snapshot(session)
         return session
 
-    def _refuse_while_running(self, session_id: str) -> None:
-        """Refuse a pipeline that holds no grant while another one holds the row."""
+    def _runs_unseen(self) -> bool:
+        """A shared session store but no job store: boot found the table unready,
+        so another replica may hold a run this one cannot see."""
+        return (
+            self._job_store is None
+            and self._session_store is not None
+            and bool(os.environ.get("DATABASE_URL", "").strip())
+        )
+
+    def _refuse_while_running(self, session_id: str, *, fail_closed: bool = False) -> None:
+        """Refuse while a run holds the row; ``fail_closed`` also when unknowable."""
+        unknown = f"cannot confirm session {session_id!r} is not running; retry"
         if self._job_store is None:
+            if fail_closed and self._runs_unseen():
+                raise EmitInProgressError(unknown)
             return
         try:
             store = cast(Any, self._job_store)
@@ -1908,6 +1918,8 @@ class PlanService:
             row = store.get(session_id)
         except Exception as exc:  # noqa: BLE001 - best effort, the writes stay conditional
             logger.warning("could not read the durable row of %s: %s", session_id, exc)
+            if fail_closed:
+                raise EmitInProgressError(unknown) from None
             return
         if row and row["lifecycle_state"] == "running":
             raise EmitInProgressError(f"session {session_id!r} is already being processed; retry")
@@ -2730,7 +2742,8 @@ class PlanService:
         """
         session = self.get(session_id)
         if session.status == "discarded":
-            self._refuse_while_running(session_id)  # a re-run may hold a discarded plan
+            # A re-run may hold a discarded plan.
+            self._refuse_while_running(session_id, fail_closed=True)
             return session
         with self._holding_row(session):
             # Captured BEFORE the mutation below — board_state() is derived from
@@ -2952,7 +2965,11 @@ class PlanService:
         from plan.stage_machine import bootstrap_intent_pr, load_stage_policy  # noqa: PLC0415
         from runners.github.providers.factory import get_provider  # noqa: PLC0415
 
-        with self._emit_lock(session_id, live=True), asyncio.Runner() as runner:
+        with (
+            self._emit_lock(session_id, live=True),
+            asyncio.Runner() as runner,
+            ExitStack() as held,
+        ):
             session = self.get(session_id)
             if not session.issue_stage_requested and not session.stage_state:
                 raise PlanServiceError("issue staging was not selected at intake")
@@ -2964,6 +2981,7 @@ class PlanService:
             if not session.stage_state:
                 runner.run(self.process_async(session_id))
                 session = self.get(session_id)  # process() saved a newer CAS version
+            held.enter_context(self._holding_row(session))  # no other run from here (#1223)
             trusted_base = runner.run(provider.get_default_branch())
             if session.base_ref and session.base_ref != trusted_base:
                 raise PlanServiceError("repository default branch changed since issue intake")
@@ -3100,8 +3118,7 @@ class PlanService:
             if not live_sha:
                 raise PlanServiceError("could not verify the live PR head")
             if state.stage_status in {"advance_pending", "handoff_pending"}:
-                if state.current_stage in {"plan", "approved"}:  # leads to approval (#1223)
-                    held.enter_context(self._holding_row(session))
+                held.enter_context(self._holding_row(session))  # no run from here (#1223)
                 if state.plan_hash and state.plan_hash != session.plan.compute_hash():
                     return needs_human("Pending stage plan changed; human review is required.")
                 if state.current_stage == "approved":
@@ -3183,8 +3200,9 @@ class PlanService:
                 state.head_sha = live_sha
                 state.last_comment_since = datetime.now(UTC).isoformat()
                 state.approvals = [a for a in state.approvals if a.stage != state.current_stage]
-                session.stage_state = asdict(state)
-                self._save(session)
+                with self._holding_row(session):
+                    session.stage_state = asdict(state)
+                    self._save(session)
                 return session
             since = (
                 datetime.fromisoformat(state.last_comment_since)
@@ -3207,8 +3225,9 @@ class PlanService:
                 )
                 if approval is None:
                     if len(state.consumed_comment_ids) != before:
-                        session.stage_state = asdict(state)
-                        self._save(session)
+                        with self._holding_row(session):
+                            session.stage_state = asdict(state)
+                            self._save(session)
                         if hasattr(provider, "add_comment"):
                             source = policy.owners_for(
                                 state.current_stage, cast(str, state.artifact_slug)
@@ -3243,12 +3262,13 @@ class PlanService:
                         plan_id=session.plan.plan_id,
                         title=session.plan.title,
                     )
-                    session.plan = _carry_tier(plan, session.plan.autonomy_tier)
-                    self._save(session)
+                    with self._holding_row(session):
+                        session.plan = _carry_tier(plan, session.plan.autonomy_tier)
+                        self._save(session)
                     runner.run(self.process_async(session_id))
                     session = self.get(session_id)
+                held.enter_context(self._holding_row(session))  # no run from here (#1223)
                 if approval.stage == "plan":
-                    held.enter_context(self._holding_row(session))  # no run from here (#1223)
                     if not state.plan_hash or state.plan_hash != session.plan.compute_hash():
                         return needs_human("Reviewed plan changed; human review is required.")
                     try:
