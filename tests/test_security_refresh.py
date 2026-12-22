@@ -154,6 +154,15 @@ def test_the_application_dockerfile_does_not_touch_the_package_index():
     )
 
 
+def test_the_base_image_unpins_world_before_upgrading():
+    """The chainguard base pins every package in /etc/apk/world, so `apk upgrade`
+    alone moves nothing (#733) and glibc kept CVE-2026-136270 (#1216)."""
+    text = _instructions((_ROOT / "docker/base.Dockerfile").read_text())
+    assert re.search(r"sed -i\b[^&]*/etc/apk/world\s+&&\s+apk upgrade\b", text), (
+        "docker/base.Dockerfile must strip /etc/apk/world constraints and then apk upgrade"
+    )
+
+
 def test_the_application_installs_the_wheel_the_base_builds() -> None:
     # real_ladybug has no cp315 wheel: the base builds it, the application
     # must take it from there and never compile it (Factory#4000).
@@ -164,6 +173,11 @@ def test_the_application_installs_the_wheel_the_base_builds() -> None:
     assert len(install) == 1, install
     assert "--find-links /opt/wheels" in install[0]
     assert "--only-binary real-ladybug" in install[0]
+    # The source archive the base compiles is pinned by hash, not a version floor.
+    build = [ln for ln in base.splitlines() if "pip wheel" in ln]
+    assert len(build) == 1, build
+    assert re.search(r"real_ladybug==\S+ --hash=sha256:[0-9a-f]{64}\b", build[0])
+    assert "--require-hashes" in build[0]
 
 
 def test_base_bumps_merge_themselves_only_while_the_required_job_builds_them() -> None:

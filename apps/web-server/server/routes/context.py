@@ -18,7 +18,7 @@ from server.routes.project_authz import require_camel_project_access, visible_pr
 from server.services.project_paths import (
     load_projects,
     resolve_project_path_or_error,
-    save_projects,
+    updating_projects,
 )
 
 logger = logging.getLogger(__name__)
@@ -536,7 +536,6 @@ async def update_project_env(projectId: str = Path(...), config: ProjectEnvUpdat
     project_path, error = _project_path(projectId)
     if project_path is None:
         return error
-    projects = load_projects()  # mirrored into projects.json further down
     env_path = project_path / ".pfactory" / ".env"
 
     try:
@@ -666,42 +665,43 @@ async def update_project_env(projectId: str = Path(...), config: ProjectEnvUpdat
         # This is critical for protecting API keys and tokens
         env_path.chmod(0o600)
 
-        # Also update settings in projects.json
+        # Also update settings in projects.json, loaded under the registry lock
+        # so a concurrent writer's change is kept (#1208).
         try:
-            if "settings" not in projects[projectId]:
-                projects[projectId]["settings"] = {}
+            with updating_projects() as projects:
+                if "settings" not in projects[projectId]:
+                    projects[projectId]["settings"] = {}
 
-            # Save settings fields to project dictionary
-            for field in [
-                "gitProvider",
-                "gitToken",
-                "gitRepo",
-                "gitBaseUrl",
-                "gitOrg",
-                "gitProject",
-            ]:
-                if field in config_dict:
-                    projects[projectId]["settings"][field] = config_dict[field]
+                # Save settings fields to project dictionary
+                for field in [
+                    "gitProvider",
+                    "gitToken",
+                    "gitRepo",
+                    "gitBaseUrl",
+                    "gitOrg",
+                    "gitProject",
+                ]:
+                    if field in config_dict:
+                        projects[projectId]["settings"][field] = config_dict[field]
 
-            # Handle backward compatibility: mirror githubRepo and githubToken in projects.json
-            if "githubRepo" in config_dict:
-                projects[projectId]["settings"]["githubRepo"] = config_dict["githubRepo"]
-                if "gitRepo" not in projects[projectId]["settings"]:
-                    projects[projectId]["settings"]["gitRepo"] = config_dict["githubRepo"]
-            elif "gitRepo" in config_dict:
-                projects[projectId]["settings"]["githubRepo"] = config_dict["gitRepo"]
+                # Handle backward compatibility: mirror githubRepo and githubToken in projects.json
+                if "githubRepo" in config_dict:
+                    projects[projectId]["settings"]["githubRepo"] = config_dict["githubRepo"]
+                    if "gitRepo" not in projects[projectId]["settings"]:
+                        projects[projectId]["settings"]["gitRepo"] = config_dict["githubRepo"]
+                elif "gitRepo" in config_dict:
+                    projects[projectId]["settings"]["githubRepo"] = config_dict["gitRepo"]
 
-            if "githubToken" in config_dict:
-                projects[projectId]["settings"]["githubToken"] = config_dict["githubToken"]
-                if "gitToken" not in projects[projectId]["settings"]:
-                    projects[projectId]["settings"]["gitToken"] = config_dict["githubToken"]
-            elif "gitToken" in config_dict:
-                projects[projectId]["settings"]["githubToken"] = config_dict["gitToken"]
+                if "githubToken" in config_dict:
+                    projects[projectId]["settings"]["githubToken"] = config_dict["githubToken"]
+                    if "gitToken" not in projects[projectId]["settings"]:
+                        projects[projectId]["settings"]["gitToken"] = config_dict["githubToken"]
+                elif "gitToken" in config_dict:
+                    projects[projectId]["settings"]["githubToken"] = config_dict["gitToken"]
 
-            from datetime import datetime
+                from datetime import datetime
 
-            projects[projectId]["updated_at"] = datetime.now().isoformat()
-            save_projects(projects)
+                projects[projectId]["updated_at"] = datetime.now().isoformat()
         except Exception:
             pass
 
