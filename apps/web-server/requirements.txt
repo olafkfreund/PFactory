@@ -85,7 +85,7 @@ google-crc32c>=1.5.0
 # correctly out of the box. itsdangerous is needed for Starlette's
 # SessionMiddleware (which authlib uses to round-trip PKCE verifier
 # + state between /login and /callback).
-authlib>=1.9.1
+authlib>=1.9.1,<1.10  # 1.10 breaks the OIDC login tests
 # authlib's ID-token verifier; >=1.7.5 for CVE-2026-119283 (GHSA-jpxq-7h8p-2q76).
 joserfc>=1.7.5
 itsdangerous>=2.2.0
