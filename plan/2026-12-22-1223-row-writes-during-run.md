@@ -64,9 +64,10 @@ that same grant (uncapped) while they act, so admission cannot interleave.
    superseded tests; update the fake stores.
    Deps: 2. Traps: `_mirror` stays best-effort and never raises. Skills: none.
 4. service.py `_holding_row` context manager used by `approve` (only when it
-   saves), `reject`, `discard`: claim, act, `_save` releases; restore on error;
-   fail closed; `notify_completion` after the save; approve's readiness refresh
-   does not save before the final save. plan_pipeline.py maps
+   saves), `reject`, `discard`, and by `poll_issue_stage` at both plan-approval
+   points (via `contextlib.ExitStack`): claim, act with row writes suppressed,
+   on exit reload and write the row once; fail closed; `notify_completion`
+   after the save. plan_pipeline.py maps
    `EmitInProgressError` to 409 on the three routes → verify by the new test file
    and tests/test_plan_routes_conflict.py.
    Deps: 3. Traps: `EmitInProgressError` subclasses `PlanServiceError`, so catch
@@ -101,3 +102,5 @@ None yet.
 - codex r2 F1 [blocker] a grant can land between the row write and the session save => fixed (action holds the row via try_start, step 4)
 - codex r2 F2 [blocker] a stamped running-status write can create a leaseless row => fixed (running only over the live grant, step 2)
 - codex r2 F3 [blocker] unready job store reads as no store => fixed (fail closed, step 4)
+- codex r3: 1 finding
+- codex r3 F1 [blocker] staged approval and handoff do not hold the row => fixed (step 4, both poll paths); this resolution was not re-reviewed at plan stage (round cap)
