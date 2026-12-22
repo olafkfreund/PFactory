@@ -193,6 +193,7 @@ def test_base_bumps_merge_themselves_only_while_the_required_job_builds_them() -
     assert not only_dockerfiles.search("apps/backend/x.py")
     # Only the base is built by the required job; other *.Dockerfile wait for a person.
     assert not only_dockerfiles.search("docker/runners/python.Dockerfile")
+    assert not only_dockerfiles.search("docker/runners/base.Dockerfile")
 
     ci = (_WORKFLOWS / "ci.yml").read_text()
     job = ci[ci.index("\n  docker-acceptance:\n") + 1 :]
