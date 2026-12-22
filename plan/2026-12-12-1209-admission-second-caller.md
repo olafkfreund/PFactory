@@ -691,3 +691,6 @@ Revert the squash commit on `dev`. No data changes: `release_grant` and `mirror_
 - codex-plan r1 F3 [blocker] stale-save recovery can use the refused edit when the reload failed => fixed (step 4 c and its test)
 - codex-plan r2: 1 finding
 - codex-plan r2 F1 [blocker] with no row, the edit is saved first and the later create=True call's False is ignored, so a failed condition refuses nothing (suggestions with reprocess=False even answers success) => fixed (step 4 b and c, one write before any change that also creates the missing row; approved by the owner on #1209, 2026-12-22)
+- codex-plan r3: 2 findings
+- codex-plan r3 F1 [blocker] step 4 b answers False for any row found after a zero-row UPDATE, so a queued row inserted in between refuses the edit with no run holding it => open: confirmed from the step text and the spec, not reproduced
+- codex-plan r3 F2 [blocker] no check that invalid input leaves the job row unwritten => open: confirmed, step 4 a lists no such test
