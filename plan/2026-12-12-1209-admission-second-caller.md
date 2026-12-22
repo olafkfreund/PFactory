@@ -682,6 +682,7 @@ Revert the squash commit on `dev`. No data changes: `release_grant` and `mirror_
 - 4: `scripts/ratchet_lint.py --base origin/dev` → PASSED, no new violations
 - 4: `pytest tests/ apps/web-server/tests/ -m "not slow"` with a temporary HOME → 6885 passed, 9 failed; the same 9 fail on a clean `origin/dev` checkout (9e596b75)
 - 4 red: `pytest tests/test_jobstore_state.py -k newer_status` before the `only_over` fix → 1 failed
+- 4: CI's PostgreSQL 15 and 16 jobs failed on `8b879f89` (`test_stale_edit_puts_the_job_status_back[False]`): with `DATABASE_URL` set the service got a shared session store that the test did not expect. Test-only fix; the touched files with `DATABASE_URL` on a throwaway PostgreSQL → 148 passed
 
 ## Review triage
 

@@ -749,6 +749,8 @@ def _edit_service(store):
     from plan.service import PlanService
 
     svc = PlanService(persist=False, job_store=store)
+    # CI sets DATABASE_URL: a shared session store would reload over what a test set.
+    svc._session_store = None
     text = "# probe\n\n## Acceptance Criteria\n- AC#1: GET /healthz returns 200\n"
     return svc, svc.ingest_text(text, title="Before").session_id
 
