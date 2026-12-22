@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1222
 spec: spec/2026-12-22-1222-auto-fix-queue-lock.md
 tiers:
