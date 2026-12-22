@@ -687,3 +687,5 @@ Revert the squash commit on `dev`. No data changes: `release_grant` and `mirror_
 - codex-plan r1 F1 [blocker] a grant between the conditional write and the save gives 409 after the edit was saved => rejected as a breach of the owner rule (the write succeeded, so the edit is accepted whole and only the re-run is refused); the misleading answer is fixed (step 4 d and its route test)
 - codex-plan r1 F2 [blocker] the missing-row fallback is an unconditional mirror that can overwrite a grant => fixed (step 4 b and c, create=True)
 - codex-plan r1 F3 [blocker] stale-save recovery can use the refused edit when the reload failed => fixed (step 4 c and its test)
+- codex-plan r2: 1 finding
+- codex-plan r2 F1 [blocker] with no row, the edit is saved first and the later create=True call's False is ignored, so a failed condition refuses nothing (suggestions with reprocess=False even answers success) => open: confirmed; both review rounds are used, so step 4 is not approved
