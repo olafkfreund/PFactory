@@ -24,8 +24,9 @@ _WEB = Path(__file__).resolve().parents[1] / "apps" / "web-server"
 if str(_WEB) not in sys.path:
     sys.path.append(str(_WEB))
 
-from server.jobstore import JobStateStore  # noqa: E402
+from server.jobstore import JobStateStore, PlanSessionStore  # noqa: E402
 from server.jobstore.models import JobState  # noqa: E402
+from server.jobstore.plan_session_models import PlanSessionCounter, PlanSessionRow  # noqa: E402
 from sqlalchemy.ext.asyncio import create_async_engine  # noqa: E402
 
 _PLAN = """# Refund API
@@ -38,28 +39,44 @@ Helm deploy.
 """
 
 
+_TABLES = (JobState.__table__, PlanSessionRow.__table__, PlanSessionCounter.__table__)
+
+
 @pytest.fixture
-def store(tmp_path):
+def url(tmp_path):
     url = os.environ.get("ROW_WRITES_TEST_DB_URL") or f"sqlite+aiosqlite:///{tmp_path / 'jobs.db'}"
 
     async def _schema(*, create: bool) -> None:
         engine = create_async_engine(url)
         async with engine.begin() as conn:
-            await conn.run_sync(JobState.__table__.drop, checkfirst=True)
-            if create:
-                await conn.run_sync(JobState.__table__.create)
+            for table in _TABLES:
+                await conn.run_sync(table.drop, checkfirst=True)
+                if create:
+                    await conn.run_sync(table.create)
         await engine.dispose()
 
     asyncio.run(_schema(create=True))
-    job_store = JobStateStore(database_url=url, max_concurrent=4)
-    yield job_store
-    job_store.close()
+    yield url
     asyncio.run(_schema(create=False))
 
 
 @pytest.fixture
-def svc(store):
-    return PlanService(persist=False, job_store=store)
+def store(url):
+    job_store = JobStateStore(database_url=url, max_concurrent=4)
+    yield job_store
+    job_store.close()
+
+
+@pytest.fixture(params=["memory", "shared_sessions"])
+def svc(request, store, url, monkeypatch):
+    """Without and with the shared session store every replica has in production."""
+    monkeypatch.delenv("DATABASE_URL", raising=False)  # CI sets it; choose here
+    if request.param == "memory":
+        yield PlanService(persist=False, job_store=store)
+        return
+    sessions = PlanSessionStore(database_url=url)
+    yield PlanService(persist=False, job_store=store, session_store=sessions)
+    sessions.close()
 
 
 def _processed(svc: PlanService) -> str:
@@ -101,10 +118,18 @@ def _stage_state(**over) -> dict:
     return asdict(StageJobState(**(fields | over)))
 
 
+def _setup(svc: PlanService, sid: str, **changes) -> None:
+    """Change the stored session, without touching the job row."""
+    session = svc.get(sid)
+    for name, value in changes.items():
+        setattr(session, name, value)
+    svc._upsert_session(session)
+
+
 def _stage_pr_closed(svc: PlanService, sid: str) -> None:
     """The stage poller's write: a closed stage PR discards the session."""
-    session = svc.get(sid)
-    session.stage_state = _stage_state()
+    if not svc.get(sid).stage_state:  # staged beforehand when a run is parked
+        _setup(svc, sid, stage_state=_stage_state())
     provider = AsyncMock()
     provider.fetch_pr.return_value = SimpleNamespace(target_branch="main", state="closed")
     svc.poll_issue_stage(sid, provider=provider)
@@ -169,10 +194,13 @@ async def test_action_during_a_run_is_refused_and_changes_nothing(svc, store, na
 
 async def test_stage_write_during_a_run_leaves_the_row(svc):
     sid = _processed(svc)
+    _setup(svc, sid, stage_state=_stage_state())
 
-    grants, _raised = await _during_run(svc, sid, _stage_pr_closed)
+    grants, raised = await _during_run(svc, sid, _stage_pr_closed)
 
     assert grants == 1
+    assert isinstance(raised, EmitInProgressError), raised
+    assert svc.get(sid).status == "processed"
 
 
 async def test_superseded_run_cannot_move_the_newer_grant(svc, store):
@@ -265,8 +293,7 @@ def test_no_run_is_granted_while_an_action_is_being_applied(svc, store, monkeypa
 
 def test_stage_plan_approval_during_a_run_changes_nothing(svc, store, monkeypatch):
     sid = _processed(svc)
-    session = svc.get(sid)
-    session.stage_state = _stage_state(current_stage="plan", stage_status="handoff_pending")
+    _setup(svc, sid, stage_state=_stage_state(current_stage="plan", stage_status="handoff_pending"))
     store.try_start(sid)  # a run holds the row
     handoff = []
     monkeypatch.setattr(svc, "_finish_stage_handoff", lambda *a: handoff.append(1))
@@ -358,8 +385,7 @@ def test_a_held_row_keeps_its_lease_while_the_action_runs(svc, store, monkeypatc
 
 def test_a_refused_stage_poll_does_not_consume_the_approval(svc, store, monkeypatch):
     sid = _processed(svc)
-    session = svc.get(sid)
-    session.stage_state = _stage_state(current_stage="plan", head_sha="b" * 40)
+    _setup(svc, sid, stage_state=_stage_state(current_stage="plan", head_sha="b" * 40))
     store.try_start(sid)  # a run holds the row
 
     async def verify(state, *_args):
@@ -404,7 +430,7 @@ def test_repeat_discard_during_a_run_is_refused(svc, store):
 def test_stage_poll_during_a_run_changes_nothing(svc, store):
     """A closed stage PR would discard the session: not while a run holds the row."""
     sid = _processed(svc)
-    svc.get(sid).stage_state = _stage_state()
+    _setup(svc, sid, stage_state=_stage_state())
     store.try_start(sid)
     provider = AsyncMock()
     provider.fetch_pr.return_value = SimpleNamespace(target_branch="main", state="closed")
@@ -418,7 +444,7 @@ def test_stage_poll_during_a_run_changes_nothing(svc, store):
 
 def test_a_crashed_session_still_saying_reviewing_can_be_discarded(svc, store):
     sid = _processed(svc)
-    svc.get(sid).status = "reviewing"
+    _setup(svc, sid, status="reviewing")
     store.try_start(sid)
     store.heartbeat(sid, ttl_seconds=-1)
 
@@ -440,7 +466,7 @@ def test_an_idle_repeat_discard_leaves_the_row_alone(svc, store):
 def test_a_grant_during_the_provider_call_stops_the_stage_save(svc, store):
     """The poll's early check passed; a run is granted while it asks the provider."""
     sid = _processed(svc)
-    svc.get(sid).stage_state = _stage_state(current_stage="spec", head_sha="a" * 40)
+    _setup(svc, sid, stage_state=_stage_state(current_stage="spec", head_sha="a" * 40))
     provider = AsyncMock()
     provider.fetch_pr.return_value = SimpleNamespace(target_branch="main", state="open")
 
