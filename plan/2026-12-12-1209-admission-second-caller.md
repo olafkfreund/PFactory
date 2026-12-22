@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1209
 spec: spec/2026-12-12-1209-admission-second-caller.md
 tiers:
@@ -696,3 +696,4 @@ Revert the squash commit on `dev`. No data changes: `release_grant` and `mirror_
 - codex-plan r3 F2 [blocker] no check that invalid input leaves the job row unwritten => fixed (step 4 a test_invalid_edit_writes_nothing)
 - codex-plan r4: 1 finding
 - codex-plan r4 F1 [blocker] the competing insert-and-grant test cannot be built on SQLite, which holds the write lock after the UPDATE => fixed (step 4 a, moved to the PostgreSQL suite)
+- codex-plan r5: 0 findings
