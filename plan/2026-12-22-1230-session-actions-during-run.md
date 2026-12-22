@@ -180,9 +180,28 @@ when its lease lapses.
 
 ## Deviations
 
-None yet.
+- The pre-commit hook ran with a `docker` shim that reports Docker as
+  unavailable: with a temporary `HOME` the Docker tests cannot log in to pull
+  the private base image, so they skipped. This change touches no Docker file.
 
 ## Evidence
+
+Run on 2026-12-22, Python 3.12, temporary `HOME`, `origin/dev` merged.
+
+- Red before the service change: 32 failed, 83 passed in
+  `tests/test_plan_row_writes_during_run.py` (SQLite), the parked-bootstrap
+  interleaving among the failures. Green after: 115 passed.
+- The same file on a throwaway PostgreSQL database: 115 passed.
+- `tests/test_plan_routes_conflict.py`: the waive, access approval and MCP tool
+  tests failed before the route change; 35 passed after.
+- Pre-commit hook on the code commit: 6349 passed, 56 skipped.
+- `pytest tests -n 6 -m "not slow"`: 6566 passed, 1 failed
+  (`tests/rmux/test_wrapper.py::TestDefaultSocketDir::test_never_returns_slash_tmp`;
+  the temporary `HOME` was under `/tmp`).
+- `pytest apps/web-server/tests -m "not slow"`: 466 passed, 2 failed
+  (`test_workspace_slug_traversal.py`, `no such table: org_members`); both also
+  fail on unchanged `origin/dev`.
+- Lint ratchet against `origin/dev` (ruff and mypy): passed.
 
 ## Review triage
 
