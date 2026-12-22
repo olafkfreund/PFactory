@@ -23,11 +23,18 @@ holds it no run is granted.
 For emit the hold is entered before anything is read for use, so the refusal
 comes before the first issue, document upload, completion event or handoff.
 
-One exception, in one helper used by all four: a session with
-`issue_stage_requested`, no `stage_state` and no `review` takes no hold. Its
-first bootstrap is running or about to; the poller only retries a bootstrap
-that already saved `stage_state`, so a hold taken then could drop it for good.
-All four methods refuse such a session anyway (400, nothing written).
+One rule comes before the hold: a session with `issue_stage_requested` and no
+`stage_state` never takes it through these four methods. Its first bootstrap
+processes the session, then takes the row and saves `stage_state`; the poller
+only retries a bootstrap that saved it, so an action winning the row in between
+would drop the bootstrap for good. The test is `stage_state` alone, which only
+the bootstrap sets, so it does not depend on how far the run has got.
+
+- `waive`, `approve_access`: raise `EmitInProgressError` (409, "awaits its stage
+  bootstrap; retry after it"). Nothing is read for use or written. A waiver
+  given earlier would be discarded anyway, because the bootstrap re-processes.
+- `emit`, `emit_contract`: keep their present 400 for staged sessions, moved in
+  front of the hold (`emit_contract` with `stage_handoff=True` is unaffected).
 
 Re-entrancy and ordering:
 
@@ -91,9 +98,10 @@ Stores:
 - During an emit the row reads `running` / `processing`, so approve, reject,
   discard, edit, waive and access approval also answer 409. Intended.
 - The hold lasts while its lease is renewed. A database outage longer than the
-  lease stops the renewal and does not stop the emit: a run can then be granted,
-  and the next save of the emit conflicts. Runs and approve hold the row the same
-  way; stopping work on lease loss is left to a follow-up.
+  lease stops the renewal and does not stop the emit: a run can then be granted
+  and the two overlap. With the shared store a later save may conflict, but the
+  grant alone does not guarantee it. Runs and approve hold the row the same way;
+  stopping work on lease loss is left to a follow-up.
 - A first stage bootstrap refused for another reason (the emit lock, or an
   approve or discard holding the row) is still not retried by the poller. That
   predates this change; follow-up.
@@ -118,5 +126,6 @@ Stores:
   expects the refusal; then the emit succeeds and a second emit creates nothing.
 - O5: route tests for 409 on waive and access approval, a test of the MCP
   tool's message, and a test that the four actions on a staged session before its
-  first bootstrap never take the row. The poller's retry is covered by the
+  first bootstrap never take the row, including while the bootstrap is parked
+  between its run and its hold. The poller's retry is covered by the
   existing `EmitInProgressError` handling and its tests.

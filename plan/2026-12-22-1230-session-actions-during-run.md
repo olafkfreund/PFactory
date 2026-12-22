@@ -30,9 +30,11 @@ run they raise `EmitInProgressError` and change nothing; while one is applied no
 run is granted. No schema change. The manager does every step: they are
 sequential, so none is handed off.
 
-One exception: a session with `issue_stage_requested`, no `stage_state` and no
-`review` takes no hold, because a hold then could drop its first bootstrap (the
-poller retries only one that saved `stage_state`). All four refuse it anyway.
+One rule comes first: a session with `issue_stage_requested` and no
+`stage_state` is refused before the hold, so no action can take the row its
+first bootstrap needs (the poller retries only a bootstrap that saved
+`stage_state`). Waive and access approval answer 409; emit and emit-contract
+keep their 400.
 
 Decided: no refusal without a job store (same as approve); a held live emit
 counts against the concurrency cap; readiness re-gate and the downstream outcome
@@ -56,25 +58,32 @@ automatic callers.
    - Next to `_holding_row` (about line 1630), add:
 
      ```python
-     def _holding_for_action(self, session: PlanSession) -> AbstractContextManager[None]:
-         """The row hold, except before a first stage bootstrap has saved (#1230)."""
-         if session.issue_stage_requested and not session.stage_state and session.review is None:
-             return nullcontext()  # every action refuses it; keep the row for bootstrap
-         return self._holding_row(session)
+     def _refuse_before_bootstrap(self, session: PlanSession) -> None:
+         """Keep the row for a first stage bootstrap: take no hold before it (#1230)."""
+         if session.issue_stage_requested and not session.stage_state:
+             raise EmitInProgressError(
+                 f"session {session.session_id!r} awaits its stage bootstrap; retry after it"
+             )
      ```
 
-     Import `AbstractContextManager` from `contextlib`. The four methods below
-     use the helper, not `_holding_row` directly.
-   - `waive` (about line 2689): after `session = self.get(session_id)`, run the
-     rest up to the return inside `with self._holding_for_action(session):`.
+   - `waive` (about line 2689): after `session = self.get(session_id)`, call
+     `self._refuse_before_bootstrap(session)`, then run the rest up to the
+     return inside `with self._holding_row(session):`.
    - `approve_access` (about line 3828): the same, around the lookup of the
-     requirement, the curation and `_save`.
+     requirement, the curation and `_save`, with the same
+     `_refuse_before_bootstrap` call before the hold.
    - `emit` (about line 2957):
-     `with self._emit_lock(session_id, live=live), self._holding_for_action(self.get(session_id)):`.
+     `with self._emit_lock(session_id, live=live):`, then `first = self.get(session_id)`,
+     then raise the existing "staged plans emit only through the stage handoff"
+     if `first.issue_stage_requested or first.stage_state`, then
+     `with self._holding_row(first):` around the rest.
      The existing `current = self.get(session_id)` inside stays: it is the read
      after the hold.
    - `emit_contract` (about line 2975): the same shape, with
-     `live = not kwargs.get("dry_run", True)`.
+     `live = not kwargs.get("dry_run", True)`; raise the message `_emit_contract`
+     already uses ("staged plans emit only after PR approval in the stage
+     machine") before the hold, only when `not kwargs.get("stage_handoff")`
+     (`tests/test_service_emit_contract.py` passes it).
    - Do not add a hold to `_emit`, `_emit_contract` or `_finish_stage_handoff`.
 
    Tests, new functions using the file's `svc`, `store`, `_processed`,
@@ -93,9 +102,12 @@ automatic callers.
      fresh `_Gh` creates nothing.
    - live emit-contract with a fake `http`, during a run: refused, the fake was
      never called.
-   - a staged session ingested and not yet bootstrapped: each of the four raises
-     a `PlanServiceError` that is not `EmitInProgressError`, and
-     `store.try_start` is never called.
+   - a staged session not yet bootstrapped: waive and access approval raise
+     `EmitInProgressError`, emit and emit-contract a `PlanServiceError`, and
+     `store.try_start` is never called;
+   - the same waive while a bootstrap is parked right after `process_async`
+     returns (wrap it on the instance; fake provider as in the file's stage
+     tests): refused, and the bootstrap still saves `bootstrap_pending`.
    - one test per action that no run is granted while it is applied, following
      `test_no_run_is_granted_while_an_action_is_being_applied` (line 277), if the
      two tests above do not already cover it.
@@ -155,9 +167,11 @@ ROW_WRITES_TEST_DB_URL=postgresql+asyncpg://<local throwaway database> \
 All pass. `tests/test_mcp_remote_session_key.py` fails locally with a stale
 installed `mcp` package; CI is the check for it.
 
-A throwaway prototype of step 1 passed the interleavings on SQLite and
-PostgreSQL, and 802 tests of the emit, waive, stage, contract and MCP files
-(the only four failures being the stale-package ones above).
+Run before approval with throwaway code, not committed: a first prototype of the
+hold passed the interleavings on SQLite and PostgreSQL; with the
+before-bootstrap refusal added, 1331 tests of the emit, waive, stage, readiness,
+contract, MCP and plan files passed, the only four failures being the
+stale-package ones above. The bootstrap tests named in step 1 were not run.
 
 ## Rollback
 
@@ -173,7 +187,11 @@ None yet.
 ## Review triage
 
 - codex r1: 4 findings
-- codex r1 F1 [blocker] a refusal before the first `bootstrap_pending` save drops that bootstrap => fixed (step 1: no hold on such a session; the older lock and hold paths deferred to the follow-up in Post-merge)
+- codex r1 F1 [blocker] a refusal before the first `bootstrap_pending` save drops that bootstrap => fixed (step 1: a helper skipped the hold on such a session, replaced after r2; the older lock and hold paths deferred to the follow-up in Post-merge)
 - codex r1 F2 [blocker] the synchronous `process` takes no grant, so an emit can overlap it => rejected: no server route or tool calls it (`agent_api.plan_process` has only test callers) and approve, reject and discard have the same property; recorded in the spec risks
 - codex r1 F3 [medium] the agent tool and the access CLI do not show the retry text => fixed (O5 reworded: the refusal is visible; spec caller table corrected)
 - codex r1 F4 [medium] a lost lease does not stop an emit in flight => fixed (guarantee stated in the spec risks; stopping on loss is in the Post-merge follow-up)
+- codex r2: 3 findings (last round; the three resolutions below were not re-reviewed)
+- codex r2 F1 [blocker] processing saves `review` before bootstrap takes the row, so waive or access approval could still win it => fixed (step 1: refuse on `stage_state` alone, before the hold; parked-bootstrap test)
+- codex r2 F2 [blocker] without a shared store a review can appear after the helper skipped the hold, and waive then writes unheld => fixed (step 1: the helper is gone; the check refuses instead of skipping the hold)
+- codex r2 F3 [medium] a lost lease does not guarantee a save conflict => fixed (spec risks corrected)
