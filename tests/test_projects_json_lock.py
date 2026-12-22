@@ -9,6 +9,7 @@ changes are in the file.
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import importlib.util
 import json
 import sys
@@ -64,6 +65,15 @@ def rival(registry: Path, monkeypatch: pytest.MonkeyPatch) -> Rival:
                     state["thread"] = threading.Thread(target=edit)
                     state["thread"].start()
                     state["thread"].join(0.5)
+                    # Still running: blocked on our lock, or only slow. A free lock
+                    # means slow, and unlocked code could then pass by finishing first.
+                    if state["thread"].is_alive():
+                        with open(registry.with_suffix(".json.lock"), "a") as probe:
+                            try:
+                                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                                state["unlocked"] = True
+                            except BlockingIOError:
+                                pass
             return text
 
         monkeypatch.setattr(Path, "read_text", _read)
@@ -71,6 +81,7 @@ def rival(registry: Path, monkeypatch: pytest.MonkeyPatch) -> Rival:
         def _finish() -> dict[str, Any]:
             assert state["thread"] is not None, f"rival never fired ({state['reads']} reads)"
             state["thread"].join(5)
+            assert not state.get("unlocked"), "the caller read without the lock"
             parsed: dict[str, Any] = json.loads(real_read(registry))
             return parsed
 

@@ -204,6 +204,7 @@ None yet.
 - 1, 2: touched files listed under Tests → 49 passed, 1 failed (`test_terminal_buffer_falls_back_to_home_not_cwd`, which fails the same way on unchanged `origin/dev` with this file selection)
 - 1, 2: `pytest tests/ apps/web-server/tests/ -m "not slow" -n 6` → 6891 passed, 2 failed, 53 skipped: `test_multi_arch_buildable` (registry 401 on a local image pull) and `test_never_returns_slash_tmp` (also fails on unchanged `origin/dev`)
 - 1, 2: `scripts/ratchet_lint.py --base origin/dev` → PASSED, no new ruff or mypy violations
+- diff r1 fix: with `origin/dev` production code and a rival delayed 0.7 s, `test_two_queue_edits` fails; on the fixed code the file is 21 passed with the same delay; full run 6911 passed, the same 2 failures, 53 skipped
 - 3: one line under `CHANGELOG.md` `## Unreleased` → `### Bug Fixes`
 
 ## Review triage
@@ -214,4 +215,5 @@ None yet.
 - codex r1 F3 the reason given for the unconditional second start write was too strong => fixed (plan/2026-12-22-1222-auto-fix-queue-lock.md)
 - codex r2: 1 finding
 - codex r2 F1 the spec still said the runner had already acted at the provider => fixed (spec/2026-12-22-1222-auto-fix-queue-lock.md)
-- codex (diff): not obtained (left to the manager; the implementer is a subagent, which does not run second-opinion)
+- codex (diff) r1: 1 finding
+- codex (diff) r1 F1 `test_two_queue_edits` could pass on unlocked code when the rival thread was slow => fixed (tests/test_projects_json_lock.py: the `rival` fixture fails if the lock is free while the rival still runs)
