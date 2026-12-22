@@ -10,6 +10,7 @@ from fastapi import FastAPI
 from plan.enrich import base
 from plan.enrich.knowledge import base as knowledge
 from plan.enrich.sources import register_builtin_sources
+from plan.models import Enrichment, NormalizedPlan
 from plan.service import SERVICE
 from server import main
 
@@ -84,3 +85,31 @@ def test_resolver_fallback(monkeypatch, caplog, runs):
     assert "registry unavailable" not in caplog.text
     assert runs("proj-a") == ["kubernetes", "aws", "best-practices"]
     assert "registry unavailable" in caplog.text
+
+
+def test_reprocess_drops_findings_of_disabled_sources(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PFACTORY_ENRICH_ADAPTERS", "kubernetes")
+    monkeypatch.setenv("PFACTORY_ENRICH_CONNECTORS", "git-markdown")
+    kept_infra = {"adapter": "terraform", "available": True}
+    kept_knowledge = {"connector": "confluence", "title": "runbook"}
+    plan = NormalizedPlan.model_validate(
+        {
+            "plan_id": "p1",
+            "source_format": "markdown",
+            "title": "deploy to kubernetes cluster",
+            "description": "eks",
+            "criteria": [],
+        }
+    ).model_copy(
+        update={
+            "enrichment": Enrichment(
+                infra=[{"adapter": "kubernetes", "available": True}, kept_infra],
+                knowledge=[{"connector": "git-markdown", "title": "old wiki page"}, kept_knowledge],
+            )
+        }
+    )
+
+    out = SERVICE._enrich(plan, ({"kubernetes"}, {"git-markdown"}))
+
+    assert out.enrichment.infra == [kept_infra]
+    assert out.enrichment.knowledge == [kept_knowledge]
