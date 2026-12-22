@@ -334,3 +334,67 @@ def test_a_superseded_grant_cannot_renew_the_newer_one(svc, store):
 
     assert not store.heartbeat(sid, holder=old)
     assert store.heartbeat(sid, holder=new)
+
+
+def test_a_held_row_keeps_its_lease_while_the_action_runs(svc, store, monkeypatch):
+    """A slow handoff must not let the lease lapse and a run be granted."""
+    sid = _processed(svc)
+    monkeypatch.setattr("server.jobstore.lease_heartbeat_interval", lambda: 0.05)
+    renewed = threading.Event()
+    heartbeat = store.heartbeat
+
+    def spy(job_id, **kw):
+        ok = heartbeat(job_id, **kw)
+        if ok:
+            renewed.set()
+        return ok
+
+    monkeypatch.setattr(store, "heartbeat", spy)
+
+    with svc._holding_row(svc.get(sid)):
+        assert renewed.wait(timeout=10)
+
+
+def test_a_refused_stage_poll_does_not_consume_the_approval(svc, store, monkeypatch):
+    sid = _processed(svc)
+    session = svc.get(sid)
+    session.stage_state = _stage_state(current_stage="plan", head_sha="b" * 40)
+    store.try_start(sid)  # a run holds the row
+
+    async def verify(state, *_args):
+        state.consumed_comment_ids.append(7)
+        return SimpleNamespace(stage="plan")
+
+    monkeypatch.setattr("plan.stage_policy.verify_bound_approval", verify)
+    monkeypatch.setattr("plan.stage_machine.load_stage_policy", lambda *_a: None)
+    provider = AsyncMock()
+    provider.fetch_pr.return_value = SimpleNamespace(target_branch="main", state="open")
+    provider._gh_client.get_pr_head_sha.return_value = "b" * 40
+    provider.fetch_pr_comments.return_value = [object()]
+
+    with pytest.raises(EmitInProgressError):
+        svc.poll_issue_stage(sid, provider=provider)
+
+    assert not svc.get(sid).stage_state.get("consumed_comment_ids")
+
+
+def test_a_superseded_run_cannot_overwrite_the_finished_replacement(svc, store):
+    sid = _processed(svc)
+    old = store.try_start(sid)["admission"]["started_at"]
+    store.heartbeat(sid, ttl_seconds=-1)
+    store.reclaim_expired()
+    new = store.try_start(sid)["admission"]["started_at"]
+    assert store.mirror_unless_running(sid, service_status="processed", holder=new)
+
+    assert not store.mirror_unless_running(sid, service_status="failed", holder=old)
+    assert store.get(sid)["service_status"] == "processed"
+
+
+def test_repeat_discard_during_a_run_is_refused(svc, store):
+    sid = _processed(svc)
+    _discard(svc, sid)
+    _discard(svc, sid)  # idle: still a no-op
+    store.try_start(sid)  # re-processing: granted before the session status moves
+
+    with pytest.raises(EmitInProgressError):
+        _discard(svc, sid)

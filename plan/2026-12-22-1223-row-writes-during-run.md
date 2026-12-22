@@ -94,6 +94,10 @@ Revert the merge commit. No schema or data change.
   with `-x`, so it stopped there (1 failed, 2570 passed). Its multi-arch docker
   test needs `DOCKER_CONFIG` when `HOME` is temporary.
 
+- Diff review r1 changed two decisions above. A stamped write now needs its own
+  stamp even over a finished row (not only over a running one), and a held row is
+  heartbeated, so the spec's "a handoff is held without heartbeat" no longer holds.
+
 ## Evidence
 
 - 1 red: `pytest tests/test_plan_row_writes_during_run.py` → 5 failed (approve, reject, discard, stage: 2 grants; superseded run moved the row), 7 passed
@@ -117,3 +121,9 @@ Revert the merge commit. No schema or data change.
 - codex r2 F3 [blocker] unready job store reads as no store => fixed (fail closed, step 4)
 - codex r3: 1 finding
 - codex r3 F1 [blocker] staged approval and handoff do not hold the row => fixed (step 4, both poll paths); this resolution was not re-reviewed at plan stage (round cap)
+- codex-diff r1: 5 findings
+- codex-diff r1 F1 [blocker] the held row is not renewed => fixed (heartbeat thread, test_a_held_row_keeps_its_lease_while_the_action_runs)
+- codex-diff r1 F2 [blocker] a refused poll consumes the approval comment => fixed (list copied)
+- codex-diff r1 F3 [blocker] superseded run overwrites the finished replacement => fixed (stamped write needs its stamp)
+- codex-diff r1 F4 repeat discard during a run returns success => fixed (check inside the hold)
+- codex-diff r1 F5 no route test for the three 409 handlers => fixed (tests/test_plan_routes_conflict.py)

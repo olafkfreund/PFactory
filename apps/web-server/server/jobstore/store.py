@@ -46,7 +46,6 @@ from sqlalchemy import (
     case,
     delete as sa_delete,
     func,
-    or_,
     select,
     text,
     update,
@@ -362,8 +361,9 @@ class JobStateStore:
     ) -> bool:
         """Write (or create) a job's row unless someone else's grant holds it (#1209, #1223).
 
-        False, with nothing written, when the row is ``running`` and ``holder`` is
-        not its ``admission.started_at``. An expired lease is reclaimed first, so a
+        False, with nothing written, when ``holder`` is given and is not the row's
+        ``admission.started_at``, or when no holder is given and the row is
+        ``running``. An expired lease is reclaimed first, so a
         dead owner holds nothing. The check and the write are one UPDATE, so a
         grant cannot land between them. A status that maps to ``running`` is only
         ever written over the holder's own running row: only :meth:`try_start`
@@ -404,7 +404,10 @@ class JobStateStore:
                 return False
             where = [JobState.job_id == job_id, owned]
         else:
-            where = [JobState.job_id == job_id, or_(free, owned) if holder else free]
+            # A stamped write needs its own stamp even over a finished row: a
+            # superseded run must not overwrite its replacement's result.
+            mine = JobState.admission["started_at"].as_string() == holder
+            where = [JobState.job_id == job_id, mine if holder else free]
         if only_over is not None:
             where.append(JobState.service_status == only_over)
         for _ in range(3):
@@ -423,7 +426,7 @@ class JobStateStore:
                         return False
                     row = await session.get(JobState, job_id)
                     if row is not None:
-                        if row.lifecycle_state == "running":
+                        if holder or row.lifecycle_state == "running":
                             return False
                         continue  # inserted after the UPDATE looked: run it again
                     session.add(

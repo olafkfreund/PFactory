@@ -352,3 +352,9 @@ def test_grant_after_the_edit_is_saved_says_so(monkeypatch, route):
     plan = svc.get(sid).plan
     assert (plan.title, plan.description, list(plan.criteria)) != before
     assert not runs
+
+
+@pytest.mark.parametrize("route", ["approve", "reject", "discard"])
+def test_an_action_during_a_run_is_409(monkeypatch, route):
+    exc = pp.EmitInProgressError("a run holds the row")
+    assert _status(monkeypatch, route, exc) == 409

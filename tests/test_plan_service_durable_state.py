@@ -87,7 +87,7 @@ class FakeStore:
         with self._lock:
             row = self.rows.setdefault(job_id, {})
             stamp = (row.get("admission") or {}).get("started_at")
-            if row.get("service_status") == "processing" and (holder is None or holder != stamp):
+            if holder != stamp if holder else row.get("service_status") == "processing":
                 return False
             if only_over is not None and row.get("service_status") != only_over:
                 return False

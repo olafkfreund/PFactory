@@ -395,6 +395,22 @@ _JOB_STORE_CACHE: dict[str, object] = {}
 _JOB_STORE_LOCK = threading.Lock()
 
 
+def _start_row_renewal(store: Any, sid: str, stamp: str, interval: float) -> threading.Event:
+    """Renew a held row's lease until the returned event is set (#1223)."""
+    stop = threading.Event()
+
+    def _run() -> None:
+        while not stop.wait(interval):
+            try:
+                if not store.heartbeat(sid, holder=stamp):
+                    return
+            except Exception:  # noqa: BLE001 - retry on the next tick
+                logger.warning("failed to renew the held row of %s", sid, exc_info=True)
+
+    threading.Thread(target=_run, name="held-row-renew", daemon=True).start()
+    return stop
+
+
 def _holder(session_id: str) -> str | None:
     """The grant stamp this context holds on ``session_id``'s row, if any."""
     grant = _RUN_GRANT.get()
@@ -1626,6 +1642,8 @@ class PlanService:
             yield
             return
         try:
+            from server.jobstore import lease_heartbeat_interval  # noqa: PLC0415
+
             # Creates a missing row; refused while a run holds it.
             free = store.mirror_unless_running(
                 sid, service_status=session.status, tenant_id=session.tenant_id
@@ -1638,11 +1656,14 @@ class PlanService:
             ) from None
         if not grant or not grant.get("granted"):
             raise EmitInProgressError(busy)
-        token = _RUN_GRANT.set((sid, grant["admission"]["started_at"]))
+        stamp = grant["admission"]["started_at"]
+        stop = _start_row_renewal(store, sid, stamp, lease_heartbeat_interval())
+        token = _RUN_GRANT.set((sid, stamp))
         held = _HELD_ROW.set(sid)
         try:
             yield
         finally:
+            stop.set()
             _HELD_ROW.reset(held)
             try:
                 try:
@@ -2698,9 +2719,9 @@ class PlanService:
         retry invites exactly the double-click that would otherwise 400.
         """
         session = self.get(session_id)
-        if session.status == "discarded":
-            return session
-        with self._holding_row(session):
+        with self._holding_row(session):  # first: a re-run may hold a discarded plan
+            if session.status == "discarded":
+                return session
             # Captured BEFORE the mutation below — board_state() is derived from
             # status, so reading it afterwards would report "done" for every discard
             # and lose the only interesting part of the record.
@@ -3015,6 +3036,8 @@ class PlanService:
             state = StageJobState(
                 **{
                     **raw,
+                    # A copy: a poll refused at the row gate must not consume a comment.
+                    "consumed_comment_ids": list(raw.get("consumed_comment_ids", [])),
                     "approvals": [BoundApproval(**a) for a in raw.get("approvals", [])],
                 }
             )
