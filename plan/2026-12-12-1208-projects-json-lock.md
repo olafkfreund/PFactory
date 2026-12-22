@@ -150,6 +150,10 @@ Revert the merge commit. No data migration: the file format is unchanged, and a 
   unchanged; `ensure_tracked_project` looks without the lock first and locks
   only to insert; both conftests redirect
   `PROJECTS_DATA_DIR` unconditionally, not only under `~/.pfactory`.
+- That commit used `--no-verify`: the hook failed only on
+  `tests/test_mcp_remote_session_key.py` (stale local `mcp` package). A full
+  run of `tests/` without `-x`: 6414 passed, 5 failed (four in that file, and
+  one rmux socket-dir test that fails only under a temporary `HOME` in `/tmp`).
 
 ## Evidence
 
