@@ -399,6 +399,41 @@ def test_reclaim_is_idempotent_and_single_shot_under_concurrency(make_store):
     assert store.reclaim_expired() == 0
 
 
+def test_release_grant_fails_only_the_grant_that_still_owns_the_row(make_store):
+    """#1209: a cancelled caller's release must not fail a later grant of the row."""
+    store = make_store(max_concurrent=1)
+    store.upsert("j", service_status="ingested")
+    first = store.try_start("j")["admission"]["started_at"]
+    assert store.release_grant("j", "not-this-grant", error="stale") is False
+    assert store.release_grant("j", None, error="no stamp") is False
+    assert store.release_grant("j", "", error="no stamp") is False
+    assert store.get("j")["lifecycle_state"] == "running"
+
+    assert store.release_grant("j", first, error="caller cancelled") is True
+    row = store.get("j")
+    assert (row["lifecycle_state"], row["service_status"]) == ("failed", "failed")
+    assert row["error"] == "caller cancelled"
+    assert row["ended_at"] is not None
+    assert store.running_count() == 0  # the slot is free again
+
+    second = store.try_start("j")["admission"]["started_at"]
+    assert second != first
+    assert store.release_grant("j", first, error="stale") is False  # a later grant owns it
+    row = store.get("j")
+    assert row["lifecycle_state"] == "running"
+    assert row["admission"]["started_at"] == second
+
+
+def test_release_grant_ignores_a_row_that_is_not_running(make_store):
+    store = make_store()
+    store.upsert("j", service_status="ingested")
+    started = store.try_start("j")["admission"]["started_at"]
+    store.upsert("j", service_status="processed")
+    assert store.release_grant("j", started, error="late") is False
+    assert store.get("j")["service_status"] == "processed"
+    assert store.release_grant("missing", started, error="late") is False
+
+
 def test_heartbeat_only_renews_a_running_row(make_store):
     store = make_store()
     store.upsert("q", service_status="ingested")
@@ -701,3 +736,151 @@ def test_delete_removes_an_existing_row_only(make_store):
     assert store.get("j1") is None
     again = store.delete("j1")
     assert again is False
+
+
+# ── an edit writes the job row only when no run holds it (#1209) ─────────────
+
+
+def _edit_service(store):
+    backend = str(Path(__file__).parent.parent / "apps" / "backend")
+    if backend not in sys.path:
+        sys.path.insert(0, backend)
+    pytest.importorskip("pydantic")
+    from plan.service import PlanService
+
+    svc = PlanService(persist=False, job_store=store)
+    # CI sets DATABASE_URL: a shared session store would reload over what a test set.
+    svc._session_store = None
+    text = "# probe\n\n## Acceptance Criteria\n- AC#1: GET /healthz returns 200\n"
+    return svc, svc.ingest_text(text, title="Before").session_id
+
+
+def _grant_first(monkeypatch, target, name: str, store, sid: str) -> None:
+    """Another caller is granted the row just before ``target.name`` first runs."""
+    real = getattr(target, name, None)
+
+    def hooked(*args, **kwargs):
+        monkeypatch.setattr(target, name, real)
+        assert store.try_start(sid)["granted"] is True
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(target, name, hooked, raising=False)
+
+
+def test_mirror_unless_running(make_store):
+    store = make_store()
+    store.upsert("j", service_status="ingested")
+    assert store.mirror_unless_running("j", service_status="processed", tenant_id="t") is True
+    assert (store.get("j")["lifecycle_state"], store.get("j")["tenant_id"]) == ("review", "t")
+
+    store.try_start("j")
+    before = store.get("j")
+    assert store.mirror_unless_running("j", service_status="ingested") is False
+    assert store.get("j") == before
+
+    assert store.mirror_unless_running("new", service_status="ingested") is True
+    assert store.get("new")["lifecycle_state"] == "queued"
+
+
+def test_invalid_edit_writes_nothing(make_store, monkeypatch):
+    from plan.service import PlanInputError
+
+    store = make_store()
+    svc, sid = _edit_service(store)
+    svc.get(sid).status = "processed"
+    writes: list[str] = []
+    monkeypatch.setattr(
+        store, "mirror_unless_running", lambda *a, **_k: writes.append(a[0]), raising=False
+    )
+    with pytest.raises(PlanInputError):
+        svc.update_plan(sid, title="After", criteria=[{"id": "AC#1"}])
+    assert not writes
+    assert svc.get(sid).plan.title == "Before"
+
+
+def test_grant_before_the_edits_write_refuses_the_edit(make_store, monkeypatch):
+    store = make_store()
+    svc, sid = _edit_service(store)
+    from plan.service import EmitInProgressError
+
+    # Whichever write the edit makes first, another caller is granted just before it.
+    real_upsert, real_mirror = store.upsert, getattr(store, "mirror_unless_running", None)
+
+    def grant() -> None:
+        monkeypatch.setattr(store, "upsert", real_upsert)
+        monkeypatch.setattr(store, "mirror_unless_running", real_mirror, raising=False)
+        assert store.try_start(sid)["granted"] is True
+
+    monkeypatch.setattr(store, "upsert", lambda *a, **k: (grant(), real_upsert(*a, **k))[1])
+    monkeypatch.setattr(
+        store,
+        "mirror_unless_running",
+        lambda *a, **k: (grant(), real_mirror(*a, **k))[1],
+        raising=False,
+    )
+    with pytest.raises(EmitInProgressError, match="being processed"):
+        svc.update_plan(sid, title="After")
+    assert svc.get(sid).plan.title == "Before"
+    assert store.get(sid)["lifecycle_state"] == "running"
+    assert store.try_start(sid)["granted"] is False  # one pipeline
+
+
+def test_grant_after_the_edits_write_stays_running(make_store, monkeypatch):
+    store = make_store()
+    svc, sid = _edit_service(store)
+    _grant_first(monkeypatch, svc, "_upsert_session", store, sid)
+    svc.update_plan(sid, title="After")
+    assert svc.get(sid).plan.title == "After"
+    assert store.get(sid)["lifecycle_state"] == "running"
+    assert store.try_start(sid)["granted"] is False
+
+
+def test_edit_goes_through_when_the_row_cannot_be_written(make_store, monkeypatch):
+    store = make_store()
+    svc, sid = _edit_service(store)
+
+    def boom(*_args, **_kwargs):
+        raise OSError("job store unreachable")
+
+    monkeypatch.setattr(store, "mirror_unless_running", boom, raising=False)
+    svc.update_plan(sid, title="After")
+    assert svc.get(sid).plan.title == "After"
+
+
+@pytest.mark.parametrize("reloaded", [True, False])
+def test_stale_edit_puts_the_job_status_back(make_store, monkeypatch, reloaded):
+    store = make_store()
+    svc, sid = _edit_service(store)
+    from plan.service import StaleSessionError
+
+    session = svc.get(sid)
+    session.status = "processed"
+    store.upsert(sid, service_status="processed")
+
+    def stale(copy):
+        if reloaded:
+            svc._sessions[sid] = copy.model_copy(update={"status": "processed"})
+        raise StaleSessionError("changed elsewhere")
+
+    monkeypatch.setattr(svc, "_upsert_session", stale)
+    with pytest.raises(StaleSessionError):
+        svc.update_plan(sid, title="After")
+    assert store.get(sid)["service_status"] == "processed"
+    assert (sid in svc._sessions) is reloaded  # an unreloaded copy holds the refused edit
+
+
+def test_stale_edit_rollback_leaves_a_newer_status_alone(make_store, monkeypatch):
+    """The rollback undoes only the edit's own write (#1209)."""
+    store = make_store()
+    svc, sid = _edit_service(store)
+    from plan.service import StaleSessionError
+
+    def stale(copy):
+        svc._sessions[sid] = copy.model_copy()  # reloaded, still `ingested`
+        store.upsert(sid, service_status="failed")  # a grant ended meanwhile
+        raise StaleSessionError("changed elsewhere")
+
+    monkeypatch.setattr(svc, "_upsert_session", stale)
+    with pytest.raises(StaleSessionError):
+        svc.update_plan(sid, title="After")
+    assert store.get(sid)["service_status"] == "failed"

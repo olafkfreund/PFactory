@@ -41,6 +41,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import bindparam, case, delete as sa_delete, func, select, text, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -335,6 +336,76 @@ class JobStateStore:
             await session.refresh(row)
             return _to_dict(row)
 
+    def mirror_unless_running(  # noqa: PLR0913 - the columns upsert takes
+        self,
+        job_id: str,
+        *,
+        service_status: str,
+        correlation_key: str | int | None = None,
+        usage: dict[str, Any] | None = None,
+        artifacts: list[dict[str, Any]] | None = None,
+        tenant_id: str | None = None,
+        only_over: str | None = None,
+    ) -> bool:
+        """Write (or create) a job's row unless a run holds it (#1209).
+
+        False, with nothing written, when the row is ``running``. The check and
+        the write are one UPDATE, so a grant cannot land between them.
+        ``only_over`` writes only while the row still has that service status,
+        and never creates one: for undoing the caller's own earlier write.
+        """
+        values: dict[str, Any] = {
+            "service_status": service_status,
+            "lifecycle_state": lifecycle_state_for(service_status),
+        }
+        optional = {
+            "correlation_key": None if correlation_key is None else str(correlation_key),
+            "usage": usage,
+            "artifacts": artifacts,
+            "tenant_id": tenant_id,
+        }
+        values |= {k: v for k, v in optional.items() if v is not None}
+        return bool(self._run(self._mirror_unless_running_async(job_id, values, only_over)))
+
+    async def _mirror_unless_running_async(
+        self, job_id: str, values: dict[str, Any], only_over: str | None
+    ) -> bool:
+        where = [JobState.job_id == job_id, JobState.lifecycle_state != "running"]
+        if only_over is not None:
+            where.append(JobState.service_status == only_over)
+        for _ in range(3):
+            try:
+                async with self._sessionmaker() as session, session.begin():
+                    res = await session.execute(
+                        update(JobState)
+                        .where(*where)
+                        .values(**values)
+                        .execution_options(synchronize_session=False)
+                    )
+                    if _rowcount(res):
+                        return True
+                    if only_over is not None:
+                        return False
+                    row = await session.get(JobState, job_id)
+                    if row is not None:
+                        if row.lifecycle_state == "running":
+                            return False
+                        continue  # inserted after the UPDATE looked: run it again
+                    session.add(
+                        JobState(
+                            job_id=job_id,
+                            schema_version=JOB_STATE_SCHEMA_VERSION,
+                            service="pfactory",
+                            kind="plan",
+                            attempt=1,
+                            **values,
+                        )
+                    )
+                return True
+            except IntegrityError:  # another writer inserted it first
+                continue
+        raise RuntimeError(f"job_states row {job_id!r} kept changing; not written")
+
     def get(self, job_id: str) -> dict[str, Any] | None:
         """Return a job's row as a dict, or ``None`` if absent."""
         return self._run(self._get_async(job_id))
@@ -376,6 +447,38 @@ class JobStateStore:
     def _lease_deadline(self, ttl_seconds: int | None = None) -> datetime:
         ttl = lease_ttl_seconds() if ttl_seconds is None else ttl_seconds
         return _now() + timedelta(seconds=ttl)
+
+    def release_grant(self, job_id: str, started_at: str | None, *, error: str) -> bool:
+        """Fail ``job_id`` only while the grant stamped ``started_at`` still owns it (#1209).
+
+        For a caller cancelled before it saw its grant. False when the row is no
+        longer ``running``, when a later grant has replaced
+        ``admission.started_at`` (that row is someone else's run), or when
+        ``started_at`` is empty.
+        """
+        return bool(self._run(self._release_grant_async(job_id, started_at, error)))
+
+    async def _release_grant_async(self, job_id: str, started_at: str | None, error: str) -> bool:
+        if not started_at:  # no grant to match: never release on a missing stamp
+            return False
+        async with self._sessionmaker() as session, session.begin():
+            res = await session.execute(
+                update(JobState)
+                .where(
+                    JobState.job_id == job_id,
+                    JobState.lifecycle_state == "running",
+                    JobState.admission["started_at"].as_string() == started_at,
+                )
+                .values(
+                    service_status="failed",
+                    lifecycle_state="failed",
+                    error=error,
+                    ended_at=_now(),
+                    lease_expires_at=None,
+                )
+                .execution_options(synchronize_session=False)
+            )
+            return _rowcount(res) > 0
 
     def heartbeat(self, job_id: str, *, ttl_seconds: int | None = None) -> bool:
         """Renew ``job_id``'s lease; True when a ``running`` row was renewed.

@@ -121,3 +121,11 @@ def test_the_service_sweep_skips_orphans_when_the_session_list_failed(store):
     svc.discard_stale_ingested(7 * _DAY, now=datetime.now(UTC) + timedelta(days=8))
 
     assert store.get("maybe-live")["lifecycle_state"] == "queued"
+
+
+def test_a_row_recreated_by_an_edit_of_a_deleted_session_is_ended(store):
+    """#1209: the edit's write creates a missing row; with no session it is an orphan."""
+    assert store.mirror_unless_running("deleted-mid-edit", service_status="ingested") is True
+
+    assert store.end_orphaned_queued(_cutoff(1), set()) == 1
+    assert store.get("deleted-mid-edit")["service_status"] == "discarded"
