@@ -33,8 +33,9 @@ does in that mode.
   nothing, create no issue and send no handoff.
 - **O4.** A run asked for while emit is in progress is refused, and the emit
   completes and records what it created.
-- **O5.** Every refused caller gets a visible refusal that says to retry, or
-  retries by itself.
+- **O5.** No refusal is silently dropped: every refused caller receives the
+  refusal or retries by itself, and these changes add no new way to lose a first
+  stage bootstrap.
 
 ## Affected users and systems
 

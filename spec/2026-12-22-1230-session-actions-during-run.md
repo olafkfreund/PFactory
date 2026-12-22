@@ -23,6 +23,12 @@ holds it no run is granted.
 For emit the hold is entered before anything is read for use, so the refusal
 comes before the first issue, document upload, completion event or handoff.
 
+One exception, in one helper used by all four: a session with
+`issue_stage_requested`, no `stage_state` and no `review` takes no hold. Its
+first bootstrap is running or about to; the poller only retries a bootstrap
+that already saved `stage_state`, so a hold taken then could drop it for good.
+All four methods refuse such a session anyway (400, nothing written).
+
 Re-entrancy and ordering:
 
 - The private `_emit` and `_emit_contract` take no hold. The staged handoff
@@ -42,8 +48,8 @@ What a refused caller sees:
 | `/waive`, `/access/approve` routes | `EmitInProgressError` would map to 400 | add it to the 409 clause |
 | `/emit`, `/emit-contract` routes, MCP proxy | 409 | none |
 | MCP `get_task_contract` (dry emit-contract) | would report a generic build failure | return the retry message |
-| agent tool `plan_emit` | reports `HTTP 409` | none |
-| `access_cli` | raises on the HTTP error | none |
+| agent tool `plan_emit` | reports `Plan emit HTTP 409`, without the retry text | none: visible |
+| `access_cli` | raises on the HTTP error, without the retry text | none: visible |
 | stage poller | logs at debug, keeps the state, retries next tick | none |
 | portal | shows the error response | none |
 
@@ -84,6 +90,18 @@ Stores:
   other plans' runs wait. Confirmed with cap 1.
 - During an emit the row reads `running` / `processing`, so approve, reject,
   discard, edit, waive and access approval also answer 409. Intended.
+- The hold lasts while its lease is renewed. A database outage longer than the
+  lease stops the renewal and does not stop the emit: a run can then be granted,
+  and the next save of the emit conflicts. Runs and approve hold the row the same
+  way; stopping work on lease loss is left to a follow-up.
+- A first stage bootstrap refused for another reason (the emit lock, or an
+  approve or discard holding the row) is still not retried by the poller. That
+  predates this change; follow-up.
+- The synchronous `process` call takes no grant, so an action can take the row
+  after its check. No server route or tool uses it (`agent_api.plan_process` has
+  no caller outside tests); unchanged.
+- `_emit_lock` may store a session row the shared store is missing before the
+  hold is tried. That restores state and is not a change to the plan.
 - A process killed during an emit leaves the row `running` until the lease
   lapses, then it is reclaimed as `failed`. Issue numbers are saved as they are
   created, so the existing resume still works.
@@ -98,6 +116,7 @@ Stores:
   unchanged session, no created issue, and a run that completes.
 - O4: a test that gates the issue creation of a live emit, asks for a run, and
   expects the refusal; then the emit succeeds and a second emit creates nothing.
-- O5: route tests for 409 on waive and access approval, and a test of the MCP
-  tool's message. The poller's retry is covered by the existing
-  `EmitInProgressError` handling and its tests.
+- O5: route tests for 409 on waive and access approval, a test of the MCP
+  tool's message, and a test that the four actions on a staged session before its
+  first bootstrap never take the row. The poller's retry is covered by the
+  existing `EmitInProgressError` handling and its tests.

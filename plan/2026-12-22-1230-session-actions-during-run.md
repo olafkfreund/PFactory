@@ -30,6 +30,10 @@ run they raise `EmitInProgressError` and change nothing; while one is applied no
 run is granted. No schema change. The manager does every step: they are
 sequential, so none is handed off.
 
+One exception: a session with `issue_stage_requested`, no `stage_state` and no
+`review` takes no hold, because a hold then could drop its first bootstrap (the
+poller retries only one that saved `stage_state`). All four refuse it anyway.
+
 Decided: no refusal without a job store (same as approve); a held live emit
 counts against the concurrency cap; readiness re-gate and the downstream outcome
 callback are not changed here (follow-up issue, see Post-merge); no new retry for
@@ -43,18 +47,29 @@ automatic callers.
 | O2 an access approval during a run answers 409 and changes nothing | step 1 test, step 2 route test | pre-merge |
 | O3 emit and emit-contract during a run answer 409, create and send nothing | step 1 test, existing emit route tests | pre-merge |
 | O4 a run asked for during an emit is refused and the emit completes | step 1 test | pre-merge |
-| O5 every refused caller sees it or retries | step 2 tests | pre-merge |
+| O5 no refusal is silently dropped, no new way to lose a first bootstrap | step 1 bootstrap test, step 2 tests | pre-merge |
 
 ## Steps
 
 1. `apps/backend/plan/service.py`, tests first in
    `tests/test_plan_row_writes_during_run.py`.
+   - Next to `_holding_row` (about line 1630), add:
+
+     ```python
+     def _holding_for_action(self, session: PlanSession) -> AbstractContextManager[None]:
+         """The row hold, except before a first stage bootstrap has saved (#1230)."""
+         if session.issue_stage_requested and not session.stage_state and session.review is None:
+             return nullcontext()  # every action refuses it; keep the row for bootstrap
+         return self._holding_row(session)
+     ```
+
+     The four methods below use it, not `_holding_row` directly.
    - `waive` (about line 2689): after `session = self.get(session_id)`, run the
-     rest up to the return inside `with self._holding_row(session):`.
+     rest up to the return inside `with self._holding_for_action(session):`.
    - `approve_access` (about line 3828): the same, around the lookup of the
      requirement, the curation and `_save`.
    - `emit` (about line 2957):
-     `with self._emit_lock(session_id, live=live), self._holding_row(self.get(session_id)):`.
+     `with self._emit_lock(session_id, live=live), self._holding_for_action(self.get(session_id)):`.
      The existing `current = self.get(session_id)` inside stays: it is the read
      after the hold.
    - `emit_contract` (about line 2975): the same shape, with
@@ -77,6 +92,9 @@ automatic callers.
      fresh `_Gh` creates nothing.
    - live emit-contract with a fake `http`, during a run: refused, the fake was
      never called.
+   - a staged session ingested and not yet bootstrapped: each of the four raises
+     a `PlanServiceError` that is not `EmitInProgressError`, and
+     `store.try_start` is never called.
    - one test per action that no run is granted while it is applied, following
      `test_no_run_is_granted_while_an_action_is_being_applied` (line 277), if the
      two tests above do not already cover it.
@@ -118,8 +136,10 @@ automatic callers.
 
 ## Post-merge
 
-1. File one issue: the readiness re-gate (`re_gate`) and the downstream outcome
-   callback (`record_downstream`) also save the session without the hold.
+1. File one follow-up issue: the readiness re-gate (`re_gate`) and the
+   downstream outcome callback (`record_downstream`) save without the hold; a
+   first stage bootstrap refused by the emit lock or another hold is not retried
+   by the poller; a lost row lease does not stop the holder.
 
 ## Tests
 
@@ -150,3 +170,9 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- codex r1: 4 findings
+- codex r1 F1 [blocker] a refusal before the first `bootstrap_pending` save drops that bootstrap => fixed (step 1: no hold on such a session; the older lock and hold paths deferred to the follow-up in Post-merge)
+- codex r1 F2 [blocker] the synchronous `process` takes no grant, so an emit can overlap it => rejected: no server route or tool calls it (`agent_api.plan_process` has only test callers) and approve, reject and discard have the same property; recorded in the spec risks
+- codex r1 F3 [medium] the agent tool and the access CLI do not show the retry text => fixed (O5 reworded: the refusal is visible; spec caller table corrected)
+- codex r1 F4 [medium] a lost lease does not stop an emit in flight => fixed (guarantee stated in the spec risks; stopping on loss is in the Post-merge follow-up)
