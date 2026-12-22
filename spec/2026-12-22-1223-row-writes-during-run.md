@@ -8,64 +8,64 @@ intent: intent/2026-12-22-1223-row-writes-during-run.md
 
 ## Design
 
-1. One rule, in the store. `JobStateStore.mirror_unless_running` (#1214) also
-   takes `result`, `error` and `holder`, stamps `ended_at` for a terminal status
-   as `upsert` does, and first reclaims expired leases (`_reclaim_on`), so a dead
-   owner's row is not "held". It writes a `running` row only when
-   `admission.started_at == holder`, and without a holder it never writes a
-   status that maps to `running` (only `try_start` creates a running row, so
-   there is no leaseless, ownerless one). `heartbeat` takes the same `holder`, so
-   a superseded run cannot keep the newer grant's lease alive.
-2. The holder is the grant stamp. `try_start` returns `admission.started_at`
-   (already what `release_grant` matches). `_durable_admit` puts
-   `(session_id, started_at)` in a `ContextVar` around the run; `to_thread`
-   carries it into `process()`. A run whose lease lapsed and was re-granted
-   holds a different stamp and cannot move the newer run's row.
-3. `PlanService._mirror` uses that conditional write. This covers the stage
-   machine and every other `_save` caller (waive, access approval, emit). The
-   stage machine never holds a row of its own: it saves before and after the
-   run it starts, so its writes never move a `running` row. The fallback
-   "failed" write in `_durable_admit` uses the same conditional write.
-4. `approve`, `reject`, `discard`: (a) refuse with `EmitInProgressError` when the
-   row is `running` (after `reclaim_expired`), or when a configured store cannot
-   be read or written (fail closed: nothing shows that no run holds it); (b) do the work on a deep copy, so
-   a validation error changes nothing; (c) gate with the conditional write of the
-   new status, atomically; (d) only then apply to the session and save
-   without writing the row again, and notify only after that save succeeded; a lost session CAS undoes the row write with
-   `only_over`, as the edit does. Routes map the error to 409.
-5. `approve(_save=False)` (stage poller's in-memory approval) writes nothing and
-   keeps its behaviour; its later `_save` is covered by (3).
-6. `process()` called by a caller that holds no grant (`plan/agent_api.py`)
-   is refused while the row is running. Not atomic against a later grant: that
-   path has no production caller (the MCP tools go over HTTP, #694).
+1. `JobStateStore.mirror_unless_running` (#1214) also takes `result`, `error`
+   and `holder`, stamps `ended_at` and a failed reason as `upsert` does, and
+   first reclaims expired leases (`_reclaim_on`). It writes a `running` row only
+   when `admission.started_at == holder`. A status that maps to `running` is
+   written ONLY over an existing running row with that stamp: never inserted,
+   never over a row that was reclaimed. `heartbeat` takes the same `holder`.
+2. The holder is the grant stamp `try_start` returns (already what
+   `release_grant` matches). `_durable_admit` puts `(session_id, started_at)` in
+   a `ContextVar` around the run; `to_thread` carries it into `process()`.
+3. `PlanService._mirror` uses that conditional write, which covers the stage
+   machine and every other `_save` caller. The stage machine never holds a row:
+   it saves before and after the run it starts. The fallback "failed" write in
+   `_durable_admit` uses it too.
+4. `approve`, `reject`, `discard` hold the row while they act. They write the
+   current status (creates a missing row; refused if running), then call
+   `try_start(job_id, capped=False)` and set the `ContextVar` to that stamp. So
+   the gate is admission's own lock: no run can be granted until the action's
+   `_save` writes the final status, and an action during a run is refused with
+   `EmitInProgressError` (routes: 409). If the body raises, the prior (or the
+   reloaded winner's) status is written back. `notify_completion` runs after the
+   save succeeded. A process that dies in between leaves a leased row that
+   expires like any run's.
+5. Fail closed for those three: a store error, or `DATABASE_URL` set with a
+   shared session store but no job store attached (boot readiness failed),
+   answers 409.
+6. `approve(_save=False)` (stage poller) holds nothing; its later `_save` is
+   covered by (3).
+7. `process()` called with no grant (`plan/agent_api.py`, no production caller,
+   #694) is refused while the row is running; not atomic against a later grant.
 
 ## Alternatives rejected
 
-- Cancel then discard: there is no safe cancel. The pipeline runs in a thread
-  that outlives a cancelled caller (#1168).
-- Gate only the four callers in the issue: leaves waive, access approval and emit
-  able to free a running row.
-- Refuse stage polls during a run with 409: not needed for the row; the session
-  compare-and-set already stops one side overwriting the other.
+- Cancel then discard: no safe cancel. The pipeline runs in a thread that
+  outlives a cancelled caller (#1168).
+- A single conditional write as the gate (#1214's shape): a grant can land
+  between it and the session save, so a discard completes while a run starts.
+- Gate only the four callers in the issue: waive, access approval and emit would
+  still free a running row.
 
 ## Risks
 
-- A non-run writer can no longer end a `running` row. Exit paths: the run ends,
-  or its lease expires (both `try_start` and this write reclaim it).
+- A non-holder can no longer end a `running` row. It ends with its run or action,
+  or when its lease expires.
 - A `running` row with no lease (not created by `try_start`) is treated as held,
-  as #1214 already does for edits.
-- With the job store unreachable, approve, reject and discard answer 409; the
-  edit and other saves stay best-effort as before.
-- A lease that lapses under a live worker (event loop starved past the TTL) lets
-  a second grant run beside it, as since #300. This change only stops the old
-  run moving or renewing the new grant; it does not stop its thread.
+  as #1214 does for edits.
+- A lease that lapses under a live thread lets a second grant run beside it, as
+  since #300. The old thread can no longer move or renew the new grant.
+- The action's claim overwrites `admission.started_at` of the last run.
+- With the job store down, approve, reject and discard answer 409.
+- The edit keeps #1214's single-write gate and its narrow window (not in scope).
 
 ## Verification
 
-- O1, O2: per action, a forced interleaving on the real `JobStateStore`:
-  second `process_async` is refused; session unchanged. Red before the fix.
-- O3: same shape for a stage-machine save, a superseded run (write and
-  heartbeat), a holderless `reviewing` save, a grant landing between the early
-  check and the gate, a store failure, and a lost session CAS (no event).
+- O1, O2: per action, on the real `JobStateStore`: an action while a run is
+  parked, and a `process_async` attempted while an action is parked mid-save.
+  One grant, session unchanged. Red before the fix.
+- O3: stage-machine save during a run, superseded run (write and heartbeat),
+  holderless and after-reclaim `reviewing` writes, unattached job store, store
+  error, lost session CAS (row restored, no event).
 - O4: expired-lease row plus each action succeeds; finished plan plus each action
   succeeds and the row carries the right lifecycle state.

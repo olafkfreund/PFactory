@@ -31,7 +31,8 @@ dependencies: []
 Decisions (from the spec): approve, reject and discard during a run are refused
 with 409 and change nothing (no cancel: the run's thread cannot be stopped). The
 holder of a running row is the grant whose `admission.started_at` it carries;
-every other write leaves a running row alone; an expired lease is not a holder.
+every other write leaves a running row alone. Approve, reject and discard take
+that same grant (uncapped) while they act, so admission cannot interleave.
 
 ## Done when
 
@@ -50,23 +51,24 @@ every other write leaves a running row alone; an expired lease is not a holder.
    the external runner, acts, then calls `process_async` again and counts grants
    → verify red on the unfixed code.
    Deps: none. Traps: temporary HOME; at most 6 workers. Skills: none.
-2. apps/web-server/server/jobstore/store.py `mirror_unless_running`: add `result`,
-   `error`, `holder`; `ended_at`/failed reason for terminal states; `_reclaim_on`
-   first; `where lifecycle_state != 'running' OR admission.started_at == holder`;
-   no holderless write of a running status; `heartbeat(holder=...)`
-   → verify by tests/test_jobstore_state.py.
+2. apps/web-server/server/jobstore/store.py: `mirror_unless_running` takes
+   `result`, `error`, `holder`; `ended_at` and failed reason; `_reclaim_on`
+   first; `where not running OR admission.started_at == holder`; a running status
+   only over a running row with that stamp, never inserted. `try_start(capped=)`,
+   `heartbeat(holder=)` → verify by tests/test_jobstore_state.py.
    Deps: 1. Traps: SQLite and PostgreSQL JSON comparison. Skills: none.
 3. apps/backend/plan/service.py: `_RUN_GRANT` ContextVar set in
-   `_durable_admit._run`; `_mirror` and the fallback failed write use
+   `_durable_admit`; `_mirror` and the fallback failed write use
    `mirror_unless_running(holder=...)`; `_renew_lease` passes the stamp;
-   `process()` without a grant refuses a running row → verify by the step 1 stage and
+   `process()` without a grant refuses a running row → verify by the stage and
    superseded tests; update the fake stores.
    Deps: 2. Traps: `_mirror` stays best-effort and never raises. Skills: none.
-4. service.py `approve`/`reject`/`discard` per spec design 4 (`_save=False`
-   unchanged; fail closed on a store error; `notify_completion` after the save; a refused approve does not persist a refreshed readiness verdict;
-   a failed one does, through the same gate); plan_pipeline.py maps
-   `EmitInProgressError` to 409 on the three routes → verify by the whole new
-   test file and tests/test_plan_routes_conflict.py.
+4. service.py `_holding_row` context manager used by `approve` (only when it
+   saves), `reject`, `discard`: claim, act, `_save` releases; restore on error;
+   fail closed; `notify_completion` after the save; approve's readiness refresh
+   does not save before the final save. plan_pipeline.py maps
+   `EmitInProgressError` to 409 on the three routes → verify by the new test file
+   and tests/test_plan_routes_conflict.py.
    Deps: 3. Traps: `EmitInProgressError` subclasses `PlanServiceError`, so catch
    it first. Skills: none.
 5. CHANGELOG.md: one line under Unreleased. Deps: 4. Traps: none. Skills: none.
@@ -95,3 +97,7 @@ None yet.
 - codex r1 F3 [blocker] a mirror can create an ownerless running row => fixed (store refuses a holderless running status, step 2)
 - codex r1 F4 [blocker] unavailable store lets an action succeed during a run => fixed (approve/reject/discard fail closed, step 4)
 - codex r1 F5 [blocker] losing action publishes completion => fixed (notify after the save, step 4); rejected: ambiguous only_over, the undo writes the reloaded winner's status
+- codex r2: 3 findings
+- codex r2 F1 [blocker] a grant can land between the row write and the session save => fixed (action holds the row via try_start, step 4)
+- codex r2 F2 [blocker] a stamped running-status write can create a leaseless row => fixed (running only over the live grant, step 2)
+- codex r2 F3 [blocker] unready job store reads as no store => fixed (fail closed, step 4)
