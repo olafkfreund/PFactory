@@ -626,6 +626,7 @@ async def process(
     # /api/health and other sessions keep being served while this runs. Behaviour
     # and return are unchanged — we still await the offloaded call.
     await _guard_session(session_id, request, db)
+    saved = ""  # says in a later 409 that the edit itself is in (#1209)
     try:
         # Edit-then-rerun is ONE call so the two cannot separate: a plan is never
         # left edited-but-unreviewed, and the review returned always describes
@@ -648,8 +649,12 @@ async def process(
                 description=updates.description,
                 criteria=updates.criteria,
             )
+            saved = "the edit was saved; "
         return _session_dict(await SERVICE.process_async(session_id))
-    except StaleSessionError as exc:  # another replica changed the session (#758)
+    # Stale: another replica changed the session (#758). In progress: it is already running (#1209).
+    except EmitInProgressError as exc:
+        raise HTTPException(status_code=409, detail=saved + client_error(exc)) from exc
+    except StaleSessionError as exc:
         raise HTTPException(status_code=409, detail=client_error(exc)) from exc
     except ArtifactSessionError as exc:
         raise HTTPException(status_code=409, detail=client_error(exc)) from exc
@@ -688,17 +693,22 @@ async def apply_suggestions(
 ) -> dict[str, Any]:
     """Apply accepted suggestions and (by default) re-run the pipeline (#701)."""
     await _guard_session(session_id, request, db)
+    saved = ""
     try:
         service = cast(PlanService, SERVICE)
         _, applied = service.apply_suggestions(
             session_id,
             [{"id": a.id, "replacement": a.replacement} for a in body.accepted],
         )
+        saved = "the edit was saved; "
         if body.reprocess:
             session = await service.process_async(session_id)
         else:
             session = service.get(session_id)
-    except StaleSessionError as exc:  # another replica changed the session (#758)
+    # Stale: another replica changed the session (#758). In progress: it is already running (#1209).
+    except EmitInProgressError as exc:
+        raise HTTPException(status_code=409, detail=saved + client_error(exc)) from exc
+    except StaleSessionError as exc:
         raise HTTPException(status_code=409, detail=client_error(exc)) from exc
     except ArtifactSessionError as exc:
         raise HTTPException(status_code=409, detail=client_error(exc)) from exc
