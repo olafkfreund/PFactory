@@ -1,0 +1,88 @@
+---
+status: draft
+issue: 1223
+spec: spec/2026-12-22-1223-row-writes-during-run.md
+tiers:
+  1: "heavy — concurrency: the failing tests that define the invariant"
+  2: "heavy — concurrency: the atomic write in the store"
+  3: "heavy — concurrency: run identity and the shared mirror"
+  4: "heavy — concurrency: approve/reject/discard gate and routes"
+  5: "light — changelog line"
+reviewers:
+  - codex   # plan review
+  - codex   # diff review
+files:
+  - intent/2026-12-22-1223-row-writes-during-run.md
+  - spec/2026-12-22-1223-row-writes-during-run.md
+  - plan/2026-12-22-1223-row-writes-during-run.md
+  - apps/web-server/server/jobstore/store.py
+  - apps/backend/plan/service.py
+  - apps/web-server/server/routes/plan_pipeline.py
+  - tests/test_plan_row_writes_during_run.py
+  - tests/test_plan_service_durable_state.py   # FakeStore follows the store signature
+  - tests/test_plan_orphan_sweep.py            # same, if its fake needs it
+  - tests/test_plan_routes_conflict.py
+  - CHANGELOG.md
+dependencies: []
+---
+
+# Plan: no writer but the run moves a running row (#1223)
+
+Decisions (from the spec): approve, reject and discard during a run are refused
+with 409 and change nothing (no cancel: the run's thread cannot be stopped). The
+holder of a running row is the grant whose `admission.started_at` it carries;
+every other write leaves a running row alone; an expired lease is not a holder.
+
+## Done when
+
+| Outcome | Proven by | When |
+|---|---|---|
+| O1 approve/reject during a run: 409, nothing changed | tests/test_plan_row_writes_during_run.py, route test | pre-merge |
+| O2 discard during a run: 409, nothing changed | same | pre-merge |
+| O3 only the granted run moves a running row | stage-save and superseded-run tests | pre-merge |
+| O4 crashed and finished runs can still be acted on | expired-lease and finished-plan tests | pre-merge |
+
+## Steps
+
+1. tests/test_plan_row_writes_during_run.py: real `JobStateStore` (SQLite, set up as
+   in tests/test_jobstore_state.py), one test per action (approve, reject,
+   discard, stage-style `_save`) that runs `process_async`, parks the pipeline in
+   the external runner, acts, then calls `process_async` again and counts grants
+   → verify red on the unfixed code.
+   Deps: none. Traps: temporary HOME; at most 6 workers. Skills: none.
+2. apps/web-server/server/jobstore/store.py `mirror_unless_running`: add `result`,
+   `error`, `holder`; `ended_at`/failed reason for terminal states; `_reclaim_on`
+   first; `where lifecycle_state != 'running' OR admission.started_at == holder`
+   → verify by tests/test_jobstore_state.py.
+   Deps: 1. Traps: SQLite and PostgreSQL JSON comparison. Skills: none.
+3. apps/backend/plan/service.py: `_RUN_GRANT` ContextVar set in
+   `_durable_admit._run`; `_mirror` and the fallback failed write use
+   `mirror_unless_running(holder=...)` → verify by the step 1 stage and
+   superseded tests; update the fake stores.
+   Deps: 2. Traps: `_mirror` stays best-effort and never raises. Skills: none.
+4. service.py `approve`/`reject`/`discard` per spec design 4 (`_save=False`
+   unchanged; a refused approve does not persist a refreshed readiness verdict;
+   a failed one does, through the same gate); plan_pipeline.py maps
+   `EmitInProgressError` to 409 on the three routes → verify by the whole new
+   test file and tests/test_plan_routes_conflict.py.
+   Deps: 3. Traps: `EmitInProgressError` subclasses `PlanServiceError`, so catch
+   it first. Skills: none.
+5. CHANGELOG.md: one line under Unreleased. Deps: 4. Traps: none. Skills: none.
+
+## Tests
+
+`HOME=$(mktemp -d) pytest tests/test_plan_*.py tests/test_jobstore_state.py -n 6`
+on SQLite; tests/postgres/test_jobstore_for_update.py on a local PostgreSQL;
+ruff check, ruff format --check, scripts/ratchet_lint.py.
+
+## Rollback
+
+Revert the merge commit. No schema or data change.
+
+## Deviations
+
+None yet.
+
+## Evidence
+
+## Review triage
