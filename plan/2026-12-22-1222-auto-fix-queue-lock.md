@@ -199,7 +199,12 @@ None yet.
 
 ## Evidence
 
-None yet.
+- 1 red: `pytest tests/test_projects_json_lock.py -q` on the unchanged code → `test_two_queue_edits` failed (one edit lost) and `test_a_missing_expected_item_writes_nothing` failed (no `expected` yet)
+- 2 red: same run → `test_tracker_writes_only_an_unchanged_item[True-True]` and `[True-False]` failed
+- 1, 2: touched files listed under Tests → 49 passed, 1 failed (`test_terminal_buffer_falls_back_to_home_not_cwd`, which fails the same way on unchanged `origin/dev` with this file selection)
+- 1, 2: `pytest tests/ apps/web-server/tests/ -m "not slow" -n 6` → 6891 passed, 2 failed, 53 skipped: `test_multi_arch_buildable` (registry 401 on a local image pull) and `test_never_returns_slash_tmp` (also fails on unchanged `origin/dev`)
+- 1, 2: `scripts/ratchet_lint.py --base origin/dev` → PASSED, no new ruff or mypy violations
+- 3: one line under `CHANGELOG.md` `## Unreleased` → `### Bug Fixes`
 
 ## Review triage
 
@@ -209,3 +214,4 @@ None yet.
 - codex r1 F3 the reason given for the unconditional second start write was too strong => fixed (plan/2026-12-22-1222-auto-fix-queue-lock.md)
 - codex r2: 1 finding
 - codex r2 F1 the spec still said the runner had already acted at the provider => fixed (spec/2026-12-22-1222-auto-fix-queue-lock.md)
+- codex (diff): not obtained (left to the manager; the implementer is a subagent, which does not run second-opinion)
