@@ -144,6 +144,12 @@ Revert the merge commit. No data migration: the file format is unchanged, and a 
 - Step 1: in `initialize_project` the entry is updated in place inside the block (`projects[project_id][...]`); the earlier `project_data` local is gone.
 - Step 1: the `ensure_tracked_project` no-rewrite test lives in `tests/test_projects_json_lock.py`, not in `apps/web-server/tests/test_ensure_tracked_project.py`: that file's helpers are untyped, and a typed test calling them adds a mypy error under the ratchet. The old file is unchanged.
 - Diff review: the two test files that still replaced `save_projects` by name had those replacements deleted (claude-diff r1 F2), and the conftest guard moved from `get_projects_file` to the settings object (F1). The guard covers `PROJECTS_DATA_DIR` only: importing the web server still creates `data.db`, `.token`, `.jwt_secret` and `logs/` in the home data directory, as on `origin/dev`.
+- Review round on 7a6a5831 (2026-12-22): `_add_project` skips the lock where
+  `fcntl` is missing, so the MCP server still imports on native Windows;
+  `updating_projects()` also writes nothing when the block leaves the registry
+  unchanged; `ensure_tracked_project` looks without the lock first and locks
+  only to insert; both conftests redirect
+  `PROJECTS_DATA_DIR` unconditionally, not only under `~/.pfactory`.
 
 ## Evidence
 

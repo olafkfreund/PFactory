@@ -9,7 +9,9 @@ changes are in the file.
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
+import sys
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -218,3 +220,29 @@ def test_no_module_resolves_the_registry_under_the_real_home() -> None:
         path = resolve()
         assert real not in path.parents, path
         assert path.parent == Path(get_settings().PROJECTS_DATA_DIR)
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        lambda: auto_fix_service.save_config("missing", {"enabled": True}),
+        lambda: auto_fix_service._set_queue("missing", []),
+    ],
+)
+def test_a_missing_project_leaves_the_registry_alone(
+    registry: Path, write: Callable[[], object]
+) -> None:
+    registry.unlink()
+    write()
+    assert not registry.exists()
+
+
+def test_add_project_works_without_fcntl(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Native Windows has no fcntl, and the MCP server imports this module at startup.
+    monkeypatch.setitem(sys.modules, "fcntl", None)
+    spec = importlib.util.spec_from_file_location("task_control_no_fcntl", task_control.__file__)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module._add_project(_ENTRY, "list", tmp_path)
+    assert json.loads((tmp_path / "projects.json").read_text())["projects"] == [_ENTRY]

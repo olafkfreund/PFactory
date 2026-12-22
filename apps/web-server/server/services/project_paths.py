@@ -14,6 +14,7 @@ edge that would recreate the cycle. ``routes.projects`` re-exports all of these
 names, so callers that still reach for them there keep working.
 """
 
+import copy
 import fcntl
 import json
 import os
@@ -71,15 +72,17 @@ def locked_projects_file(path: Path) -> Iterator[None]:
 def updating_projects() -> Iterator[dict[str, dict[str, Any]]]:
     """Load the registry under its lock; write it back when the block ends.
 
-    A block that raises writes nothing. The lock is not re-entrant and blocks
+    A block that raises or changes nothing writes nothing. The lock is not re-entrant and blocks
     the calling thread: inside the block never ``await``, and never call
     ``save_projects`` or another writer of the registry (#1208).
     """
     path = get_projects_file()
     with locked_projects_file(path):
         projects = load_projects()
+        before = copy.deepcopy(projects)
         yield projects
-        write_project_registry(path, projects)
+        if projects != before:
+            write_project_registry(path, projects)
 
 
 def write_project_registry(path: Path, projects: dict[str, dict[str, Any]]) -> None:

@@ -60,18 +60,17 @@ def pytest_ignore_collect(collection_path: Path, config: Any) -> bool | None:  #
 
 @pytest.fixture(autouse=True)
 def _projects_data_dir_off_home(tmp_path_factory, monkeypatch):
-    """No test reads or writes the real ``~/.pfactory`` data directory (#1208).
+    """No test reads or writes a real data directory, wherever it lives (#1208).
 
     Set on the settings object, so every module that resolves the registry
     (``get_projects_file`` imported by name included) lands in a temporary
-    directory. A test that points ``PROJECTS_DATA_DIR`` elsewhere keeps its own.
+    directory, also when ``APP_PROJECTS_DATA_DIR`` names a real one. A test that
+    points ``PROJECTS_DATA_DIR`` elsewhere still wins.
     """
     try:
         from server.config import get_settings  # noqa: PLC0415 - optional in backend-only runs
     except ImportError:  # backend-only environment: no web-server settings
         return
-    settings = get_settings()
-    home = Path.home() / ".pfactory"
-    current = Path(settings.PROJECTS_DATA_DIR)
-    if current == home or home in current.parents:
-        monkeypatch.setattr(settings, "PROJECTS_DATA_DIR", str(tmp_path_factory.mktemp("pfactory")))
+    monkeypatch.setattr(
+        get_settings(), "PROJECTS_DATA_DIR", str(tmp_path_factory.mktemp("pfactory"))
+    )

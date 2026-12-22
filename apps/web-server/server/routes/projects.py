@@ -266,20 +266,31 @@ def ensure_tracked_project(repo: str, org_id: str | None = None) -> str | None:
     # declared, which is one of the ways a GitLab tenant's run ended up on
     # GitHub. An unqualified reference is GitHub, exactly as before.
     provider, repo = parse_repo_ref(repo) or ("github", repo)
+
+    def _existing(projects: dict[str, dict[str, Any]]) -> str | None:
+        # Reuse an existing project registered for this repo (don't overwrite
+        # a real clone's record).
+        for pid, pdata in projects.items():
+            existing_provider = (pdata.get("settings") or {}).get("gitProvider", "github")
+            if canonical_repo_ref(pdata.get("repo"), existing_provider) == canonical_repo_ref(
+                repo, provider
+            ):
+                return pid
+        return None
+
     try:
-        # Not updating_projects(): this runs on every pipeline call and almost
-        # always finds the project, so it writes only when it inserts (#1208).
+        # This runs on every pipeline call, on the event loop, and almost always
+        # finds the project: look without the lock first (writes are atomic).
+        found = _existing(load_projects())
+        if found:
+            return found
+        # Not updating_projects(): load again under the lock, write only an insert.
         registry = project_paths.get_projects_file()
         with locked_projects_file(registry):
             projects = load_projects()
-            # Reuse an existing project registered for this repo (don't overwrite
-            # a real clone's record).
-            for pid, pdata in projects.items():
-                existing_provider = (pdata.get("settings") or {}).get("gitProvider", "github")
-                if canonical_repo_ref(pdata.get("repo"), existing_provider) == canonical_repo_ref(
-                    repo, provider
-                ):
-                    return pid
+            found = _existing(projects)
+            if found:
+                return found
             project_id = (f"{provider}-" if provider != "github" else "") + repo.replace("/", "-")
             if project_id not in projects:
                 projects[project_id] = {

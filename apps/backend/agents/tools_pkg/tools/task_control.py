@@ -39,7 +39,6 @@ shouldn't be able to drive itself recursively.
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import tempfile
@@ -49,6 +48,11 @@ from typing import Any
 
 from agents.lane_progress import derive_lane_progress
 from client_errors import client_error
+
+try:
+    import fcntl
+except ImportError:  # native Windows (scripts/start-pfactory-mcp.cmd): no flock
+    fcntl = None  # type: ignore[assignment]
 
 try:
     from claude_agent_sdk import tool
@@ -153,7 +157,8 @@ def _add_project(entry: dict[str, Any], shape: str, root: Path | None = None) ->
     # cannot import. Held from the re-read to the write, so neither side
     # overwrites what the other saved in between.
     with pf.with_suffix(".json.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        if fcntl:
+            fcntl.flock(lock, fcntl.LOCK_EX)
         try:
             if shape == "by_id":
                 # Re-read the raw dict so the web server's own entries (repo,
@@ -178,7 +183,8 @@ def _add_project(entry: dict[str, Any], shape: str, root: Path | None = None) ->
                 Path(tmp).unlink(missing_ok=True)
                 raise
         finally:
-            fcntl.flock(lock, fcntl.LOCK_UN)
+            if fcntl:
+                fcntl.flock(lock, fcntl.LOCK_UN)
 
 
 def _spec_dir(project_id: str, spec_id: str, root: Path | None = None) -> Path:
