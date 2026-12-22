@@ -20,7 +20,6 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from client_errors import client_error
 from factory_common.logsafe import sanitize_log
 from server.background.tasks import spawn
 from server.database.engine import get_db
@@ -574,7 +573,8 @@ async def plan_review_pr(
     from plan.service import SERVICE, EmitInProgressError, PlanServiceError
 
     try:
-        SERVICE.refuse_unseen("a pull request review")  # before intake saves a session
+        # before intake saves a session; SERVICE is typed `object` here
+        SERVICE.refuse_unseen("a pull request review")  # type: ignore[attr-defined]
         session = SERVICE.ingest_text(
             pr.get("body") or "",
             title=pr.get("title") or f"PR #{pr_number}",
@@ -586,8 +586,9 @@ async def plan_review_pr(
         # Render from the processed session it returns: with the shared store,
         # `session` above is an ingest-time copy that never sees the gates (#779).
         session = await SERVICE.process_async(session.session_id)
-    except EmitInProgressError as exc:  # a run holds it, or cannot be ruled out (#1223)
-        return JSONResponse(status_code=409, content={"success": False, "error": client_error(exc)})
+    except EmitInProgressError:  # a run holds it, or cannot be ruled out (#1223)
+        error = "cannot confirm no run is active; retry"
+        return JSONResponse(status_code=409, content={"success": False, "error": error})
     except (PlanServiceError, ValueError) as exc:
         # PlanServiceError's own text is curated, but the bare `ValueError` arm
         # catches whatever the whole ingest/process pipeline raises - a json
