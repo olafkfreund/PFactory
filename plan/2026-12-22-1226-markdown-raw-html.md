@@ -71,3 +71,7 @@ None yet.
 - 1: `npm run build` → exit 0
 - O1: `npx vitest run src/components/ui/MarkdownBody.test.tsx` → 9 passed
 - O2: `npx vitest run src/components/ui/MarkdownBody.test.tsx` → sanitiser test passes
+
+## Review triage
+
+- codex-diff r1: 0 findings
