@@ -1,0 +1,152 @@
+---
+status: draft
+issue: 1230
+spec: spec/2026-12-22-1230-session-actions-during-run.md
+tiers:
+  1: "heavy — concurrency: holding the row around four writers, one of them publishing issues"
+  2: "standard — error mapping in two files, with route tests"
+  3: "light — changelog line"
+reviewers:
+  - codex   # plan review: concurrency change
+  - codex   # diff review: a provider other than the implementer
+files:
+  - intent/2026-12-22-1230-session-actions-during-run.md
+  - spec/2026-12-22-1230-session-actions-during-run.md
+  - plan/2026-12-22-1230-session-actions-during-run.md
+  - apps/backend/plan/service.py
+  - apps/web-server/server/routes/plan_pipeline.py
+  - apps/web-server/server/routes/mcp_rpc.py
+  - tests/test_plan_row_writes_during_run.py
+  - tests/test_plan_routes_conflict.py
+  - CHANGELOG.md
+dependencies: []
+---
+
+# Plan: waive, access approval and emit hold the row (#1230)
+
+Waive, access approval, emit and emit-contract (dry runs included) take the
+hold that approve, reject and discard take, `PlanService._holding_row`. During a
+run they raise `EmitInProgressError` and change nothing; while one is applied no
+run is granted. No schema change. The manager does every step: they are
+sequential, so none is handed off.
+
+Decided: no refusal without a job store (same as approve); a held live emit
+counts against the concurrency cap; readiness re-gate and the downstream outcome
+callback are not changed here (follow-up issue, see Post-merge); no new retry for
+automatic callers.
+
+## Done when
+
+| Outcome | Proven by | When |
+|---|---|---|
+| O1 a waiver during a run answers 409 and changes nothing | step 1 test, step 2 route test | pre-merge |
+| O2 an access approval during a run answers 409 and changes nothing | step 1 test, step 2 route test | pre-merge |
+| O3 emit and emit-contract during a run answer 409, create and send nothing | step 1 test, existing emit route tests | pre-merge |
+| O4 a run asked for during an emit is refused and the emit completes | step 1 test | pre-merge |
+| O5 every refused caller sees it or retries | step 2 tests | pre-merge |
+
+## Steps
+
+1. `apps/backend/plan/service.py`, tests first in
+   `tests/test_plan_row_writes_during_run.py`.
+   - `waive` (about line 2689): after `session = self.get(session_id)`, run the
+     rest up to the return inside `with self._holding_row(session):`.
+   - `approve_access` (about line 3828): the same, around the lookup of the
+     requirement, the curation and `_save`.
+   - `emit` (about line 2957):
+     `with self._emit_lock(session_id, live=live), self._holding_row(self.get(session_id)):`.
+     The existing `current = self.get(session_id)` inside stays: it is the read
+     after the hold.
+   - `emit_contract` (about line 2975): the same shape, with
+     `live = not kwargs.get("dry_run", True)`.
+   - Do not add a hold to `_emit`, `_emit_contract` or `_finish_stage_handoff`.
+
+   Tests, new functions using the file's `svc`, `store`, `_processed`,
+   `_during_run` and `_setup` (leave `ACTIONS` and `AFTER` alone), with `_Gh`
+   from `tests/test_emit_resumable.py`:
+   - parametrized over waive, access approval, live emit, dry emit and dry
+     emit-contract: the action during a run raises `EmitInProgressError`, the
+     session's waivers, access approvals, emit result, contract result and issue
+     number are unchanged, `_Gh` created nothing, and the run completes. For
+     waive, first give the epic one child that covers no criterion, so
+     `ac-child-coverage` is a hard failure. For access approval, set
+     `contract_result` with one class B requirement and pass
+     `ref_exists=lambda _r: True`. For live emit, approve first.
+   - live emit gated inside `_Gh`: `process_async` raises
+     `EmitInProgressError`, the emit finishes `emitted`, and a second emit with a
+     fresh `_Gh` creates nothing.
+   - live emit-contract with a fake `http`, during a run: refused, the fake was
+     never called.
+   - one test per action that no run is granted while it is applied, following
+     `test_no_run_is_granted_while_an_action_is_being_applied` (line 277), if the
+     two tests above do not already cover it.
+
+   → verify by `pytest tests/test_plan_row_writes_during_run.py -q` (red before
+   the service change in the `shared_sessions` and `memory` variants, green
+   after), then `pytest tests -q -k "emit or waive or access or stage or contract"`.
+   Deps: none.
+   Traps: the hold fails closed, so a job-store fake without
+   `mirror_unless_running` and `try_start` now fails these four methods; fix the
+   fake in the test file and record it as a deviation. Never run against the
+   real `~/.pfactory`: use a temporary `HOME`.
+   Skills: none.
+2. Make the refusal a 409 or a retry message; tests in
+   `tests/test_plan_routes_conflict.py`.
+   - `apps/web-server/server/routes/plan_pipeline.py`, `approve_access` (about
+     line 817) and `waive` (about line 846):
+     `except StaleSessionError` becomes
+     `except (EmitInProgressError, StaleSessionError)`. It must stay above the
+     `PlanServiceError` clause, which would answer 400.
+   - `apps/web-server/server/routes/mcp_rpc.py`, `_tool_get_task_contract`
+     (about line 247): import `EmitInProgressError` and catch it with
+     `StaleSessionError`, so the tool returns the message that says to retry.
+   - Tests: extend `test_an_action_during_a_run_is_409` with `waive` and
+     `approve_access` (add their entries to the file's route table near line 60),
+     and add one test that the MCP tool's error carries the retry message.
+   → verify by `pytest tests/test_plan_routes_conflict.py -q`, red for the two
+   new routes before the change.
+   Deps: 1.
+   Traps: none.
+   Skills: none.
+3. `CHANGELOG.md`, under `## Unreleased` / `### Bug Fixes`: one line, "Waive,
+   access approval and emit answer 409 while a pipeline run holds the plan, and
+   no run starts while they are applied (#1230)".
+   → verify by `git diff --stat CHANGELOG.md`.
+   Deps: 2.
+   Traps: none.
+   Skills: none.
+
+## Post-merge
+
+1. File one issue: the readiness re-gate (`re_gate`) and the downstream outcome
+   callback (`record_downstream`) also save the session without the hold.
+
+## Tests
+
+```
+export HOME=$(mktemp -d)
+pytest tests/test_plan_row_writes_during_run.py tests/test_plan_routes_conflict.py -q
+pytest tests -q
+ROW_WRITES_TEST_DB_URL=postgresql+asyncpg://<local throwaway database> \
+  pytest tests/test_plan_row_writes_during_run.py -q
+```
+
+All pass. `tests/test_mcp_remote_session_key.py` fails locally with a stale
+installed `mcp` package; CI is the check for it.
+
+A throwaway prototype of step 1 passed the interleavings on SQLite and
+PostgreSQL, and 802 tests of the emit, waive, stage, contract and MCP files
+(the only four failures being the stale-package ones above).
+
+## Rollback
+
+Revert the commit. No data or schema change; a row held at that moment is freed
+when its lease lapses.
+
+## Deviations
+
+None yet.
+
+## Evidence
+
+## Review triage
