@@ -63,7 +63,8 @@ automatic callers.
          return self._holding_row(session)
      ```
 
-     The four methods below use it, not `_holding_row` directly.
+     Import `AbstractContextManager` from `contextlib`. The four methods below
+     use the helper, not `_holding_row` directly.
    - `waive` (about line 2689): after `session = self.get(session_id)`, run the
      rest up to the return inside `with self._holding_for_action(session):`.
    - `approve_access` (about line 3828): the same, around the lookup of the
