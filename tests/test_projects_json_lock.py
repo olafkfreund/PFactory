@@ -15,16 +15,18 @@ import sys
 import threading
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
 from agents.tools_pkg.tools import task_control
 from server.config import get_settings
 from server.routes import context as context_routes, projects as projects_routes
-from server.services import auto_fix_service, project_paths
+from server.services import auto_fix_service, delegation_tracker, project_paths
 
-Rival = Callable[[int], Callable[[], dict[str, Any]]]
+Rival = Callable[..., Callable[[], dict[str, Any]]]
 
 
 @pytest.fixture
@@ -53,13 +55,15 @@ def rival(registry: Path, monkeypatch: pytest.MonkeyPatch) -> Rival:
             }
             project_paths.write_project_registry(registry, projects)
 
-    def _arm(nth: int) -> Callable[[], dict[str, Any]]:
+    def _arm(
+        nth: int, edit: Callable[[], object] = _locked_toggle
+    ) -> Callable[[], dict[str, Any]]:
         def _read(self: Path, *a: Any, **k: Any) -> str:
             text = real_read(self, *a, **k)
             if self == registry and threading.get_ident() == main:
                 state["reads"] += 1
                 if state["reads"] == nth:
-                    state["thread"] = threading.Thread(target=_locked_toggle)
+                    state["thread"] = threading.Thread(target=edit)
                     state["thread"].start()
                     state["thread"].join(0.5)
             return text
@@ -102,12 +106,57 @@ def test_save_config(rival: Rival) -> None:
     assert "disabledPlanSources" in settings
 
 
-def test_set_queue(rival: Rival) -> None:
+def _item(number: int, **extra: Any) -> dict[str, Any]:
+    return {"issueNumber": number, "repo": "o/r", "status": "delegated", **extra}
+
+
+def test_upsert_queue_item(rival: Rival) -> None:
     finish = rival(1)
-    auto_fix_service._set_queue("p1", [{"id": "q1"}])
+    auto_fix_service._upsert_queue_item("p1", _item(1))
     settings = finish()["p1"]["settings"]
-    assert settings["autoFix"]["queue"] == [{"id": "q1"}]
+    assert settings["autoFix"]["queue"] == [_item(1)]
     assert "disabledPlanSources" in settings
+
+
+def test_two_queue_edits(rival: Rival) -> None:
+    finish = rival(1, lambda: auto_fix_service._upsert_queue_item("p1", _item(2)))
+    auto_fix_service._upsert_queue_item("p1", _item(1))
+    queue = finish()["p1"]["settings"]["autoFix"]["queue"]
+    assert sorted(q["issueNumber"] for q in queue) == [1, 2]
+
+
+def test_a_missing_expected_item_writes_nothing(registry: Path) -> None:
+    before = registry.read_bytes()
+    assert not auto_fix_service._upsert_queue_item("p1", _item(1), expected=_item(1))
+    assert registry.read_bytes() == before
+
+
+@pytest.mark.parametrize("found", [True, False])  # PR found -> in_review, else declined
+@pytest.mark.parametrize("edited", [True, False])
+def test_tracker_writes_only_an_unchanged_item(
+    registry: Path, monkeypatch: pytest.MonkeyPatch, found: bool, edited: bool
+) -> None:
+    old = _item(1, delegatedAt="2000-01-01T00:00:00+00:00")
+    auto_fix_service._upsert_queue_item("p1", old)
+    pr = SimpleNamespace(author="copilot", title="Fix #1", body="", number=7, url="u")
+
+    class Provider:
+        provider_type = "github"
+
+        async def fetch_prs(self, filters: object) -> list[Any]:
+            if edited:
+                auto_fix_service._upsert_queue_item("p1", _item(1, status="building"))
+            return [pr] if found else []
+
+    monkeypatch.setattr(auto_fix_service, "_provider_for", lambda _id: Provider())
+    emit = AsyncMock()  # the item has no specId, so the real one would send nothing
+    monkeypatch.setattr(delegation_tracker, "_emit_status", emit)
+    summary = asyncio.run(delegation_tracker.scan_delegated_tasks("p1"))
+    [stored] = auto_fix_service.get_queue("p1")
+    moved = "in_review" if found else "declined"
+    assert stored["status"] == ("building" if edited else moved)
+    assert len(summary["promoted"]) + len(summary["declined"]) == (0 if edited else 1)
+    assert [c.args[2] for c in emit.await_args_list] == ([] if edited else [moved])
 
 
 def test_a_block_that_raises_writes_nothing(registry: Path) -> None:
@@ -226,7 +275,7 @@ def test_no_module_resolves_the_registry_under_the_real_home() -> None:
     "write",
     [
         lambda: auto_fix_service.save_config("missing", {"enabled": True}),
-        lambda: auto_fix_service._set_queue("missing", []),
+        lambda: auto_fix_service._upsert_queue_item("missing", _item(1)),
     ],
 )
 def test_a_missing_project_leaves_the_registry_alone(
