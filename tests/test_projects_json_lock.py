@@ -55,9 +55,7 @@ def rival(registry: Path, monkeypatch: pytest.MonkeyPatch) -> Rival:
             }
             project_paths.write_project_registry(registry, projects)
 
-    def _arm(
-        nth: int, edit: Callable[[], object] = _locked_toggle
-    ) -> Callable[[], dict[str, Any]]:
+    def _arm(nth: int, edit: Callable[[], object] = _locked_toggle) -> Callable[[], dict[str, Any]]:
         def _read(self: Path, *a: Any, **k: Any) -> str:
             text = real_read(self, *a, **k)
             if self == registry and threading.get_ident() == main:
