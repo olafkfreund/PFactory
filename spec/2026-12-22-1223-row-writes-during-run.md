@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1223
 intent: intent/2026-12-22-1223-row-writes-during-run.md
 ---
