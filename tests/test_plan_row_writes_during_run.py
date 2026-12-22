@@ -677,6 +677,8 @@ async def test_a_run_during_a_live_emit_is_refused_and_the_emit_completes(svc):
         assert await asyncio.to_thread(gh.started.wait, 20)
         with pytest.raises(EmitInProgressError):
             await svc.process_async(sid, external_runner=lambda _p, _e: runs.append(1) or [])
+        with pytest.raises(EmitInProgressError):  # the emit holds the row: no edit either
+            svc.update_plan(sid, title="Edited during the emit")
     finally:
         gate.set()
     await emit

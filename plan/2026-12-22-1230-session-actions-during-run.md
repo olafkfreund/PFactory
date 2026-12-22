@@ -18,6 +18,7 @@ files:
   - apps/web-server/server/routes/mcp_rpc.py
   - tests/test_plan_row_writes_during_run.py
   - tests/test_plan_routes_conflict.py
+  - tests/test_service_emit_contract.py
   - CHANGELOG.md
 dependencies: []
 ---
@@ -183,6 +184,12 @@ when its lease lapses.
 - The pre-commit hook ran with a `docker` shim that reports Docker as
   unavailable: with a temporary `HOME` the Docker tests cannot log in to pull
   the private base image, so they skipped. This change touches no Docker file.
+
+- `tests/test_service_emit_contract.py`, not in the plan's file list, edits a
+  plan while its contract is emitted. With a job store that edit is now refused
+  (the spec's intended 409 during an emit), so that one test runs without a job
+  store and `tests/test_plan_row_writes_during_run.py` asserts the refusal. The
+  PostgreSQL acceptance job in CI found it; local runs had no `DATABASE_URL`.
 
 ## Evidence
 
