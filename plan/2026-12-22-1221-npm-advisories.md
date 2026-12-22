@@ -90,13 +90,14 @@ Revert the PR. No data or configuration changes.
 
 ## Deviations
 
-None yet.
+- Step 2: npm 11.19.1 also moved the `dev` key ahead of `libc` in 13 optional Rollup entries of the lockfile. No value changed. Left as generated, because the next npm install would write it again.
 
 ## Evidence
 
 - 1: `pytest tests/test_oidc_id_token_hardening.py` with authlib 1.9.12 → 9 passed
 - 1 red: `pytest web-server suite` in the dev CI run of 2026-12-22 with authlib 1.10.0 → 9 failed
 - 2: `npm ci, typecheck, build, vitest, eslint` in the pinned Node 26 image → all exit 0, 552 passed; the lockfile changed only parse5 and entities
+- 2: `vitest run MarkdownBody.test.tsx` on the old lockfile (parse5 7.3.0 in hast-util-raw) → 2 passed, so the rendering is the same before and after
 - 2 red: `test_frontend_lockfile_no_high_critical` in the same dev CI run → CVE-2026-133245
 - 3 red: `test_trivy_no_high_critical` in the same dev CI run → CVE-2026-93750
 
@@ -108,3 +109,6 @@ None yet.
 - codex-plan r1 F3 [blocker] A security change needs the heavy tier => rejected: the owner approved a single plan as a one-time exception (2026-12-22)
 - codex-plan r1 F4 Trivy uses --ignore-unfixed and is skipped unless CI=true => fixed (O2 and Tests)
 - codex-plan r1 F5 npm version and parse5 version not exact => fixed (plan step 2)
+- codex-diff r1: 2 findings
+- codex-diff r1 F1 The baseline MarkdownBody run was not recorded => fixed (Evidence, step 2)
+- codex-diff r1 F2 Rollup keys reordered in the lockfile => rejected: generator output with no value change, recorded under Deviations
