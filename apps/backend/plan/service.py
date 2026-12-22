@@ -1380,7 +1380,7 @@ class PlanService:
         self, artifacts: list[dict[str, str]], **kwargs: Any
     ) -> tuple[PlanSession, bool]:
         """Run artifact review off-loop under the normal admission cap."""
-        self._refuse_unseen("an artifact review")  # no cross-replica cap (#1223)
+        self.refuse_unseen("an artifact review")  # no cross-replica cap (#1223)
         if self._job_store is not None:
             job_id = f"artifact-review:{uuid4().hex}"
             store = cast(Any, self._job_store)
@@ -1642,7 +1642,7 @@ class PlanService:
         busy = f"session {sid!r} is being processed; retry when the run ends"
         store = cast(Any, self._job_store)
         if store is None:
-            self._refuse_unseen(f"session {sid!r}")
+            self.refuse_unseen(f"session {sid!r}")
             yield
             return
         try:
@@ -1846,7 +1846,7 @@ class PlanService:
 
             external_runner = provider_runner
         if _holder(session_id) is None:  # called without admission (#1223)
-            self._refuse_unseen(f"session {session_id!r}")
+            self.refuse_unseen(f"session {session_id!r}")
             self._refuse_while_running(session_id)
         session = self.get(session_id)
         if session.source_artifacts is not None:
@@ -1906,7 +1906,7 @@ class PlanService:
             and bool(os.environ.get("DATABASE_URL", "").strip())
         )
 
-    def _refuse_unseen(self, what: str) -> None:
+    def refuse_unseen(self, what: str) -> None:
         """409, and say why in the log, when other replicas' runs cannot be seen.
 
         The stores attach at boot only, so this lasts until a restart.
@@ -1926,7 +1926,7 @@ class PlanService:
         unknown = f"cannot confirm session {session_id!r} is not running; retry"
         if self._job_store is None:
             if fail_closed:
-                self._refuse_unseen(f"session {session_id!r}")
+                self.refuse_unseen(f"session {session_id!r}")
             return
         try:
             store = cast(Any, self._job_store)
@@ -2057,7 +2057,7 @@ class PlanService:
           - no durable store   → the in-process :class:`asyncio.Semaphore`
             (single-pod dev only).
         """
-        self._refuse_unseen(f"session {session_id!r}")  # never plan unguarded (#1223)
+        self.refuse_unseen(f"session {session_id!r}")  # never plan unguarded (#1223)
         if self.get(session_id).source_artifacts is not None:
             raise ArtifactSessionError("artifact session: re-submit instead")
         if self._job_store is not None:

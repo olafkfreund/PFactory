@@ -574,6 +574,7 @@ async def plan_review_pr(
     from plan.service import SERVICE, EmitInProgressError, PlanServiceError
 
     try:
+        SERVICE.refuse_unseen("a pull request review")  # before intake saves a session
         session = SERVICE.ingest_text(
             pr.get("body") or "",
             title=pr.get("title") or f"PR #{pr_number}",

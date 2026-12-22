@@ -153,3 +153,4 @@ Revert the merge commit. No schema or data change.
 - codex-diff r4: 2 findings
 - codex-diff r4 F1 [blocker] process_async runs unguarded when the job store never attached => fixed (process_async, process, ingest_approved_async; test_no_planning_when_the_job_store_never_attached)
 - codex-diff r4 F2 the refusal comment is posted after the row is released => fixed (test_the_refusal_comment_is_posted_while_the_row_is_held)
+- codex-diff r5 (limited to d17cdee6): 1 finding, P2, the PR-review route saved a session before the refusal => fixed; the route now refuses before intake.

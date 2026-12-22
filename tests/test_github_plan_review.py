@@ -109,17 +109,17 @@ def test_plan_review_502_when_pr_fetch_fails(client, monkeypatch):
 
 
 def test_plan_review_409_when_planning_cannot_be_guarded(client, monkeypatch):
-    from plan.service import SERVICE, EmitInProgressError
+    from plan.service import SERVICE
 
-    async def refuse(*_args, **_kwargs):
-        raise EmitInProgressError("cannot confirm no run is active")
-
+    ingested = []
     monkeypatch.setattr(
         gh_routes, "run_gh_command", lambda *_a, **_k: {"success": True, "output": _PR_JSON}
     )
-    monkeypatch.setattr(SERVICE, "process_async", refuse)
+    monkeypatch.setattr(SERVICE, "_runs_unseen", lambda: True)
+    monkeypatch.setattr(SERVICE, "ingest_text", lambda *a, **_k: ingested.append(a))
 
     r = client.post("/api/github/prs/12/plan-review", json={"repo": "owner/repo", "pr_number": 12})
 
     assert r.status_code == 409, r.text
     assert r.json()["success"] is False
+    assert ingested == []  # no session is left behind by a refused request
