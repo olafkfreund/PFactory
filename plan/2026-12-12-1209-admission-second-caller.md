@@ -1,14 +1,17 @@
 ---
-status: approved
+status: draft
 issue: 1209
 spec: spec/2026-12-12-1209-admission-second-caller.md
 tiers:
   1: "heavy — concurrency: a new conditional UPDATE in the job store that decides whether a running row is failed"
   2: "heavy — concurrency: the admission path refuses a second run, releases a cancelled grant conditionally, and refuses an edit during a run"
   3: "standard — two route error arms and a changelog line are light on their own, but the step also carries the real-race route test (two requests against a live service and store), which is new test logic beyond the light size"
+  4: "heavy — concurrency: the edit's write of the job row becomes a compare-and-set that decides whether a second pipeline can start"
 reviewers:
   - claude (plan)
   - claude (diff)
+  - codex (plan)  # step 4, asked for by the owner's session on 2026-12-22
+  - codex (diff)
 files:
   - plan/2026-12-12-1209-admission-second-caller.md
   - apps/web-server/server/jobstore/store.py
@@ -26,22 +29,22 @@ dependencies: []
 
 Everything needed is on this page. PFactory, branch `fix/1209-admission-second-caller`, base `dev`; the PR targets `dev`.
 
-Who does what: one Fable team session implements all three steps in order, and nothing is handed off. The plan review was done by Claude (rounds 1 and 2, see Review triage). The diff review is done by one fresh Claude agent given only this plan path, `git diff` and the reviewer contract.
+Who does what: one Fable team session implemented steps 1 to 3 in order; step 4 (added 2026-12-22) is done by the manager session that leads the PR's final work, and nothing is handed off. The plan review was done by Claude (rounds 1 and 2, see Review triage). The diff review is done by one fresh Claude agent given only this plan path, `git diff` and the reviewer contract.
 
 ## Decisions carried from the spec
 
 - **Store:** `JobStateStore` gets `release_grant(job_id, started_at, *, error) -> bool`. It is one UPDATE that sets `service_status` and `lifecycle_state` to `failed`, writes `error` and `ended_at`, and clears the lease, only where the row is `running` and `admission.started_at` equals `started_at`. It returns True when a row matched, and False without a query when `started_at` is empty or None. No schema change: `try_start` already writes and returns `admission.started_at`.
 - **Refusal of a second run:** in `PlanService._durable_admit`, a `try_start` answer that is a dict with `granted` exactly `False` raises `EmitInProgressError("session '<id>' is already being processed; retry")`. Nothing is started. `SlotDenied` still waits and retries.
 - **Release:** `_release_cancelled_grant` calls `store.release_grant` with the grant's own `admission.started_at` in place of the unconditional `upsert`. The detached release from #1204 stays.
-- **Refusal of an edit during a run:** `update_plan` saves the session as `ingested`, and the save mirrors that over the durable row, which then reads `queued`; the next `try_start` would grant a second slot. So `update_plan` first reads the row with the store's `get` and raises `EmitInProgressError("session '<id>' is being processed; edit it when the run ends")` when its `lifecycle_state` is `running`. Nothing is saved. Without a durable store, or when the store cannot be read, the edit goes through (the same best-effort rule as `_mirror`).
+- **Refusal of an edit during a run** (changed 2026-12-22, owner decision on #1209; step 4 replaces step 2's `_refuse_edit_while_running`): `update_plan` saves the session as `ingested`, and the save mirrors that over the durable row, which then reads `queued`; the next `try_start` would grant a second slot. So the edit writes the job row first, as one conditional UPDATE (`JobStateStore.mirror_unless_running`: True written, False the row is `running`, None no row), and its save does not mirror. On False it raises `EmitInProgressError("session '<id>' is being processed; edit it when the run ends")` before any field has changed. Order: validate the input, conditional write, change and save. A `StaleSessionError` from the save puts the re-read session's status back with the same conditional write. With no row (None) the save mirrors as before. A store that raises is logged, the edit is saved and the row is left alone (fail open).
 - **Callers of `update_plan`:** the `process` route (with an edit) and `PlanService.apply_suggestions`, whose only caller is the `suggestions/apply` route. The MCP `plan_process` proxy calls the `process` route without an edit. No internal caller.
 - **Error class:** `EmitInProgressError` is reused. The stage poller already catches it for the two internal `process_async` callers and retries on the next tick.
 - **Routes:** `plan_pipeline.process` and `plan_pipeline.apply_suggestions` answer 409 for it, by adding it to their `StaleSessionError` arm. `github.py` PR intake is unchanged: it processes a session it has just created.
-- **Not chosen:** returning the running session, waiting for the running job, a conditional mirror, a new column, a new exception class.
-- **Accepted costs:** a retry right after a pod crash gets 409 until the dead pod's lease lapses (600 s by default). Edits (`process` with a body, `suggestions/apply`) stay refused with 409 after a crash until a plain `process` with no body reclaims the dead row in `try_start`: the edit guard reads `lifecycle_state` only, and `_to_dict` does not expose `lease_expires_at` (plan review finding, accepted, no code). An edit during a run is refused with 409 and not saved. The edit guard reads and then saves, so a first grant landing in those few milliseconds is not caught. Other saves during a run (`approve`, `reject`, `discard`, the stage machine) still mirror over a running row and are out of scope.
+- **Not chosen:** returning the running session, waiting for the running job, a new column, a new exception class.
+- **Accepted costs:** a retry right after a pod crash gets 409 until the dead pod's lease lapses (600 s by default). Edits (`process` with a body, `suggestions/apply`) stay refused with 409 after a crash until a plain `process` with no body reclaims the dead row in `try_start`: the edit guard reads `lifecycle_state` only, and `_to_dict` does not expose `lease_expires_at` (plan review finding, accepted, no code). An edit during a run is refused with 409 and not saved. A grant that lands after the conditional write and before the content save stays `running`, so the edit caller's own run is refused (409) although its edit is saved; on the same replica the granted run starts after the save, on another replica a run that read the old text fails as stale (#758). Other saves during a run (`approve`, `reject`, `discard`, the stage machine) still mirror over a running row and are out of scope.
 - **Three limits left open by plan review round 2, settled 2026-12-19 (owner pre-approved the planner's recommendation on each):**
-  - *Read-then-save window in the edit guard:* accepted, no code. Closing it needs a conditional mirror or a row lock held across the session save, which the spec rejected; the window is a few milliseconds, and a second grant in it is still refused a second run by the `granted: False` check, so the worst case is one saved edit on a session whose run has just started.
-  - *An unreadable store lets the edit through:* accepted, fail open, as written in the edit-guard decision. Failing closed would turn a job-store outage into refused edits for every session, and `_mirror` is already best-effort on the same store. The step 2 test for this arm stays.
+  - *Read-then-save window in the edit guard:* first accepted on the ground that a second grant in it would be refused by the `granted: False` check. That was false: the mirror had already turned the row `queued`, so the second grant succeeded and two pipelines ran (reproduced in the PR #1214 review). Closed by step 4.
+  - *An unreadable store lets the edit through:* fail open, kept. No test for this arm existed (the earlier text said the step 2 test stays); step 4 adds one.
   - *Follow-up scope (plan review, low):* the stage machine at `service.py` 3043-3045 sets `session.plan`, calls `_save` and then `process_async`; if it overlaps a run of the same session that is the same two-runs path as #1209. The follow-up issue names this call site next to approve/reject/discard.
   - *`approve`, `reject`, `discard` and the stage machine also mirror over a running row:* out of scope here, no code. It is a separate defect with its own callers and tests; the manager files a follow-up issue when the PR opens and links it in the PR body.
 
@@ -53,7 +56,7 @@ Who does what: one Fable team session implements all three steps in order, and n
 | O2 The release of a cancelled grant fails the row only while that grant still owns it, in the PostgreSQL store, the SQLite store and the fake | two release_grant tests in tests/test_jobstore_state.py, test_release_grant_is_conditional_on_postgres on a real PostgreSQL, and test_cancelled_grant_leaves_a_later_grant_of_the_row_alone on the fake, each red before its step | pre-merge |
 | O3 The process and suggestions/apply routes answer 409 for that error | test_process_of_a_running_session_is_409 in tests/test_plan_routes_conflict.py, both routes, red before step 3 | pre-merge |
 | O4 Existing behaviour is otherwise unchanged | the existing test files named in the Tests section pass with one test updated; the suite and the ratchet pass | pre-merge |
-| O5 An edit while the run is in progress is refused and not saved, answers 409 on both edit routes, and starts no second run | test_edit_during_a_run_is_refused_and_not_saved (service, red before step 2) and test_edit_then_process_during_a_run_is_409_and_runs_nothing (both routes, no stubbed error, red before step 3) | pre-merge |
+| O5 An edit while the run is in progress is refused and not saved, answers 409 on both edit routes, and starts no second run | test_edit_during_a_run_is_refused_and_not_saved (service, red before step 2) and test_edit_then_process_during_a_run_is_409_and_runs_nothing (both routes, no stubbed error, red before step 3); with the real store and a grant forced into the edit, test_grant_before_the_edits_write_refuses_the_edit and test_grant_after_the_edits_write_stays_running in tests/test_jobstore_state.py, red before step 4 | pre-merge |
 
 ## Steps
 
@@ -619,6 +622,21 @@ Who does what: one Fable team session implements all three steps in order, and n
    - The real-race test must not stub an exception. It replaces only the pipeline body (`svc.process`) with one that blocks, so the durable row is `running` for real when the second request arrives.
    - The seeded suggestion needs an explicit `id`; `with_replacements` does not assign one, and an empty id is answered 400 before the guard is reached.
 
+4. The edit's write of the job row is one compare-and-set; tests first.
+   a. Tests. In `tests/test_jobstore_state.py` (real SQLite store, `make_store` fixture; build the service as `PlanService(persist=False, job_store=store)`):
+      - `test_mirror_unless_running`: True and the row updated on a queued row; False and nothing changed after `try_start`; None and no row created for an unknown id.
+      - `test_grant_before_the_edits_write_refuses_the_edit`: the first call of `store.upsert` or `store.mirror_unless_running` after ingest runs `store.try_start(sid)` first (monkeypatch both on the instance, `raising=False`). `update_plan` raises `EmitInProgressError`, the title is unchanged, the row is `running`, a further `try_start` answers `granted: False`.
+      - `test_grant_after_the_edits_write_stays_running`: `svc._upsert_session` runs `store.try_start(sid)` first. The edit is saved, the row is `running`, a further `try_start` answers `granted: False`.
+      - `test_edit_goes_through_when_the_row_cannot_be_written`: `mirror_unless_running` raises; the edit is saved.
+      - `test_stale_edit_puts_the_job_status_back`: the row is `processed`; `_upsert_session` replaces the cached session with a `processed` copy and raises `StaleSessionError`; the row reads `processed` again.
+      In `tests/postgres/test_jobstore_for_update.py`: `test_mirror_unless_running_on_postgres`, the three answers above. In `tests/test_plan_service_durable_state.py`: give `FakeStore` a `mirror_unless_running` with the same contract.
+   b. `apps/web-server/server/jobstore/store.py`, next to `upsert`: `mirror_unless_running(job_id, *, service_status, correlation_key=None, usage=None, artifacts=None, tenant_id=None) -> bool | None`. In one transaction: `update(JobState).where(JobState.job_id == job_id, JobState.lifecycle_state != "running")` setting `service_status`, `lifecycle_state=lifecycle_state_for(service_status)` and each optional value that is not None, with `synchronize_session=False`; True when `_rowcount > 0`; else False when `session.get` finds the row, None when not.
+   c. `apps/backend/plan/service.py`: replace `_refuse_edit_while_running` with `_mirror_unless_running(session, status) -> bool | None` (None without a job store; True after logging when the store raises). `_save(session, *, mirror=True)`. In `update_plan`, validate title and criteria into locals first; then `written = self._mirror_unless_running(session, "ingested")`, raise on False; then assign, clear the review, and `self._save(session, mirror=written is None)` inside `try/except StaleSessionError` that, when `written` is True and the session is still cached, calls `_mirror_unless_running(fresh, fresh.status)` and re-raises.
+   → verify by the first and second Tests commands. Before b and c the two grant tests fail (the edit is saved, or the row reads `queued`); the fail-open test must fail with the `try/except` removed.
+   Deps: 1, 2
+   Traps: the PostgreSQL and `ruff format` traps of step 1; `lifecycle_state_for` is already imported in `store.py`; do not change `upsert`, `try_start` or `_mirror`.
+   Skills: none
+
 ## Post-merge
 
 None.
@@ -637,7 +655,7 @@ Prototype result on `dev` at `d26e36a6` (then reverted): the first command gave 
 
 ## Rollback
 
-Revert the squash commit on `dev`. No data changes: `release_grant` writes only what the old `upsert` wrote, to fewer rows. After a revert a second caller again starts a concurrent run, an edit during a run is saved again, and the release is unconditional again.
+Revert the squash commit on `dev`. No data changes: `release_grant` and `mirror_unless_running` write only what the old `upsert` wrote, to fewer rows. After a revert a second caller again starts a concurrent run, an edit during a run is saved again, and the release is unconditional again.
 
 ## Deviations
 
