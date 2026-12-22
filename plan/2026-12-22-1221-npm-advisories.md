@@ -94,6 +94,12 @@ None yet.
 
 ## Evidence
 
+- 1: `pytest tests/test_oidc_id_token_hardening.py` with authlib 1.9.12 → 9 passed
+- 1 red: `pytest web-server suite` in the dev CI run of 2026-12-22 with authlib 1.10.0 → 9 failed
+- 2: `npm ci, typecheck, build, vitest, eslint` in the pinned Node 26 image → all exit 0, 552 passed; the lockfile changed only parse5 and entities
+- 2 red: `test_frontend_lockfile_no_high_critical` in the same dev CI run → CVE-2026-133245
+- 3 red: `test_trivy_no_high_critical` in the same dev CI run → CVE-2026-93750
+
 ## Review triage
 
 - codex-plan r1: 5 findings
