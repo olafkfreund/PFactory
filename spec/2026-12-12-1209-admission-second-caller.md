@@ -39,15 +39,15 @@ Refusing on `granted: False` is not enough on its own. `update_plan` sets the se
 
 *Changed 2026-12-22 (owner decision on issue #1209, given in the manager session): an edit may reset the job row only if the row has not started running, checked and written in one database step.* The first version read the row, then saved; a grant landing between the two was mirrored over, and a second grant followed.
 
-`JobStateStore` gets `mirror_unless_running(job_id, *, service_status, correlation_key, usage, artifacts, tenant_id) -> bool | None`: one `UPDATE ... WHERE job_id = :job_id AND lifecycle_state != 'running'`. True when the row was written, False when it is `running` (nothing written), None when there is no row. On PostgreSQL the UPDATE waits for a grant holding the row lock and re-checks the condition; on SQLite writers are serialised.
+`JobStateStore` gets `mirror_unless_running(job_id, *, service_status, create=False, correlation_key, usage, artifacts, tenant_id) -> bool | None`: one `UPDATE ... WHERE job_id = :job_id AND lifecycle_state != 'running'`. True when the row was written, False when it is `running` (nothing written). With no row it returns None, or with `create=True` inserts it; if another writer inserted it first, the conditional UPDATE runs again. On PostgreSQL the UPDATE waits for a grant holding the row lock and re-checks the condition; on SQLite writers are serialised.
 
 The order in `update_plan` is: validate the whole input, then the conditional write, then change and save the content.
 
 - The conditional write comes first so that a refusal leaves nothing to undo: no field of the cached session, the shared session row or the disk copy has changed. It answers `EmitInProgressError("session '<id>' is being processed; edit it when the run ends")`.
-- The save that follows does not mirror the job row. A grant that lands after the conditional write therefore stays `running`, and the edit caller's own `try_start` is told `granted: False`.
+- No write by an edit is unconditional. Its save does not mirror the job row; with no row, the row is created after the save with the same conditional call and `create=True`. A grant that lands after the conditional write therefore stays `running`, and the edit caller's own `try_start` is told `granted: False`.
+- That edit was accepted and saved; only its re-run is refused. Both edit routes answer 409 with a message that says the edit was saved.
 - Validation comes first so that a rejected input does not reset the row.
-- No row (None): the save mirrors as before, which creates it. A missing row cannot be running.
-- The save can still fail with `StaleSessionError` after the row was written. The session is then re-read by the store layer, and its current status is written back with the same conditional write, so an edit that was refused does not leave an `emitted` job reading `queued`.
+- The save can still fail with `StaleSessionError` after the row was written. A cached copy that was not reloaded still carries the refused edit and is evicted. The job status is put back with the same conditional write (without `create`): the reloaded session's status, or the status from before the edit when there was no reload.
 - A store that cannot be written logs a warning, the edit is saved and the job row is left alone (fail open, as before).
 
 `update_plan` has two callers: the `process` route and `PlanService.apply_suggestions`, whose only caller is the `suggestions/apply` route. The MCP `plan_process` proxy calls the `process` route without an edit. There is no internal caller. Both routes get the 409 arm below, so the refusal reaches the client as 409.
