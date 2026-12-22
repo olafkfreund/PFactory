@@ -68,7 +68,7 @@ def rival(registry: Path, monkeypatch: pytest.MonkeyPatch) -> Rival:
                     # Still running: blocked on our lock, or only slow. A free lock
                     # means slow, and unlocked code could then pass by finishing first.
                     if state["thread"].is_alive():
-                        with open(registry.with_suffix(".json.lock"), "a") as probe:
+                        with registry.with_suffix(".json.lock").open("a") as probe:
                             try:
                                 fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
                                 state["unlocked"] = True
