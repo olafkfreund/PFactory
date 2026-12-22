@@ -5,6 +5,7 @@
 ### Bug Fixes
 
 - **admission (#1209):** processing or editing a session whose run is in progress answers 409 instead of starting a second pipeline next to it, and a cancelled caller's release no longer fails a row that a later grant took over.
+- **projects registry (#1208):** every writer of `projects.json` now holds the file lock from its load to its write, so two overlapping requests no longer drop each other's changes (a plan-source toggle could vanish after an auto-fix or project settings save); the MCP project tool writes the file atomically.
 - **auth (#1196):** the local `/api/auth/refresh` answers 401 for an SSO-linked account, so a refresh token whose SSO session was revoked no longer mints access tokens there; SSO sessions refresh on `/api/auth/oidc/refresh`.
 - **ingest-approved (#1197):** a line that starts with a one-line triple-backtick code span (` ```cmd``` text`) no longer opens a code fence, so the steps after it are kept and a plan with such a line before `## Steps` is ingested.
 - **ingest-approved (#1115):** the artifact claim lease is 60 s and renewed while the review runs, so a killed pod no longer blocks a triple for 30 min; a busy intake answers one 409 message with `Retry-After: 5`; the `artifact-review:*` admission job rows are deleted when the review ends; the router maps `PlanInputError` to 422; numbered lines inside code fences (any fence length or mix) are no longer parsed as steps.
