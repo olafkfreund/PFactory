@@ -29,10 +29,9 @@ than overwrite or merge. Skipping loses nothing, because the tracker's result is
 derived from the provider and is worked out again on the next poll.
 
 Decision on `start_auto_fix`: its second write (the `delegated` outcome) stays
-unconditional. It records the outcome of the delegation runner, which has
-already acted at the provider (comment, assignment where supported), so dropping
-it would lose information. It builds its item from its own call, not from a
-queue read.
+unconditional. It records the delegation runner's reported outcome (the runner
+may have commented and assigned at the provider), so dropping it would lose
+information. It builds its item from its own call, not from a queue read.
 
 ## Alternatives rejected
 

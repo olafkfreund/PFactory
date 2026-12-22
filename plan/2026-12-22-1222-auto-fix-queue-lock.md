@@ -207,3 +207,5 @@ None yet.
 - codex r1 F1 [blocker] a refused tracker write could still write empty containers to the registry => fixed (plan/2026-12-22-1222-auto-fix-queue-lock.md)
 - codex r1 F2 [blocker] the tracker test could not detect a status event for a skipped item => fixed (plan/2026-12-22-1222-auto-fix-queue-lock.md)
 - codex r1 F3 the reason given for the unconditional second start write was too strong => fixed (plan/2026-12-22-1222-auto-fix-queue-lock.md)
+- codex r2: 1 finding
+- codex r2 F1 the spec still said the runner had already acted at the provider => fixed (spec/2026-12-22-1222-auto-fix-queue-lock.md)
