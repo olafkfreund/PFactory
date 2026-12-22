@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1230
 intent: intent/2026-12-22-1230-session-actions-during-run.md
 ---
