@@ -865,3 +865,20 @@ def test_stale_edit_puts_the_job_status_back(make_store, monkeypatch, reloaded):
         svc.update_plan(sid, title="After")
     assert store.get(sid)["service_status"] == "processed"
     assert (sid in svc._sessions) is reloaded  # an unreloaded copy holds the refused edit
+
+
+def test_stale_edit_rollback_leaves_a_newer_status_alone(make_store, monkeypatch):
+    """The rollback undoes only the edit's own write (#1209)."""
+    store = make_store()
+    svc, sid = _edit_service(store)
+    from plan.service import StaleSessionError
+
+    def stale(copy):
+        svc._sessions[sid] = copy.model_copy()  # reloaded, still `ingested`
+        store.upsert(sid, service_status="failed")  # a grant ended meanwhile
+        raise StaleSessionError("changed elsewhere")
+
+    monkeypatch.setattr(svc, "_upsert_session", stale)
+    with pytest.raises(StaleSessionError):
+        svc.update_plan(sid, title="After")
+    assert store.get(sid)["service_status"] == "failed"

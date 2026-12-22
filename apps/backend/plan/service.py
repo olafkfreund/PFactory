@@ -1561,7 +1561,9 @@ class PlanService:
             self._sessions[session.session_id] = session
         return session
 
-    def _mirror_unless_running(self, session: PlanSession, status: str) -> bool:
+    def _mirror_unless_running(
+        self, session: PlanSession, status: str, *, only_over: str | None = None
+    ) -> bool:
         """Write ``status`` to the durable row unless a run holds it (#1209).
 
         False means ``running``: nothing was written. An edit must not mirror
@@ -1580,6 +1582,7 @@ class PlanService:
                     usage=session.usage.model_dump() if session.usage else None,
                     artifacts=session.artifact_refs or None,
                     tenant_id=session.tenant_id,
+                    only_over=only_over,
                 )
             )
         except Exception as exc:  # noqa: BLE001 - same rule as _mirror
@@ -1643,7 +1646,8 @@ class PlanService:
                     self._sessions.pop(session_id, None)
             if cached is not None:  # None: deleted elsewhere
                 status = prior_status if cached is session else cached.status
-                self._mirror_unless_running(session, status)
+                # Undo only this edit's write: a newer outcome stays.
+                self._mirror_unless_running(session, status, only_over="ingested")
             raise
         return session
 

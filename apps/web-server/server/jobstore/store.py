@@ -345,11 +345,14 @@ class JobStateStore:
         usage: dict[str, Any] | None = None,
         artifacts: list[dict[str, Any]] | None = None,
         tenant_id: str | None = None,
+        only_over: str | None = None,
     ) -> bool:
         """Write (or create) a job's row unless a run holds it (#1209).
 
         False, with nothing written, when the row is ``running``. The check and
         the write are one UPDATE, so a grant cannot land between them.
+        ``only_over`` writes only while the row still has that service status,
+        and never creates one: for undoing the caller's own earlier write.
         """
         values: dict[str, Any] = {
             "service_status": service_status,
@@ -362,20 +365,27 @@ class JobStateStore:
             "tenant_id": tenant_id,
         }
         values |= {k: v for k, v in optional.items() if v is not None}
-        return bool(self._run(self._mirror_unless_running_async(job_id, values)))
+        return bool(self._run(self._mirror_unless_running_async(job_id, values, only_over)))
 
-    async def _mirror_unless_running_async(self, job_id: str, values: dict[str, Any]) -> bool:
+    async def _mirror_unless_running_async(
+        self, job_id: str, values: dict[str, Any], only_over: str | None
+    ) -> bool:
+        where = [JobState.job_id == job_id, JobState.lifecycle_state != "running"]
+        if only_over is not None:
+            where.append(JobState.service_status == only_over)
         for _ in range(3):
             try:
                 async with self._sessionmaker() as session, session.begin():
                     res = await session.execute(
                         update(JobState)
-                        .where(JobState.job_id == job_id, JobState.lifecycle_state != "running")
+                        .where(*where)
                         .values(**values)
                         .execution_options(synchronize_session=False)
                     )
                     if _rowcount(res):
                         return True
+                    if only_over is not None:
+                        return False
                     row = await session.get(JobState, job_id)
                     if row is not None:
                         if row.lifecycle_state == "running":

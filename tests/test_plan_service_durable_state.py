@@ -80,11 +80,13 @@ class FakeStore:
             running = row.get("service_status") == "processing"
             return {**row, "lifecycle_state": "running" if running else "other"}
 
-    def mirror_unless_running(self, job_id, *, service_status, **kw) -> bool:
+    def mirror_unless_running(self, job_id, *, service_status, only_over=None, **kw) -> bool:
         """Write (or create) the row unless a run holds it (#1209)."""
         with self._lock:
             row = self.rows.setdefault(job_id, {})
             if row.get("service_status") == "processing":
+                return False
+            if only_over is not None and row.get("service_status") != only_over:
                 return False
             row.update(kw, service_status=service_status)
             return True

@@ -670,6 +670,7 @@ Revert the squash commit on `dev`. No data changes: `release_grant` and `mirror_
 - 2026-12-22: the merge of `dev` (05774a28) was committed with `--no-verify`. The pre-commit pytest run stopped at its first failure, `test_mcp_remote_session_key.py::test_post_from_another_key_is_refused` (stale local `mcp` package), after 2562 passed, so the rest of that run did not execute.
 - 2026-12-22, step 4: the criteria checks moved from `update_plan` into a module function `_parse_criteria`, because the ratchet counted one branch too many. `ruff format --check` still reports three old hunks in `tests/test_jobstore_state.py` (lines 577 to 609), which fail on `dev` too.
 - 2026-12-22, step 4: committed with `--no-verify`. The pre-commit lint steps and ratchet passed; its pytest, run with a temporary HOME, stopped at `tests/docker/test_p0_multi_arch.py` (no ghcr.io login in that HOME). The full suite was run instead: its 9 failures, `test_mcp_remote_session_key` among them, also occur on a clean `dev` checkout.
+- 2026-12-22, diff review (Codex P1): the rollback after a stale save could put an older status over one written since the edit's own write. `mirror_unless_running` gained `only_over`, and the rollback passes `only_over="ingested"`: it writes only while the row still holds what the edit wrote, and creates nothing. This narrows step 4 b and c and the spec's stale-save rule; no other write changes. Test: `test_stale_edit_rollback_leaves_a_newer_status_alone`.
 
 ## Evidence
 
@@ -680,6 +681,7 @@ Revert the squash commit on `dev`. No data changes: `release_grant` and `mirror_
 - 4: `pytest -m postgres tests/postgres/test_jobstore_for_update.py` on a throwaway PostgreSQL 18.7 → 6 passed
 - 4: `scripts/ratchet_lint.py --base origin/dev` → PASSED, no new violations
 - 4: `pytest tests/ apps/web-server/tests/ -m "not slow"` with a temporary HOME → 6885 passed, 9 failed; the same 9 fail on a clean `origin/dev` checkout (9e596b75)
+- 4 red: `pytest tests/test_jobstore_state.py -k newer_status` before the `only_over` fix → 1 failed
 
 ## Review triage
 
@@ -705,3 +707,5 @@ Revert the squash commit on `dev`. No data changes: `release_grant` and `mirror_
 - codex-plan r4: 1 finding
 - codex-plan r4 F1 [blocker] the competing insert-and-grant test cannot be built on SQLite, which holds the write lock after the UPDATE => fixed (step 4 a, moved to the PostgreSQL suite)
 - codex-plan r5: 0 findings
+- codex-diff r1: 1 finding
+- codex-diff r1 F1 [blocker] the stale-save rollback can overwrite a newer status => fixed (only_over, test_stale_edit_rollback_leaves_a_newer_status_alone)
