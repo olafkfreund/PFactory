@@ -75,6 +75,15 @@ def _call(route: str):
             sid, pp.RejectBody(approver="a", feedback="f"), _Request(), None
         ),
         "process": lambda: pp.process(sid, _Request(), None),
+        "waive": lambda: pp.waive(
+            sid, pp.WaiveBody(check_ids=["c"], reason="r", waived_by="a"), _Request(), None
+        ),
+        "approve_access": lambda: pp.approve_access(
+            sid,
+            pp.ApproveAccessBody(resource="db", approved_by="a", scope="read"),
+            _Request(),
+            None,
+        ),
         "apply_suggestions": lambda: pp.apply_suggestions(
             sid, pp.ApplySuggestionsBody(accepted=[]), _Request(), None
         ),
@@ -354,7 +363,21 @@ def test_grant_after_the_edit_is_saved_says_so(monkeypatch, route):
     assert not runs
 
 
-@pytest.mark.parametrize("route", ["approve", "reject", "discard"])
+@pytest.mark.parametrize("route", ["approve", "reject", "discard", "waive", "approve_access"])
 def test_an_action_during_a_run_is_409(monkeypatch, route):
     exc = pp.EmitInProgressError("a run holds the row")
     assert _status(monkeypatch, route, exc) == 409
+
+
+def test_mcp_task_contract_during_a_run_says_to_retry(monkeypatch):
+    """#1230: the dry-run emit is refused while a run holds the plan."""
+    from plan import service
+    from server.routes import mcp_rpc
+
+    session = SimpleNamespace(session_id="PLAN-1", contract_result=None, epic=object())
+    monkeypatch.setattr(mcp_rpc, "_resolve_session", lambda _args: session)
+    exc = service.EmitInProgressError("session 'PLAN-1' is being processed; retry")
+    monkeypatch.setattr(service, "SERVICE", _RaisingService(exc), raising=False)
+
+    with pytest.raises(mcp_rpc._ToolError, match="retry"):
+        mcp_rpc._tool_get_task_contract({})

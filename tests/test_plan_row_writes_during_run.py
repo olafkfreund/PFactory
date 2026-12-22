@@ -16,8 +16,11 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from plan.service import EmitInProgressError, PlanService
+from plan.decompose.models import ChildIssue
+from plan.service import EmitInProgressError, PlanService, PlanServiceError
 from plan.stage_policy import StageJobState
+
+from tests.test_emit_resumable import _Gh
 
 pytest.importorskip("sqlalchemy")
 _WEB = Path(__file__).resolve().parents[1] / "apps" / "web-server"
@@ -558,3 +561,197 @@ def test_the_refusal_comment_is_posted_while_the_row_is_held(svc, store, monkeyp
     assert seen == ["running"]
     assert store.get(sid)["lifecycle_state"] != "running"
     assert svc.get(sid).stage_state["consumed_comment_ids"] == [7]
+
+
+# ── waive, access approval and emit hold the row too (#1230) ─────────
+
+_REQUIREMENT = {
+    "resource": "db",
+    "auth_class": "B",
+    "bootstrap": "human",
+    "credential_ref": "env:EXAMPLE_DB",
+}
+
+
+class _Http:
+    def __init__(self) -> None:
+        self.calls: list[object] = []
+
+    def post(self, *args, **kw):
+        self.calls.append((args, kw))
+        return {"taskId": "t-1", "status": "accepted"}
+
+
+HELD = {
+    "waive": lambda svc, sid, gh: svc.waive(
+        sid, check_ids=["ac-child-coverage"], reason="accepted", waived_by="olaf"
+    ),
+    "access": lambda svc, sid, gh: svc.approve_access(
+        sid, "db", approved_by="olaf", scope="read", ref_exists=lambda _r: True
+    ),
+    "emit_live": lambda svc, sid, gh: svc.emit(sid, repo="o/r", dry_run=False, gh=gh),
+    "emit_dry": lambda svc, sid, gh: svc.emit(sid, repo="o/r"),
+    "contract_dry": lambda svc, sid, gh: svc.emit_contract(sid, repo="o/r", dry_run=True),
+}
+
+
+def _prepare(svc: PlanService, sid: str, name: str) -> None:
+    """Make ``HELD[name]`` an action that would succeed on an idle plan."""
+    if name == "waive":  # an epic that covers no criterion: a hard failure to waive
+        epic = svc.get(sid).epic
+        epic.children = [ChildIssue(key="C1", title="Unrelated chore", kind="chore")]
+        _setup(svc, sid, epic=epic)
+    elif name == "access":
+        contract = {"access": {"requirements": [_REQUIREMENT]}}
+        _setup(svc, sid, contract_result={"contract": contract})
+    elif name == "emit_live":
+        _approve(svc, sid)
+
+
+def _outcome(svc: PlanService, sid: str) -> dict:
+    """What these actions write, copied."""
+    session = svc.get(sid)
+    out = session.model_dump(
+        include={
+            "access_approvals",
+            "access_audit",
+            "emit_result",
+            "contract_result",
+            "contract_emit_record",
+            "emitted_issue_number",
+        }
+    )
+    out["waivers"] = [w.model_dump() for w in session.review.readiness.waivers]
+    return out
+
+
+@pytest.mark.parametrize("name", HELD)
+async def test_held_action_during_a_run_is_refused_and_changes_nothing(svc, store, name):
+    sid = _processed(svc)
+    _prepare(svc, sid, name)
+    gh, seen = _Gh(), []
+
+    def act(svc, sid):
+        seen.append(_outcome(svc, sid))
+        try:
+            HELD[name](svc, sid, gh)
+        finally:
+            seen.append(_outcome(svc, sid))
+
+    grants, raised = await _during_run(svc, sid, act)
+
+    assert grants == 1
+    assert isinstance(raised, EmitInProgressError), raised
+    assert seen[0] == seen[1]
+    assert not gh.titles
+    assert svc.get(sid).status == "processed"
+    assert store.get(sid)["service_status"] == "processed"
+
+
+@pytest.mark.parametrize("name", HELD)
+def test_no_run_is_granted_while_a_held_action_is_applied(svc, store, monkeypatch, name):
+    sid = _processed(svc)
+    _prepare(svc, sid, name)
+    save, seen = svc._save, []
+
+    def save_after_a_grant_attempt(session, **kw):
+        seen.append(store.try_start(sid)["granted"])
+        save(session, **kw)
+
+    monkeypatch.setattr(svc, "_save", save_after_a_grant_attempt)
+
+    HELD[name](svc, sid, _Gh())
+
+    assert seen and not any(seen)
+    assert store.get(sid)["lifecycle_state"] != "running"
+
+
+async def test_a_run_during_a_live_emit_is_refused_and_the_emit_completes(svc):
+    sid = _processed(svc)
+    _approve(svc, sid)
+    gate = threading.Event()
+    gh, runs = _Gh(gate=gate), []
+
+    emit = asyncio.create_task(asyncio.to_thread(HELD["emit_live"], svc, sid, gh))
+    try:
+        assert await asyncio.to_thread(gh.started.wait, 20)
+        with pytest.raises(EmitInProgressError):
+            await svc.process_async(sid, external_runner=lambda _p, _e: runs.append(1) or [])
+        with pytest.raises(EmitInProgressError):  # the emit holds the row: no edit either
+            svc.update_plan(sid, title="Edited during the emit")
+    finally:
+        gate.set()
+    await emit
+
+    assert not runs
+    assert svc.get(sid).status == "emitted"
+    again = _Gh()
+    HELD["emit_live"](svc, sid, again)
+    assert not again.titles
+
+
+async def test_live_contract_emit_during_a_run_sends_nothing(svc):
+    sid = _processed(svc)
+    _approve(svc, sid)
+    http = _Http()
+
+    def act(svc, sid):
+        svc.emit_contract(sid, repo="o/r", http=http, key="not-a-real-key", dry_run=False)
+
+    _grants, raised = await _during_run(svc, sid, act)
+
+    assert isinstance(raised, EmitInProgressError), raised
+    assert not http.calls
+
+
+@pytest.mark.parametrize("name", HELD)
+def test_nothing_takes_the_row_before_the_first_bootstrap(svc, store, monkeypatch, name):
+    sid = _processed(svc)
+    _prepare(svc, sid, name)
+    _setup(svc, sid, issue_stage_requested=True)
+    before, taken = _outcome(svc, sid), []
+    monkeypatch.setattr(store, "try_start", lambda *a, **kw: taken.append(a))
+    # waive and access approval are refused for now; a staged plan never emits here.
+    expected = EmitInProgressError if name in {"waive", "access"} else PlanServiceError
+    gh = _Gh()
+
+    with pytest.raises(PlanServiceError) as info:
+        HELD[name](svc, sid, gh)
+
+    assert type(info.value) is expected  # a retry (409) is not a bad request (400)
+    assert not taken
+    assert not gh.titles
+    assert _outcome(svc, sid) == before
+
+
+@pytest.mark.parametrize("name", ["waive", "access"])
+def test_an_action_cannot_take_the_row_from_a_parked_first_bootstrap(svc, monkeypatch, name):
+    """Processing has saved a review and the bootstrap has not held the row yet."""
+    sid = svc.ingest_text(_PLAN, title="Refund API").session_id
+    _setup(svc, sid, issue_stage_requested=True, repo="o/r", origin_issue_number=1)
+    process, raised = svc.process_async, []
+
+    async def parked(session_id):
+        out = await process(session_id, external_runner=lambda _p, _e: [])
+        _prepare(svc, sid, name)
+        try:
+            HELD[name](svc, sid, _Gh())
+        except Exception as exc:  # noqa: BLE001 - asserted below
+            raised.append(exc)
+        return out
+
+    async def publish(state, *_args, **_kw):
+        return state
+
+    monkeypatch.setattr(svc, "process_async", parked)
+    monkeypatch.setattr(
+        "plan.stage_machine.load_stage_policy", lambda *_a: SimpleNamespace(base_sha="a" * 40)
+    )
+    monkeypatch.setattr("plan.stage_machine.bootstrap_intent_pr", publish)
+    provider = AsyncMock()
+    provider.get_default_branch.return_value = "main"
+
+    session = svc.bootstrap_issue_stage(sid, provider=provider)
+
+    assert [type(exc) for exc in raised] == [EmitInProgressError], raised
+    assert session.stage_state["stage_status"] == "bootstrap_pending"

@@ -814,7 +814,7 @@ async def approve_access(
             scope=body.scope,
             approved_at=body.approved_at,
         )
-    except StaleSessionError as exc:  # another replica changed the session (#758)
+    except (EmitInProgressError, StaleSessionError) as exc:  # run holds the row, or stale
         raise HTTPException(status_code=409, detail=client_error(exc)) from exc
     except PlanServiceError as exc:
         raise HTTPException(status_code=400, detail=client_error(exc)) from exc
@@ -842,7 +842,7 @@ async def waive(
                 waived_by=body.waived_by,
             )
         )
-    except StaleSessionError as exc:  # another replica changed the session (#758)
+    except (EmitInProgressError, StaleSessionError) as exc:  # run holds the row, or stale
         raise HTTPException(status_code=409, detail=client_error(exc)) from exc
     except (PlanServiceError, WaiverError) as exc:
         raise HTTPException(status_code=400, detail=client_error(exc)) from exc

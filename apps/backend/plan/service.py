@@ -1626,6 +1626,13 @@ class PlanService:
             logger.warning("could not write the durable row of %s: %s", session.session_id, exc)
             return True
 
+    def _refuse_before_bootstrap(self, session: PlanSession) -> None:
+        """Keep the row for a first stage bootstrap: take no hold before it (#1230)."""
+        if session.issue_stage_requested and not session.stage_state:
+            raise EmitInProgressError(
+                f"session {session.session_id!r} awaits its stage bootstrap; retry after it"
+            )
+
     @contextmanager
     def _holding_row(self, session: PlanSession) -> Iterator[None]:
         """Take the row's grant while a person's action is applied (#1223).
@@ -2698,22 +2705,24 @@ class PlanService:
         from plan.review.readiness.waiver import waive as waive_review
 
         session = self.get(session_id)
-        if session.review is None:
-            raise PlanServiceError("process the plan before waiving")
-        # #450: waive against the CURRENT verdict. Waiving a stale failure would
-        # record a human accepting a risk the code no longer finds — the audit
-        # trail's worst outcome. `waive_review` refuses a check that is not
-        # currently a hard failure, so refreshing first is what makes that true.
-        self._refresh_readiness(session)
-        waive_review(
-            session.review,
-            session.plan,
-            check_ids=check_ids,
-            reason=reason,
-            waived_by=waived_by,
-        )
-        self._save(session)
-        return session
+        self._refuse_before_bootstrap(session)
+        with self._holding_row(session):
+            if session.review is None:
+                raise PlanServiceError("process the plan before waiving")
+            # #450: waive against the CURRENT verdict. Waiving a stale failure would
+            # record a human accepting a risk the code no longer finds — the audit
+            # trail's worst outcome. `waive_review` refuses a check that is not
+            # currently a hard failure, so refreshing first is what makes that true.
+            self._refresh_readiness(session)
+            waive_review(
+                session.review,
+                session.plan,
+                check_ids=check_ids,
+                reason=reason,
+                waived_by=waived_by,
+            )
+            self._save(session)
+            return session
 
     def reject(self, session_id: str, *, approver: str, feedback: str) -> PlanSession:
         session = self.get(session_id)
@@ -2958,24 +2967,33 @@ class PlanService:
         """Emit the epic + children to GitHub; see :meth:`_emit`."""
         live = not kwargs.get("dry_run", True)
         with self._emit_lock(session_id, live=live):
-            current = self.get(session_id)
-            if current.issue_stage_requested or current.stage_state:
+            first = self.get(session_id)
+            if first.issue_stage_requested or first.stage_state:
                 raise PlanServiceError("staged plans emit only through the stage handoff")
-            # Under the lease, read what the last holder left. A partial emit
-            # (#119) is not "emitted", so it still resumes.
-            if (
-                live
-                and self._session_store is not None
-                and current.status == "emitted"
-                and current.emitted_issue_number is not None
-            ):
-                return current
-            return self._emit(session_id, **kwargs)
+            with self._holding_row(first):
+                current = self.get(session_id)
+                # Under the lease, read what the last holder left. A partial emit
+                # (#119) is not "emitted", so it still resumes.
+                if (
+                    live
+                    and self._session_store is not None
+                    and current.status == "emitted"
+                    and current.emitted_issue_number is not None
+                ):
+                    return current
+                return self._emit(session_id, **kwargs)
 
     def emit_contract(self, session_id: str, **kwargs: Any) -> PlanSession:
         """Emit the signed Task Contract; see :meth:`_emit_contract`."""
         with self._emit_lock(session_id, live=not kwargs.get("dry_run", True)):
-            return self._emit_contract(session_id, **kwargs)
+            first = self.get(session_id)
+            staged = first.issue_stage_requested or first.stage_state
+            if staged and not kwargs.get("stage_handoff"):
+                raise PlanServiceError(
+                    "staged plans emit only after PR approval in the stage machine"
+                )
+            with self._holding_row(first):
+                return self._emit_contract(session_id, **kwargs)
 
     def bootstrap_issue_stage(self, session_id: str, *, provider: Any = None) -> PlanSession:
         """Process an issue and open its intent draft PR once."""
@@ -3848,38 +3866,40 @@ class PlanService:
         from plan.access_discovery import curate_requirement
 
         session = self.get(session_id)
-        block = ((session.contract_result or {}).get("contract") or {}).get("access") or {}
-        req = next(
-            (r for r in (block.get("requirements") or []) if r.get("resource") == resource),
-            None,
-        )
-        if req is None:
-            raise PlanServiceError(
-                f"resource '{resource}' not in the contract access block; emit a "
-                "dry-run contract first to discover access requirements"
+        self._refuse_before_bootstrap(session)
+        with self._holding_row(session):
+            block = ((session.contract_result or {}).get("contract") or {}).get("access") or {}
+            req = next(
+                (r for r in (block.get("requirements") or []) if r.get("resource") == resource),
+                None,
             )
-        approval = {
-            "approved_by": approved_by,
-            "scope": scope,
-            "approved_at": approved_at or datetime.now(UTC).isoformat(),
-        }
-        probe = ref_exists or probe_ref_exists
-
-        def liveness(r) -> bool:  # credential must be present to curate at approval
-            return probe(r.get("credential_ref")) is True
-
-        _curated, audit = curate_requirement(req, approval=approval, liveness_check=liveness)
-        if audit is None:
-            return {
-                "ok": False,
-                "resource": resource,
-                "reason": "cannot curate now: class D (un-automatable), or the "
-                "credential is not present/verifiable at approval time",
+            if req is None:
+                raise PlanServiceError(
+                    f"resource '{resource}' not in the contract access block; emit a "
+                    "dry-run contract first to discover access requirements"
+                )
+            approval = {
+                "approved_by": approved_by,
+                "scope": scope,
+                "approved_at": approved_at or datetime.now(UTC).isoformat(),
             }
-        session.access_approvals[resource] = approval
-        session.access_audit.append(audit)
-        self._save(session)
-        return {"ok": True, "resource": resource, "state": "curated", "audit": audit}
+            probe = ref_exists or probe_ref_exists
+
+            def liveness(r) -> bool:  # credential must be present to curate at approval
+                return probe(r.get("credential_ref")) is True
+
+            _curated, audit = curate_requirement(req, approval=approval, liveness_check=liveness)
+            if audit is None:
+                return {
+                    "ok": False,
+                    "resource": resource,
+                    "reason": "cannot curate now: class D (un-automatable), or the "
+                    "credential is not present/verifiable at approval time",
+                }
+            session.access_approvals[resource] = approval
+            session.access_audit.append(audit)
+            self._save(session)
+            return {"ok": True, "resource": resource, "state": "curated", "audit": audit}
 
     def classify_preview(self, session_id: str) -> dict:
         """Lightweight classification preview (no full pipeline run)."""

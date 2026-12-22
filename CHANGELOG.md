@@ -4,6 +4,7 @@
 
 ### Bug Fixes
 
+- Waive, access approval and emit answer 409 while a pipeline run holds the plan, and no run starts while they are applied (#1230).
 - Approve, reject and discard answer 409 while a pipeline run holds the plan, and only the granted run can move a running job row (#1223).
 - **auto-fix queue (#1222):** overlapping queue edits no longer drop one another, and the delegation tracker no longer overwrites an item that changed while it waited.
 - **admission (#1209):** processing or editing a session whose run is in progress answers 409 instead of starting a second pipeline next to it (an edit is refused only while a run holds the job, and a re-run refused after a saved edit says the edit was saved), and a cancelled caller's release no longer fails a row that a later grant took over.
