@@ -290,7 +290,7 @@ async def test_renew_lease_survives_a_store_hiccup():
 
 
 async def _wait_until(predicate, *, step: float = 0.005) -> None:
-    for _ in range(400):
+    for _ in range(2000):  # 10s: a cold first run exceeds 2s on a loaded host
         if predicate():
             return
         await asyncio.sleep(step)

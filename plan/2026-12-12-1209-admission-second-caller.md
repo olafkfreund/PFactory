@@ -643,6 +643,7 @@ Revert the squash commit on `dev`. No data changes: `release_grant` writes only 
 
 - Plan review (READY) folded in step 2: the crash-then-edit 409 cost and the stage-machine call site are recorded under Decisions; no code change.
 - The branch was first cut from PR #1204's head `304c8fe0`, because #1204 changed the same functions and was still open. After #1204 was squash-merged, the unpushed branch was rebased with `git rebase --onto origin/dev 304c8fe0`, before any push. The files this plan touches were identical between `304c8fe0` and `dev`.
+- Test-only, after review: `_wait_until` in tests/test_plan_service_durable_state.py now waits up to 10s (was 2s). The edit-during-a-run test needed 2.3s on a loaded host and timed out there.
 
 ## Evidence
 
