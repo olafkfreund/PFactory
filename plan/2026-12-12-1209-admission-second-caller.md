@@ -709,3 +709,5 @@ Revert the squash commit on `dev`. No data changes: `release_grant` and `mirror_
 - codex-plan r5: 0 findings
 - codex-diff r1: 1 finding
 - codex-diff r1 F1 [blocker] the stale-save rollback can overwrite a newer status => fixed (only_over, test_stale_edit_rollback_leaves_a_newer_status_alone)
+- codex-diff r2: 1 finding
+- codex-diff r2 F1 [blocker] the rollback matches `ingested` by status, so it cannot tell the edit's own write from a later edit's; a second edit on another replica between the reload and the rollback would leave the job row at the older status (Codex rated P2, blocking) => open: confirmed from the code, not reproduced; no second pipeline can follow; owner to accept or ask for a per-write token
