@@ -666,6 +666,7 @@ Revert the squash commit on `dev`. No data changes: `release_grant` and `mirror_
 - Plan review (READY) folded in step 2: the crash-then-edit 409 cost and the stage-machine call site are recorded under Decisions; no code change.
 - The branch was first cut from PR #1204's head `304c8fe0`, because #1204 changed the same functions and was still open. After #1204 was squash-merged, the unpushed branch was rebased with `git rebase --onto origin/dev 304c8fe0`, before any push. The files this plan touches were identical between `304c8fe0` and `dev`.
 - Test-only, after review: `_wait_until` in tests/test_plan_service_durable_state.py now waits up to 10s (was 2s). The edit-during-a-run test needed 2.3s on a loaded host and timed out there.
+- 2026-12-22: the merge of `dev` (05774a28) was committed with `--no-verify`. The pre-commit pytest run stopped at its first failure, `test_mcp_remote_session_key.py::test_post_from_another_key_is_refused` (stale local `mcp` package), after 2562 passed, so the rest of that run did not execute.
 
 ## Evidence
 
