@@ -161,7 +161,6 @@ def test_a_tracked_project_records_the_declared_host(monkeypatch):
     """
     store: dict = {}
     monkeypatch.setattr(projects_mod, "load_projects", lambda: store)
-    monkeypatch.setattr(projects_mod, "save_projects", lambda data: store.update(data))
 
     pid = projects_mod.ensure_tracked_project(_GL_REF)
     assert pid == "gitlab-platform-pipelines"
@@ -172,7 +171,6 @@ def test_a_tracked_project_records_the_declared_host(monkeypatch):
 def test_a_tracked_github_project_is_unchanged(monkeypatch):
     store: dict = {}
     monkeypatch.setattr(projects_mod, "load_projects", lambda: store)
-    monkeypatch.setattr(projects_mod, "save_projects", lambda data: store.update(data))
 
     pid = projects_mod.ensure_tracked_project(_GH_REF)
     assert pid == "acme-widgets"
