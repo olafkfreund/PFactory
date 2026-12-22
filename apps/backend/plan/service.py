@@ -1380,6 +1380,7 @@ class PlanService:
         self, artifacts: list[dict[str, str]], **kwargs: Any
     ) -> tuple[PlanSession, bool]:
         """Run artifact review off-loop under the normal admission cap."""
+        self._refuse_unseen("an artifact review")  # no cross-replica cap (#1223)
         if self._job_store is not None:
             job_id = f"artifact-review:{uuid4().hex}"
             store = cast(Any, self._job_store)
@@ -1641,8 +1642,7 @@ class PlanService:
         busy = f"session {sid!r} is being processed; retry when the run ends"
         store = cast(Any, self._job_store)
         if store is None:
-            if self._runs_unseen():
-                raise EmitInProgressError(f"cannot confirm session {sid!r} is not running; retry")
+            self._refuse_unseen(f"session {sid!r}")
             yield
             return
         try:
@@ -1845,11 +1845,12 @@ class PlanService:
             from plan.providers.review_runner import provider_runner
 
             external_runner = provider_runner
+        if _holder(session_id) is None:  # called without admission (#1223)
+            self._refuse_unseen(f"session {session_id!r}")
+            self._refuse_while_running(session_id)
         session = self.get(session_id)
         if session.source_artifacts is not None:
             raise ArtifactSessionError("artifact session: re-submit instead")
-        if _holder(session_id) is None:  # called without admission (#1223)
-            self._refuse_while_running(session_id)
         session._run_base_tokens = session.usage.total_tokens  # ceiling is per run
         session.usage.route = ""  # a run names its own route; totals stay cumulative
         # Transient sub-states so a background-run session animates on the board:
@@ -1905,12 +1906,27 @@ class PlanService:
             and bool(os.environ.get("DATABASE_URL", "").strip())
         )
 
+    def _refuse_unseen(self, what: str) -> None:
+        """409, and say why in the log, when other replicas' runs cannot be seen.
+
+        The stores attach at boot only, so this lasts until a restart.
+        """
+        if not self._runs_unseen():
+            return
+        logger.error(
+            "refusing %s: DATABASE_URL is set and the shared session store is attached, "
+            "but the job-state store is not attached (job_states was not ready at boot), "
+            "so another replica's run cannot be seen. Apply migrations and restart.",
+            what,
+        )
+        raise EmitInProgressError(f"cannot confirm no run is active for {what}; retry")
+
     def _refuse_while_running(self, session_id: str, *, fail_closed: bool = False) -> None:
         """Refuse while a run holds the row; ``fail_closed`` also when unknowable."""
         unknown = f"cannot confirm session {session_id!r} is not running; retry"
         if self._job_store is None:
-            if fail_closed and self._runs_unseen():
-                raise EmitInProgressError(unknown)
+            if fail_closed:
+                self._refuse_unseen(f"session {session_id!r}")
             return
         try:
             store = cast(Any, self._job_store)
@@ -2041,6 +2057,7 @@ class PlanService:
           - no durable store   → the in-process :class:`asyncio.Semaphore`
             (single-pod dev only).
         """
+        self._refuse_unseen(f"session {session_id!r}")  # never plan unguarded (#1223)
         if self.get(session_id).source_artifacts is not None:
             raise ArtifactSessionError("artifact session: re-submit instead")
         if self._job_store is not None:
@@ -3228,20 +3245,20 @@ class PlanService:
                         with self._holding_row(session):
                             session.stage_state = asdict(state)
                             self._save(session)
-                        if hasattr(provider, "add_comment"):
-                            source = policy.owners_for(
-                                state.current_stage, cast(str, state.artifact_slug)
-                            )[1]
-                            message = (
-                                f"Approval refused under {source}; "
-                                f"post a fresh /approve {state.current_stage}."
-                            )
-                            runner.run(
-                                provider.add_comment(
-                                    str(state.pr_number),
-                                    message,
+                            if hasattr(provider, "add_comment"):
+                                source = policy.owners_for(
+                                    state.current_stage, cast(str, state.artifact_slug)
+                                )[1]
+                                message = (
+                                    f"Approval refused under {source}; "
+                                    f"post a fresh /approve {state.current_stage}."
                                 )
-                            )
+                                runner.run(
+                                    provider.add_comment(
+                                        str(state.pr_number),
+                                        message,
+                                    )
+                                )
                         return session
                     continue
                 if approval.stage == "spec":

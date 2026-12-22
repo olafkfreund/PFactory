@@ -105,6 +105,14 @@ Revert the merge commit. No schema or data change.
   save now happens under the hold, on all stages, not only plan approval; a
   repeat discard fails closed when the row cannot be read.
 
+- A server whose job store did not attach (`DATABASE_URL` set, shared session
+  store attached, `job_states` unready at boot) now refuses to plan, with 409 and
+  an error log line, instead of planning unguarded. It applies to processing,
+  bootstrap and artifact review, and lasts until a restart, because the stores
+  attach at boot only. Local development without `DATABASE_URL` is unchanged.
+- `apps/web-server/server/routes/github.py` and tests/test_github_plan_review.py
+  (not in `files:`): the PR-review intake answers 409 for that refusal, not 400.
+
 ## Evidence
 
 - 1 red: `pytest tests/test_plan_row_writes_during_run.py` → 5 failed (approve, reject, discard, stage: 2 grants; superseded run moved the row), 7 passed
@@ -142,3 +150,6 @@ Revert the merge commit. No schema or data change.
 - codex-diff r3: 2 findings
 - codex-diff r3 F1 [blocker] a grant during the provider call is not stopped before the stage save => fixed (test_a_grant_during_the_provider_call_stops_the_stage_save)
 - codex-diff r3 F2 [blocker] repeat discard succeeds when the row cannot be read => fixed (test_repeat_discard_is_refused_when_the_row_cannot_be_read)
+- codex-diff r4: 2 findings
+- codex-diff r4 F1 [blocker] process_async runs unguarded when the job store never attached => fixed (process_async, process, ingest_approved_async; test_no_planning_when_the_job_store_never_attached)
+- codex-diff r4 F2 the refusal comment is posted after the row is released => fixed (test_the_refusal_comment_is_posted_while_the_row_is_held)

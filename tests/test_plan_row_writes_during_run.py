@@ -489,3 +489,72 @@ def test_repeat_discard_is_refused_when_the_row_cannot_be_read(svc, store, monke
 
     with pytest.raises(EmitInProgressError):
         _discard(svc, sid)
+
+
+def _unattached(svc, monkeypatch) -> None:
+    """Boot found ``job_states`` unready: shared sessions, but no job store."""
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://unready/db")
+    monkeypatch.setattr(svc, "_job_store", None)
+    monkeypatch.setattr(svc, "_session_store", SimpleNamespace(get=_boom))
+
+
+@pytest.mark.parametrize("entry", ["process_async", "process", "ingest_approved_async"])
+async def test_no_planning_when_the_job_store_never_attached(svc, monkeypatch, caplog, entry):
+    """Planning unguarded could run beside another replica's run of the same plan."""
+    sid = _processed(svc)
+    _unattached(svc, monkeypatch)
+    touched: list[str] = []
+    for name in ("get", "ingest_approved"):
+        monkeypatch.setattr(svc, name, lambda *_a, _n=name, **_k: touched.append(_n))
+    calls = {
+        "process_async": lambda: svc.process_async(sid),
+        "process": lambda: asyncio.to_thread(svc.process, sid),
+        "ingest_approved_async": lambda: svc.ingest_approved_async([]),
+    }
+
+    with pytest.raises(EmitInProgressError, match="cannot confirm"):
+        await calls[entry]()
+
+    assert not touched  # refused before anything is read or changed
+    assert "job-state store is not attached" in caplog.text
+
+
+async def test_planning_still_works_without_a_database(monkeypatch):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    local = PlanService(persist=False)
+    sid = local.ingest_text(_PLAN, title="Refund API").session_id
+
+    session = await local.process_async(sid, external_runner=lambda _p, _e: [])
+
+    assert session.status == "processed"
+
+
+def test_the_refusal_comment_is_posted_while_the_row_is_held(svc, store, monkeypatch):
+    """And a failing provider releases the row, with the comment id still consumed."""
+    sid = _processed(svc)
+    _setup(svc, sid, stage_state=_stage_state(current_stage="plan", head_sha="b" * 40))
+
+    async def refuse(state, *_args):
+        state.consumed_comment_ids.append(7)
+
+    owners = SimpleNamespace(owners_for=lambda *_a: ([], "CODEOWNERS"))
+    monkeypatch.setattr("plan.stage_policy.verify_bound_approval", refuse)
+    monkeypatch.setattr("plan.stage_machine.load_stage_policy", lambda *_a: owners)
+    seen: list[str] = []
+
+    async def comment(*_args):
+        seen.append(store.get(sid)["lifecycle_state"])
+        raise RuntimeError("provider down")
+
+    provider = AsyncMock()
+    provider.fetch_pr.return_value = SimpleNamespace(target_branch="main", state="open")
+    provider._gh_client.get_pr_head_sha.return_value = "b" * 40
+    provider.fetch_pr_comments.return_value = [object()]
+    provider.add_comment.side_effect = comment
+
+    with pytest.raises(RuntimeError, match="provider down"):
+        svc.poll_issue_stage(sid, provider=provider)
+
+    assert seen == ["running"]
+    assert store.get(sid)["lifecycle_state"] != "running"
+    assert svc.get(sid).stage_state["consumed_comment_ids"] == [7]
