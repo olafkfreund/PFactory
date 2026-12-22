@@ -303,3 +303,52 @@ def test_edit_then_process_during_a_run_is_409_and_runs_nothing(monkeypatch, rou
     assert asyncio.run(scenario()) == 409
     assert runs == [sid]  # one pipeline run, not two
     assert (svc.get(sid).plan.title, svc.get(sid).plan.description) == before
+
+
+@pytest.mark.parametrize("route", ["process", "apply_suggestions"])
+def test_grant_after_the_edit_is_saved_says_so(monkeypatch, route):
+    """#1209: the edit is in, only its re-run is refused, and the 409 says which."""
+    store = FakeStore(max_concurrent=4)
+    svc = PlanService(persist=False, job_store=store)
+    session = svc.ingest_text(_PLAN, title="Refund API")
+    sid = session.session_id
+    session.annotation = AnnotationResult(
+        suggestions=with_replacements(
+            [SuggestedEdit(id="s1", suggestion="missing required tag 'owner'")]
+        )
+    )
+    persist(svc, session)
+    real = store.mirror_unless_running
+
+    def write_then_another_grant(job_id, **kwargs):
+        written = real(job_id, **kwargs)
+        store.try_start(job_id)
+        return written
+
+    runs: list[str] = []
+
+    async def allow(*_args, **_kwargs):
+        return SimpleNamespace(project_id="o-r", org_id="default")
+
+    monkeypatch.setattr(store, "mirror_unless_running", write_then_another_grant)
+    monkeypatch.setattr(svc, "process", lambda s, **_k: runs.append(s))
+    monkeypatch.setattr(pp, "SERVICE", svc)
+    monkeypatch.setattr(pp, "_guard_session", allow)
+
+    async def request():
+        if route == "process":
+            body = pp.PlanUpdateBody(title="Edited")
+            return await pp.process(sid, _Request(), None, body)
+        accepted = [pp.AcceptedSuggestion(id="s1")]
+        return await pp.apply_suggestions(
+            sid, pp.ApplySuggestionsBody(accepted=accepted), _Request(), None
+        )
+
+    before = (session.plan.title, session.plan.description, list(session.plan.criteria))
+    with pytest.raises(HTTPException) as info:
+        asyncio.run(request())
+    assert info.value.status_code == 409
+    assert info.value.detail.startswith("the edit was saved; ")
+    plan = svc.get(sid).plan
+    assert (plan.title, plan.description, list(plan.criteria)) != before
+    assert not runs

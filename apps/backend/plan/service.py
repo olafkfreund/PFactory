@@ -716,6 +716,22 @@ def attach_stores_after_migrations() -> bool:
     return service._session_store is not None
 
 
+def _parse_criteria(criteria: list[dict[str, str]]) -> list[Criterion]:
+    """Edited criteria from an HTTP client; raises on anything unusable."""
+    if not criteria:
+        raise PlanInputError("a plan needs at least one acceptance criterion")
+    # A missing key is input, not a bug: indexing blind turned a malformed body
+    # into a KeyError and a 500 (PR #696 review).
+    for i, c in enumerate(criteria):
+        missing = [k for k in ("id", "text") if k not in c]
+        if missing:
+            raise PlanInputError(
+                f"criterion {i} is missing {' and '.join(missing)}; "
+                "each criterion needs an 'id' and a 'text'"
+            )
+    return [Criterion(id=str(c["id"]), text=str(c["text"])) for c in criteria]
+
+
 class PlanService:
     """Orchestrator for plan sessions, with durable + disk-backed persistence.
 
@@ -817,7 +833,7 @@ class PlanService:
         if self._sessions:
             logger.info("loaded %d persisted plan session(s)", len(self._sessions))
 
-    def _save(self, session: PlanSession) -> None:
+    def _save(self, session: PlanSession, *, mirror: bool = True) -> None:
         """Persist one session: durable job-state row + optional disk mirror.
 
         Every state transition funnels through here, so this is where the
@@ -836,7 +852,8 @@ class PlanService:
         self._upsert_session(session)
         # Durable job-state row (RFC-0016 #217) — runs whether or not the
         # JSON disk mirror is enabled; a no-op when no durable store is set.
-        self._mirror(session)
+        if mirror:  # False: an edit has already written the row (#1209)
+            self._mirror(session)
         if not self._persist:
             return
         # Serialise concurrent disk writes (RFC-0016 #217): two offloaded runs
@@ -1544,25 +1561,30 @@ class PlanService:
             self._sessions[session.session_id] = session
         return session
 
-    def _refuse_edit_while_running(self, session_id: str) -> None:
-        """Refuse an edit while the session's durable row is ``running`` (#1209).
+    def _mirror_unless_running(self, session: PlanSession, status: str) -> bool:
+        """Write ``status`` to the durable row unless a run holds it (#1209).
 
-        Saving an edit mirrors ``ingested`` over the row, which reads as
-        ``queued``: the next ``try_start`` would grant a second run next to the
-        one in progress. Best-effort like the mirror: a store that cannot be
-        read does not block the edit.
+        False means ``running``: nothing was written. An edit must not mirror
+        over that row, which would read ``queued`` and be granted a second run.
+        Best-effort like :meth:`_mirror`: a store that cannot be written does
+        not block the edit.
         """
         if self._job_store is None:
-            return
+            return True
         try:
-            row = cast(Any, self._job_store).get(session_id)
-        except Exception as exc:  # noqa: BLE001 - same rule as _mirror
-            logger.warning("could not read the durable row of %s: %s", session_id, exc)
-            return
-        if isinstance(row, dict) and row.get("lifecycle_state") == "running":
-            raise EmitInProgressError(
-                f"session {session_id!r} is being processed; edit it when the run ends"
+            return bool(
+                cast(Any, self._job_store).mirror_unless_running(
+                    session.session_id,
+                    service_status=status,
+                    correlation_key=session.correlation_key or session.emitted_issue_number,
+                    usage=session.usage.model_dump() if session.usage else None,
+                    artifacts=session.artifact_refs or None,
+                    tenant_id=session.tenant_id,
+                )
             )
+        except Exception as exc:  # noqa: BLE001 - same rule as _mirror
+            logger.warning("could not write the durable row of %s: %s", session.session_id, exc)
+            return True
 
     def update_plan(
         self,
@@ -1593,32 +1615,36 @@ class PlanService:
             raise PlanServiceError(
                 f"session '{session_id}' is {session.status}; edits no longer apply"
             )
-        self._refuse_edit_while_running(session_id)
+        # Validate everything before writing anything (#1209).
+        if title is not None and not title.strip():
+            raise PlanInputError("title cannot be empty")
+        parsed = None if criteria is None else _parse_criteria(criteria)
+        # The job row first, in one conditional write: a refusal leaves nothing
+        # to undo, and the save below never writes the row again (#1209).
+        prior_status = session.status
+        if not self._mirror_unless_running(session, "ingested"):
+            raise EmitInProgressError(
+                f"session {session_id!r} is being processed; edit it when the run ends"
+            )
         if title is not None:
-            if not title.strip():
-                raise PlanInputError("title cannot be empty")
             session.plan.title = title
         if description is not None:
             session.plan.description = description
-        if criteria is not None:
-            if not criteria:
-                raise PlanInputError("a plan needs at least one acceptance criterion")
-            # A criterion arrives from an HTTP client, so a missing key is
-            # input, not a bug: indexing blind turned a malformed body into a
-            # KeyError and a 500 (PR #696 review).
-            parsed = []
-            for i, c in enumerate(criteria):
-                missing = [k for k in ("id", "text") if k not in c]
-                if missing:
-                    raise PlanInputError(
-                        f"criterion {i} is missing {' and '.join(missing)}; "
-                        "each criterion needs an 'id' and a 'text'"
-                    )
-                parsed.append(Criterion(id=str(c["id"]), text=str(c["text"])))
+        if parsed is not None:
             session.plan.criteria = parsed
         session.review = None
         session.status = "ingested"
-        self._save(session)
+        try:
+            self._save(session, mirror=False)
+        except StaleSessionError:
+            cached = self._sessions.get(session_id)
+            if cached is session:  # not reloaded: it still holds the refused edit
+                with self._store_lock:
+                    self._sessions.pop(session_id, None)
+            if cached is not None:  # None: deleted elsewhere
+                status = prior_status if cached is session else cached.status
+                self._mirror_unless_running(session, status)
+            raise
         return session
 
     def apply_suggestions(

@@ -80,6 +80,15 @@ class FakeStore:
             running = row.get("service_status") == "processing"
             return {**row, "lifecycle_state": "running" if running else "other"}
 
+    def mirror_unless_running(self, job_id, *, service_status, **kw) -> bool:
+        """Write (or create) the row unless a run holds it (#1209)."""
+        with self._lock:
+            row = self.rows.setdefault(job_id, {})
+            if row.get("service_status") == "processing":
+                return False
+            row.update(kw, service_status=service_status)
+            return True
+
     def release_grant(self, job_id, started_at, *, error) -> bool:
         """Fail the row only while the grant stamped ``started_at`` owns it (#1209)."""
         with self._lock:
