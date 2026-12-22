@@ -52,16 +52,18 @@ every other write leaves a running row alone; an expired lease is not a holder.
    Deps: none. Traps: temporary HOME; at most 6 workers. Skills: none.
 2. apps/web-server/server/jobstore/store.py `mirror_unless_running`: add `result`,
    `error`, `holder`; `ended_at`/failed reason for terminal states; `_reclaim_on`
-   first; `where lifecycle_state != 'running' OR admission.started_at == holder`
+   first; `where lifecycle_state != 'running' OR admission.started_at == holder`;
+   no holderless write of a running status; `heartbeat(holder=...)`
    → verify by tests/test_jobstore_state.py.
    Deps: 1. Traps: SQLite and PostgreSQL JSON comparison. Skills: none.
 3. apps/backend/plan/service.py: `_RUN_GRANT` ContextVar set in
    `_durable_admit._run`; `_mirror` and the fallback failed write use
-   `mirror_unless_running(holder=...)` → verify by the step 1 stage and
+   `mirror_unless_running(holder=...)`; `_renew_lease` passes the stamp;
+   `process()` without a grant refuses a running row → verify by the step 1 stage and
    superseded tests; update the fake stores.
    Deps: 2. Traps: `_mirror` stays best-effort and never raises. Skills: none.
 4. service.py `approve`/`reject`/`discard` per spec design 4 (`_save=False`
-   unchanged; a refused approve does not persist a refreshed readiness verdict;
+   unchanged; fail closed on a store error; `notify_completion` after the save; a refused approve does not persist a refreshed readiness verdict;
    a failed one does, through the same gate); plan_pipeline.py maps
    `EmitInProgressError` to 409 on the three routes → verify by the whole new
    test file and tests/test_plan_routes_conflict.py.
@@ -86,3 +88,10 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- codex r1: 5 findings
+- codex r1 F1 [blocker] superseded worker renews the replacement's lease => fixed (heartbeat matches the grant stamp, step 2-3; overlap after expiry is #300 design, spec Risks)
+- codex r1 F2 [blocker] agent entry point bypasses admission => fixed (process() refuses a running row; no production caller)
+- codex r1 F3 [blocker] a mirror can create an ownerless running row => fixed (store refuses a holderless running status, step 2)
+- codex r1 F4 [blocker] unavailable store lets an action succeed during a run => fixed (approve/reject/discard fail closed, step 4)
+- codex r1 F5 [blocker] losing action publishes completion => fixed (notify after the save, step 4); rejected: ambiguous only_over, the undo writes the reloaded winner's status
