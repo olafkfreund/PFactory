@@ -1,0 +1,190 @@
+---
+status: draft
+issue: 1222
+spec: spec/2026-12-22-1222-auto-fix-queue-lock.md
+tiers:
+  1: "heavy — concurrency: the queue's read, change and write move under one lock"
+  2: "heavy — concurrency: the tracker writes only if the item is unchanged"
+  3: "light — one changelog line, checked by reading the diff"
+reviewers:
+  - codex  # plan review of this draft, asked for by the task
+  - codex (diff)  # implementer is expected to be Claude, so another provider reads the diff
+files:
+  - plan/2026-12-22-1222-auto-fix-queue-lock.md
+  - apps/web-server/server/services/auto_fix_service.py
+  - apps/web-server/server/services/delegation_tracker.py
+  - tests/test_projects_json_lock.py
+  - CHANGELOG.md
+dependencies: []
+---
+
+# Plan: auto-fix queue edits are not lost when they overlap
+
+Base: `origin/dev` at 8225e1f4; PR targets `dev`. Line numbers are from that
+commit. Follow #1210: `updating_projects()` in
+`apps/web-server/server/services/project_paths.py` loads under the file lock and
+writes back only if something changed. It is not re-entrant: inside the block
+never `await`, and never call another writer of the registry.
+
+Approved decisions:
+
+- `_upsert_queue_item` is the only queue writer; `_set_queue` is deleted.
+- The tracker skips an item that changed since it read it. It does not
+  overwrite and does not merge; the next poll looks again.
+- `start_auto_fix`'s two writes stay unconditional: they record its own call
+  and, for the second, an assignment already made at the provider.
+- No new lock, no format change, no dependency.
+
+## Done when
+
+| Outcome | Proven by | When |
+|---|---|---|
+| O1 overlapping edits of different issues both stay | `test_two_queue_edits` | pre-merge |
+| O2 a stale tracker result does not overwrite a newer item | `test_tracker_writes_only_an_unchanged_item` (edited cases) | pre-merge |
+| O3 the tracker behaves as before with no overlap | `test_tracker_writes_only_an_unchanged_item` (unedited cases) | pre-merge |
+
+## Steps
+
+1. Red first, then fix.
+   `tests/test_projects_json_lock.py`:
+   - `Rival` (line 27) becomes `Callable[..., Callable[[], dict[str, Any]]]`;
+     `_arm` (line 56) takes `edit: Callable[[], object] = _locked_toggle` and
+     the thread runs `edit`.
+   - Add a helper and the two-edit test:
+
+         def _item(number: int, **extra: Any) -> dict[str, Any]:
+             return {"issueNumber": number, "repo": "o/r", "status": "delegated", **extra}
+
+         def test_two_queue_edits(rival: Rival) -> None:
+             finish = rival(1, lambda: auto_fix_service._upsert_queue_item("p1", _item(2)))
+             auto_fix_service._upsert_queue_item("p1", _item(1))
+             queue = finish()["p1"]["settings"]["autoFix"]["queue"]
+             assert sorted(q["issueNumber"] for q in queue) == [1, 2]
+
+   - Run it on the unchanged code and record the failure as `1 red`.
+   - `test_set_queue` (line 105) becomes `test_upsert_queue_item`: same rival,
+     calls `_upsert_queue_item("p1", _item(1))`, asserts the queue is
+     `[_item(1)]` and `disabledPlanSources` survived.
+   - The missing-project parametrize (line 229) calls
+     `_upsert_queue_item("missing", _item(1))`.
+
+   `apps/web-server/server/services/auto_fix_service.py` lines 109-133: replace
+   `_set_queue` and `_upsert_queue_item` with
+
+       def _upsert_queue_item(
+           project_id: str, item: dict[str, Any], *, expected: dict[str, Any] | None = None
+       ) -> bool:
+           """Add or update a queue item keyed by issueNumber+repo.
+
+           The queue is read and written under one lock (#1222). With ``expected``,
+           write only if the stored item still equals it. Returns whether it wrote.
+           """
+           from .project_paths import updating_projects
+
+           key = (item["issueNumber"], item.get("repo", ""))
+           with updating_projects() as projects:
+               if project_id not in projects:
+                   return False
+               settings = projects[project_id].setdefault("settings", {})
+               auto_fix = settings.setdefault("autoFix", dict(DEFAULT_AUTO_FIX_CONFIG))
+               queue = auto_fix.setdefault("queue", [])
+               for i, existing in enumerate(queue):
+                   if (existing["issueNumber"], existing.get("repo", "")) == key:
+                       if expected is not None and existing != expected:
+                           return False
+                       queue[i] = item
+                       return True
+               if expected is not None:
+                   return False
+               queue.append(item)
+           return True
+
+   The two calls in `start_auto_fix` (lines 511, 535) do not change.
+   → verify by `apps/backend/.venv/bin/pytest tests/test_projects_json_lock.py -q`
+   Deps: none
+   Traps: `get_queue` stays for readers; do not call it inside the block.
+   Skills: none
+
+2. Red first, then fix.
+   `tests/test_projects_json_lock.py`: import `delegation_tracker` from
+   `server.services` and `SimpleNamespace` from `types`, and add
+
+       @pytest.mark.parametrize("found", [True, False])  # PR found -> in_review, else declined
+       @pytest.mark.parametrize("edited", [True, False])
+       def test_tracker_writes_only_an_unchanged_item(
+           registry: Path, monkeypatch: pytest.MonkeyPatch, found: bool, edited: bool
+       ) -> None:
+           old = _item(1, delegatedAt="2000-01-01T00:00:00+00:00")
+           auto_fix_service._upsert_queue_item("p1", old)
+           pr = SimpleNamespace(author="copilot", title="Fix #1", body="", number=7, url="u")
+
+           class Provider:
+               provider_type = "github"
+
+               async def fetch_prs(self, filters: object) -> list[Any]:
+                   if edited:
+                       auto_fix_service._upsert_queue_item("p1", _item(1, status="building"))
+                   return [pr] if found else []
+
+           monkeypatch.setattr(auto_fix_service, "_provider_for", lambda _id: Provider())
+           summary = asyncio.run(delegation_tracker.scan_delegated_tasks("p1"))
+           [stored] = auto_fix_service.get_queue("p1")
+           moved = "in_review" if found else "declined"
+           assert stored["status"] == ("building" if edited else moved)
+           assert len(summary["promoted"]) + len(summary["declined"]) == (0 if edited else 1)
+
+   Run it before the tracker change and record the `edited` failures as `2 red`.
+
+   `apps/web-server/server/services/delegation_tracker.py` lines 127-154: keep
+   building `updated` as now; in both branches wrap the append and the
+   `_emit_status` call in
+   `if _upsert_queue_item(project_id, updated, expected=item):`. The `continue`
+   after the match branch stays outside that `if`, so a matched item is never
+   also considered for decline.
+   → verify by `apps/backend/.venv/bin/pytest tests/test_projects_json_lock.py -q`
+   Deps: 1
+   Traps: `item` must not be mutated (`updated = dict(item)` already copies it).
+   Skills: none
+
+3. `CHANGELOG.md`, `## Unreleased` → `### Bug Fixes`: one line for #1222
+   (overlapping auto-fix queue edits no longer drop one another; the delegation
+   tracker no longer overwrites an item that changed while it waited).
+   → verify by `git diff CHANGELOG.md`
+   Deps: 2
+   Traps: none
+   Skills: none
+
+## Tests
+
+Run from the repo root with a temporary `HOME`, at most 6 workers, `authlib<1.10`.
+A fresh worktree needs `apps/backend/.venv` built as `.github/workflows/ci.yml`
+(job `backend (ruff + pytest)`) builds it.
+
+    apps/backend/.venv/bin/pytest tests/test_projects_json_lock.py \
+      tests/test_delegation_v1_gaps.py tests/test_auto_fix_pull_on_poll.py \
+      apps/web-server/tests/test_repo_only_path_655.py \
+      apps/web-server/tests/test_github_token_kwarg_365.py -q
+    GRAPHITI_ENABLED=false APP_DISABLE_AUTH=true \
+      apps/backend/.venv/bin/pytest tests/ apps/web-server/tests/ -m "not slow" -q -n 6
+    PATH="$PWD/apps/backend/.venv/bin:$PATH" apps/backend/.venv/bin/python \
+      scripts/ratchet_lint.py --base origin/dev --package apps/backend \
+      --package apps/web-server --package scripts
+
+Expected: all pass, no new ruff or mypy violations. Drop `-n 6` if
+`pytest-xdist` is not installed, and say so.
+
+## Rollback
+
+Revert the merge commit. No stored data changes shape.
+
+## Deviations
+
+None yet.
+
+## Evidence
+
+None yet.
+
+## Review triage
+
+None yet.
