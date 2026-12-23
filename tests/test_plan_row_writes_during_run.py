@@ -1928,19 +1928,19 @@ def test_pushed_branch_is_recovered(shared, pushed):
     assert pushed.opened == [None, 1]
 
 
-def test_pushed_branch_needs_deleting(shared, pushed, stages_on, monkeypatch):
-    """The way out of a reject: edit, reprocess, delete the pushed branch."""
+def test_pushed_branch_with_old_text_gets_a_new_branch(shared, pushed, stages_on, monkeypatch):
+    """The way out of a reject: edit and reprocess; the pushed branch stays."""
     monkeypatch.setattr(
         "runners.github.providers.factory.get_provider", lambda *_a: pushed.provider
     )
+    first = shared.get(pushed.sid).stage_state["source_branch"]
     _reject(shared, pushed.sid)
     shared.update_plan(pushed.sid, description="A different refund plan")
     _run_now(shared, pushed.sid)
-    with pytest.raises(ValueError, match="expected intent"):
-        shared.bootstrap_issue_stage(pushed.sid, provider=pushed.provider)
-    pushed.remote.pop("branch")
     assert stages_on(shared) == [pushed.sid]
-    assert shared.get(pushed.sid).stage_state["pr_number"] == 7
+    state = shared.get(pushed.sid).stage_state
+    assert state["pr_number"] == 7
+    assert state["source_branch"] == f"{first}-{'c' * 8}"
     assert pushed.opened == [None, 1]
 
 

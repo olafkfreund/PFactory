@@ -552,6 +552,104 @@ async def test_bootstrap_reconciles_existing_exact_branch_and_pr(monkeypatch, tm
     assert not provider.created_prs
 
 
+def _stale_intent(monkeypatch, tmp_path, *, commit="abcdef1234567890", branch="factory/1096-fix"):
+    """A ``bootstrap_pending`` state whose pushed branch holds the old text."""
+    (tmp_path / "intent").mkdir()
+    (tmp_path / "intent" / "slug.md").write_text("old text\n")
+    remote = {branch: CloneResult(ok=True, path=tmp_path, commit=commit)}
+
+    @contextmanager
+    def fake_clone(_repo, ref):
+        yield remote.get(ref, CloneResult(ok=False, path=None, commit=None))
+
+    monkeypatch.setattr("plan.stage_machine.clone_for_recon", fake_clone)
+    state = StageJobState(
+        "tenant",
+        "gitlab",
+        "org/repo",
+        1096,
+        base_ref="dev",
+        source_branch=branch,
+        artifact_slug="slug",
+        stage_status="bootstrap_pending",
+        pending_head_sha="abcdef1234567890",
+    )
+    return state, remote
+
+
+def _setup(state, provider, git, **kwargs):
+    return bootstrap_intent_pr(
+        state,
+        provider,
+        "Fix",
+        title="Fix",
+        intent_markdown="changed text\n",
+        git_runner=git,
+        **kwargs,
+    )
+
+
+def _pushes(git):
+    return [cmd for cmd in git.commands if cmd[0] == "push"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("branch", ["factory/1096-fix", "factory/1096-fix-11111111"])
+async def test_bootstrap_uses_a_new_branch_when_the_text_changed(monkeypatch, tmp_path, branch):
+    state, _ = _stale_intent(monkeypatch, tmp_path, branch=branch)
+    git = FakeGitWorkspace()
+    result = await _setup(state, StageProviderFake(), git)
+    assert result.source_branch == "factory/1096-fix-abcdef12"
+    assert _pushes(git) == [["push", "-u", "origin", "factory/1096-fix-abcdef12"]]
+    assert result.pr_number
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_refuses_a_foreign_commit_with_old_text(monkeypatch, tmp_path):
+    state, _ = _stale_intent(monkeypatch, tmp_path, commit="someone-else")
+    git = FakeGitWorkspace()
+    with pytest.raises(ValueError, match="not the pending commit"):
+        await _setup(state, StageProviderFake(), git)
+    assert not git.commands
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_retry_reuses_the_new_branch(monkeypatch, tmp_path):
+    state, remote = _stale_intent(monkeypatch, tmp_path)
+    git = FakeGitWorkspace()
+
+    class FlakyProvider(StageProviderFake):
+        failed = False
+
+        async def create_pr(self, **kwargs):
+            if not self.failed:
+                self.failed = True
+                raise RuntimeError("PR API down")
+            return await super().create_pr(**kwargs)
+
+        async def fetch_prs(self, _filters):
+            return []
+
+    saved = []
+
+    def remember(sha):  # the service saves the whole state here
+        saved.append(state.source_branch)
+        state.pending_head_sha = sha
+
+    provider = FlakyProvider()
+    with pytest.raises(RuntimeError, match="PR API down"):
+        await _setup(state, provider, git, before_push=remember)
+    assert saved == ["factory/1096-fix-abcdef12"]
+    (tmp_path / "intent" / "slug.md").write_text("changed text\n")
+    remote["factory/1096-fix-abcdef12"] = CloneResult(
+        ok=True, path=tmp_path, commit=state.pending_head_sha
+    )
+    result = await _setup(state, provider, git, before_push=remember)
+    assert result.source_branch == "factory/1096-fix-abcdef12"
+    assert result.pr_number
+    assert len(_pushes(git)) == 1
+
+
 @pytest.mark.asyncio
 async def test_bootstrap_gitlab_uses_provider_create_pr_and_rejects_bad_refs():
     with pytest.raises(InputRejectedError):

@@ -4,6 +4,7 @@
 
 ### Bug Fixes
 
+- An edited plan whose old intent branch was already pushed is published on a new branch; the old branch is left in place (#1245).
 - Removed the unused `plan.agent_api.plan_process`, which ran a plan without holding its row (#1244).
 - A run that another run replaced no longer writes the plan, and a rejected plan gets no draft PR until its text changes and it is processed again (#1238).
 - A plan can no longer change under a run or a live emit: re-gate is refused, outcome events are merged (the response now says `recorded`), a lost emit lease stops the emit, `gh` calls time out, and a refused stage setup is retried. A crashed emit, setup or poll can keep its job row for up to 30 minutes (the emit lease) instead of 10 (#1234).

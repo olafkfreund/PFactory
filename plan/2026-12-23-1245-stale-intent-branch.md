@@ -147,6 +147,13 @@ which the old code reads as usual.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_issue_stage_machine.py tests/test_plan_row_writes_during_run.py` on the old code → 4 failed, 213 passed
+- 1: `pytest tests/test_issue_stage_machine.py tests/test_plan_row_writes_during_run.py` → passed
+- O1: `pytest tests/test_issue_stage_machine.py tests/test_plan_row_writes_during_run.py -k "new_branch"` → passed
+- O2: `pytest tests/test_issue_stage_machine.py tests/test_plan_row_writes_during_run.py -k "new_branch"` → passed
+- O3: `pytest tests/test_issue_stage_machine.py tests/test_plan_row_writes_during_run.py -k "foreign_commit"` → passed
+- O4: `pytest tests/test_issue_stage_machine.py tests/test_plan_row_writes_during_run.py -k "retry_reuses"` → passed
+
 ## Review triage
 
 - agy-plan r1: 0 findings
