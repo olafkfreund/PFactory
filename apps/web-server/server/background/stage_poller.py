@@ -38,12 +38,13 @@ def poll_active_issue_stages(
     for session in sessions:
         if session.status in {"discarded", "rejected", "failed"}:
             continue
-        raw = session.stage_state
+        owed = session.bootstrap_owed and not session.stage_state  # setup refused as busy (#1234)
+        raw = {} if owed else session.stage_state
         if not isinstance(raw, dict):
             continue
-        if raw.get("stage_status") == "bootstrap_pending":
+        if owed or raw.get("stage_status") == "bootstrap_pending":
             try:
-                svc.bootstrap_issue_stage(session.session_id)
+                svc.bootstrap_issue_stage(session.session_id, owed_only=owed)
                 polled.append(session.session_id)
             except (EmitInProgressError, StaleSessionError):
                 logger.debug("stage bootstrap skipped busy session %s", session.session_id)

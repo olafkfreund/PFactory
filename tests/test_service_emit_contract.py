@@ -272,6 +272,8 @@ def test_repeated_live_emit_is_idempotent_until_plan_changes() -> None:
 def test_live_emit_signs_approved_snapshot_when_cached_plan_changes(monkeypatch) -> None:
     import plan.emit.contract_emit as contract_emit
 
+    # No job store: with one, the emit holds the row and refuses this edit (#1230).
+    monkeypatch.delenv("DATABASE_URL", raising=False)
     svc = PlanService(session_store=FakeSessionStore())
     sid = _processed_session(svc)
     svc.approve(sid, approver="human", user_id="user-1", auth_kind="user")

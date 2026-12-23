@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 0.9.11 — a plan cannot change under a run (2026-12-23)
+
+- **A plan no longer changes while a run or a live emit is working on it (#1234, #1230, #1223, #1209, #1205).** Re-gate, waive, access approval, approve, reject, discard and emit answer 409 during a run; outcome events are merged and the response says `recorded`; an emit that loses its lease stops; a refused stage setup is retried. A crashed emit, setup or poll can keep its job row for up to 30 minutes.
+- **Admission and leases (#1199, #1188, #1168).** Cancelled callers neither exceed the cap nor leave a slot held, and the lease is renewed until the worker ends.
+- **Overlapping writes are kept (#1208, #1222)** in `projects.json` and in the auto-fix queue.
+- **Approved artifacts (#1197, #1115).** A one-line backtick code span no longer opens a code fence, and a killed pod no longer blocks an intake for 30 minutes.
+- **Local token refresh refuses SSO-linked accounts (#1196).**
+- **New:** plan sources can be switched per project (#1124), private GitHub repositories are cloned with the pod's token (#1190), and an organisation context pack in the Decompose prompt, off unless `PFACTORY_ORG_CONTEXT` is set (#1198).
+- **The runtime moves to Python 3.15 (Factory#4000)**, and a changed base image is built in the required job.
+- Raw HTML in Markdown no longer crashes the page (#1226).
+- Dependencies: redaction and repository targeting re-vendored from the hub (#1228, #1235), authlib, parse5, http-cache-semantics, es-toolkit and vite updated (#1220, #1233, #1213), `claude-agent-sdk` 0.2.144 or newer (#1240), newer baked claude-code, gemini-cli and codex.
+
 ## 0.9.10 — verified-email SSO bind, compliance and intake fixes (2026-12-11)
 
 - **SSO binds to an existing account only on a verified email (#1166, #1157).** An unverified email claim can no longer attach an SSO login to an existing account.

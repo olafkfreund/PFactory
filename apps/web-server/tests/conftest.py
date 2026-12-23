@@ -19,6 +19,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 # Put `apps/web-server` on sys.path for every module in this tree.
 #
 # Twenty-one of these modules do this insert themselves; eleven of the
@@ -54,3 +56,21 @@ def pytest_ignore_collect(collection_path: Path, config: Any) -> bool | None:  #
     # Annotated local: `missing_deps` is loaded by path, so its members are Any.
     ignored: bool | None = missing_deps.should_ignore(collection_path)
     return ignored
+
+
+@pytest.fixture(autouse=True)
+def _projects_data_dir_off_home(tmp_path_factory, monkeypatch):
+    """No test reads or writes a real data directory, wherever it lives (#1208).
+
+    Set on the settings object, so every module that resolves the registry
+    (``get_projects_file`` imported by name included) lands in a temporary
+    directory, also when ``APP_PROJECTS_DATA_DIR`` names a real one. A test that
+    points ``PROJECTS_DATA_DIR`` elsewhere still wins.
+    """
+    try:
+        from server.config import get_settings  # noqa: PLC0415 - optional in backend-only runs
+    except ImportError:  # backend-only environment: no web-server settings
+        return
+    monkeypatch.setattr(
+        get_settings(), "PROJECTS_DATA_DIR", str(tmp_path_factory.mktemp("pfactory"))
+    )

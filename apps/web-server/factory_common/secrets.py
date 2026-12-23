@@ -59,9 +59,20 @@ def _p(name: str, pattern: str, description: str, flags: int = 0) -> SecretPatte
     return SecretPattern(name=name, regex=re.compile(pattern, flags), description=description)
 
 
+# The private-key rule before #4039, kept so ``redact()`` still removes what it
+# removed: the rule below ends a block only at the BEGIN line's own label.
+_FIRST_END_KEY = _p(
+    "private-key-block",
+    r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY(?: BLOCK)?-----"
+    r"(?:[\s\S]*?-----END (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY(?: BLOCK)?-----"
+    r"|[\s\S]*)",
+    "The private-key rule before #4039.",
+)
+
 # Canonical pattern table (single source of truth for the fleet).
 #
-# Ordering matters only for reporting; redaction applies every pattern. Patterns
+# Every pattern reads the original text. The order also matters: ``redact()``
+# still applies them one after another for its second view (#4039). Patterns
 # that wrap a credential in context (headers, URL userinfo) use a named ``secret``
 # group so the context is preserved in redacted output.
 SECRET_PATTERNS: tuple[SecretPattern, ...] = (
@@ -95,10 +106,15 @@ SECRET_PATTERNS: tuple[SecretPattern, ...] = (
         r"(?:A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}",
         "AWS access key id.",
     ),
+    # The second branch redacts a key cut off before its footer; without it,
+    # many BEGIN lines with no END take quadratic time (Factory#4033).
+    # The END marker must carry the BEGIN line's label (#4039).
     _p(
         "private-key-block",
-        r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----",
-        "PEM/OpenSSH private-key header.",
+        r"-----BEGIN (?P<label>[A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?)-----"
+        r"(?:[\s\S]*?-----END (?P=label)-----|[\s\S]*)",
+        "PEM/OpenSSH private key, header through the footer with the same label "
+        "(or to the end of the text when there is none).",
     ),
     _p(
         "authorization-bearer",
@@ -115,12 +131,17 @@ SECRET_PATTERNS: tuple[SecretPattern, ...] = (
         r"(?i:private-token)\s*[:=]\s*(?P<secret>[A-Za-z0-9._-]{8,})",
         "GitLab PRIVATE-TOKEN header value.",
     ),
+    # The scheme part starts at the LAST letter before "://" (one letter, then only
+    # digits and "+.-"), so a long run is read once. Widening the class back to
+    # [A-Za-z0-9+.-] finds the same secrets in quadratic time (Factory#4023).
+    # The letter is either case: schemes are case-insensitive (Factory#4024).
     _p(
         "url-userinfo",
-        r"(?P<scheme>[a-z][a-z0-9+.-]*://)(?P<user>[^:@/\s]+):(?P<secret>[^@/\s]+)@",
+        r"(?P<scheme>[A-Za-z][0-9+.-]*://)(?P<user>[^:@/\s]+):(?P<secret>[^@/\s]+)@",
         "Credential embedded in a URL (scheme://user:secret@host).",
     ),
 )
+_IN_TURN = tuple(_FIRST_END_KEY if p.name == "private-key-block" else p for p in SECRET_PATTERNS)
 
 
 def scan(text: str) -> list[tuple[str, str]]:
@@ -139,17 +160,77 @@ def scan(text: str) -> list[tuple[str, str]]:
     return findings
 
 
+def _starred(text: str, spans: list[tuple[int, int]]) -> str:
+    """*text* with *spans*, which may overlap, replaced by the same length of ``*``."""
+    parts, done = [], 0
+    for start, end in sorted(spans):
+        if end > done:
+            begin = max(start, done)
+            parts += [text[done:begin], "*" * (end - begin)]
+            done = end
+    return "".join([*parts, text[done:]])
+
+
+def _spans(text: str) -> list[tuple[int, int]]:
+    """Sorted, non-overlapping spans of *text* that ``redact`` removes."""
+    spans: list[tuple[int, int]] = []
+
+    def span(match: re.Match[str]) -> tuple[int, int]:
+        return match.span("secret") if match.groupdict().get("secret") is not None else match.span()
+
+    def mask(match: re.Match[str]) -> str:
+        start, end = span(match)
+        spans.append((start, end))
+        whole, at = match.group(0), match.start()
+        return whole[: start - at] + "*" * (end - start) + whole[end - at :]
+
+    keys: list[tuple[int, int]] = []
+    for pattern in SECRET_PATTERNS:
+        found = list(map(span, pattern.regex.finditer(text)))
+        spans += found
+        if pattern.name == "private-key-block":
+            keys = found
+    masked = text  # what was removed before #4039, with offsets unchanged
+    for pattern in _IN_TURN:
+        masked = pattern.regex.sub(mask, masked)
+    if not spans:
+        return []
+    # The current rules also run in turn, so a URL password around a key block is
+    # still seen: over the text with every span found so far removed, then with only
+    # the key blocks removed (a Bearer value can run into the scheme and hide it in
+    # the first). Not over the copy above: a token there can run into a key's
+    # header or END line.
+    for removed in filter(None, (spans, keys)):
+        masked = _starred(text, removed)
+        for pattern in SECRET_PATTERNS:
+            masked = pattern.regex.sub(mask, masked)
+    # In turn, a plain Bearer value still hides the URL rule with only the keys
+    # removed, so there every rule also reads that text on its own.
+    if keys:
+        bare = _starred(text, keys)
+        spans += [span(m) for p in SECRET_PATTERNS for m in p.regex.finditer(bare)]
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted(spans):
+        if merged and start < merged[-1][1]:  # overlap; touching spans stay two
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
 def redact(text: str) -> str:
     """Return *text* with every recognised secret replaced by the placeholder.
 
     Safe to wrap any log line / error string / argv with. Context around a
     credential (header names, URL scheme + user) is preserved; only the secret
-    span is replaced.
+    span is replaced. Every rule reads the original text, and overlapping
+    matches become one placeholder.
     """
-    result = text
-    for pattern in SECRET_PATTERNS:
-        result = pattern.regex.sub(pattern.redacted, result)
-    return result
+    parts, done = [], 0
+    for start, end in _spans(text):
+        parts += [text[done:start], PLACEHOLDER]
+        done = end
+    return "".join([*parts, text[done:]])
 
 
 def contains_secret(text: str) -> bool:

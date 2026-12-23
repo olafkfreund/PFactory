@@ -77,22 +77,21 @@ def get_config(project_id: str) -> dict[str, Any] | None:
 
 def save_config(project_id: str, config: dict[str, Any]) -> bool:
     """Persist the config into projects.json under settings.autoFix."""
-    from ..routes.projects import load_projects, save_projects
+    from .project_paths import updating_projects
 
-    projects = load_projects()
-    if project_id not in projects:
-        return False
+    with updating_projects() as projects:
+        if project_id not in projects:
+            return False
 
-    project = projects[project_id]
-    settings = project.setdefault("settings", {})
-    existing_queue = (settings.get("autoFix") or {}).get("queue", [])
-    settings["autoFix"] = {
-        **DEFAULT_AUTO_FIX_CONFIG,
-        **config,
-        # Preserve queue across config updates
-        "queue": existing_queue,
-    }
-    save_projects(projects)
+        project = projects[project_id]
+        settings = project.setdefault("settings", {})
+        existing_queue = (settings.get("autoFix") or {}).get("queue", [])
+        settings["autoFix"] = {
+            **DEFAULT_AUTO_FIX_CONFIG,
+            **config,
+            # Preserve queue across config updates
+            "queue": existing_queue,
+        }
     return True
 
 
@@ -107,32 +106,36 @@ def get_queue(project_id: str) -> list[dict[str, Any]]:
     return (settings.get("autoFix") or {}).get("queue", [])
 
 
-def _set_queue(project_id: str, queue: list[dict[str, Any]]) -> None:
-    """Replace the queue in projects.json."""
-    from ..routes.projects import load_projects, save_projects
+def _upsert_queue_item(
+    project_id: str, item: dict[str, Any], *, expected: dict[str, Any] | None = None
+) -> bool:
+    """Add or update a queue item keyed by issueNumber+repo.
 
-    projects = load_projects()
-    if project_id not in projects:
-        return
-    settings = projects[project_id].setdefault("settings", {})
-    auto_fix = settings.setdefault("autoFix", dict(DEFAULT_AUTO_FIX_CONFIG))
-    auto_fix["queue"] = queue
-    save_projects(projects)
+    The queue is read and written under one lock (#1222). With ``expected``,
+    store only if the stored item still equals it. Returns False, and writes
+    nothing, when the project is missing or ``expected`` no longer matches.
+    """
+    from .project_paths import updating_projects
 
-
-def _upsert_queue_item(project_id: str, item: dict[str, Any]) -> None:
-    """Add or update a queue item keyed by issueNumber+repo."""
-    queue = get_queue(project_id)
     key = (item["issueNumber"], item.get("repo", ""))
-    found = False
-    for i, existing in enumerate(queue):
-        if (existing["issueNumber"], existing.get("repo", "")) == key:
-            queue[i] = item
-            found = True
-            break
-    if not found:
-        queue.append(item)
-    _set_queue(project_id, queue)
+    with updating_projects() as projects:
+        if project_id not in projects:
+            return False
+        # Look up without creating anything, so a refused write changes nothing.
+        settings = projects[project_id].get("settings") or {}
+        queue = (settings.get("autoFix") or {}).get("queue", [])
+        for i, existing in enumerate(queue):
+            if (existing["issueNumber"], existing.get("repo", "")) == key:
+                if expected is not None and existing != expected:
+                    return False
+                queue[i] = item
+                return True
+        if expected is not None:
+            return False
+        settings = projects[project_id].setdefault("settings", {})
+        auto_fix = settings.setdefault("autoFix", dict(DEFAULT_AUTO_FIX_CONFIG))
+        auto_fix.setdefault("queue", []).append(item)
+    return True
 
 
 def _existing_issue_numbers(project_path: Path) -> set[int]:
@@ -600,6 +603,7 @@ async def _pull_clone_if_any(project_id: str) -> None:
         from .project_workspace_service import (
             GitOperationError,
             clone_or_update,
+            pod_github_credential,
         )
 
         await clone_or_update(
@@ -607,6 +611,7 @@ async def _pull_clone_if_any(project_id: str) -> None:
             branch=proj.get("clonedBranch"),
             slug=project_path.name,
             root=project_path.parent,
+            credential=pod_github_credential(git_url),
         )
         logger.debug("[auto_fix] pulled %s before poll", sanitize_log(project_path))
     except GitOperationError as e:

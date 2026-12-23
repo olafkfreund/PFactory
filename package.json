@@ -1,6 +1,6 @@
 {
   "name": "pfactory",
-  "version": "0.9.10",
+  "version": "0.9.11",
   "description": "PFactory (Plan Factory) - AI planning & governance incubator: ingests project plans, enriches with live org/cloud context, runs review gates, emits governed epics + child issues for AIFactory to execute.",
   "license": "MIT OR GPL-3.0-only",
   "author": "DataSeek Team",
@@ -59,6 +59,8 @@
   "overrides": {
     "@babel/core": "^7.29.6",
     "esbuild": "^0.28.1",
-    "postcss-selector-parser": "^6.1.5"
+    "postcss-selector-parser": "^6.1.5",
+    "parse5": "8.1.1",
+    "hast-util-raw": "^9.2.2"
   }
 }

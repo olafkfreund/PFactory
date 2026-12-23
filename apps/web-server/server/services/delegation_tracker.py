@@ -131,15 +131,16 @@ async def scan_delegated_tasks(project_id: str) -> dict[str, Any]:
             updated["prNumber"] = match["number"]
             updated["prUrl"] = match["url"]
             updated["updatedAt"] = now.isoformat()
-            _upsert_queue_item(project_id, updated)
-            promoted.append(
-                {
-                    "issueNumber": issue_number,
-                    "prNumber": match["number"],
-                    "prUrl": match["url"],
-                }
-            )
-            await _emit_status(project_id, item, "in_review", pr_number=match["number"])
+            # Skipped if the item changed while we waited; the next poll looks again.
+            if _upsert_queue_item(project_id, updated, expected=item):
+                promoted.append(
+                    {
+                        "issueNumber": issue_number,
+                        "prNumber": match["number"],
+                        "prUrl": match["url"],
+                    }
+                )
+                await _emit_status(project_id, item, "in_review", pr_number=match["number"])
             continue
 
         # No match yet — check the decline window.
@@ -149,9 +150,9 @@ async def scan_delegated_tasks(project_id: str) -> dict[str, Any]:
             updated["status"] = "declined"
             updated["declinedAt"] = now.isoformat()
             updated["updatedAt"] = now.isoformat()
-            _upsert_queue_item(project_id, updated)
-            declined.append({"issueNumber": issue_number})
-            await _emit_status(project_id, item, "declined")
+            if _upsert_queue_item(project_id, updated, expected=item):
+                declined.append({"issueNumber": issue_number})
+                await _emit_status(project_id, item, "declined")
 
     logger.info(
         "[delegation_tracker] scan project=%s delegated=%d promoted=%d declined=%d",

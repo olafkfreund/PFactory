@@ -35,6 +35,7 @@ import json
 import logging
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 logger = logging.getLogger(__name__)
 
@@ -246,6 +247,60 @@ def create_plan_tools() -> list:  # noqa: PLR0915 - one tool registration per su
             return _err(str(exc))
 
     tools.append(plan_categories)
+
+    async def source_request(method: str, path: str, **kwargs: Any) -> dict[str, Any]:
+        try:
+            return _ok(await http_client.request(method, path, **kwargs))
+        except http_client.MCPHTTPError as exc:
+            status = f"HTTP {exc.status_code}" if exc.status_code else "request failed"
+            return _err(f"Plan sources {status}; check server logs")
+        except Exception:
+            logger.exception("Plan sources request failed")
+            return _err("Plan sources request failed; check server logs")
+
+    @tool(
+        "plan_sources_get",
+        "Read the deployment and project settings for plan enrichment sources.",
+        {
+            "type": "object",
+            "properties": {"project_id": {"type": "string"}},
+            "required": ["project_id"],
+        },
+    )
+    async def plan_sources_get(args: dict[str, Any]) -> dict[str, Any]:
+        return await source_request(
+            "GET", "/api/plan/meta/adapters", params={"project_id": args["project_id"]}
+        )
+
+    tools.append(plan_sources_get)
+
+    @tool(
+        "plan_sources_set",
+        "Set disabled plan adapters and connectors for a project. Requires project admin access.",
+        {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string"},
+                "disabled_adapters": {"type": "array", "items": {"type": "string"}},
+                "disabled_connectors": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["project_id", "disabled_adapters", "disabled_connectors"],
+        },
+    )
+    async def plan_sources_set(args: dict[str, Any]) -> dict[str, Any]:
+        project_id = quote(args["project_id"], safe="")
+        return await source_request(
+            "PATCH",
+            f"/api/projects/{project_id}/plan-sources",
+            json={
+                "disabledPlanSources": {
+                    "adapters": args["disabled_adapters"],
+                    "connectors": args["disabled_connectors"],
+                }
+            },
+        )
+
+    tools.append(plan_sources_set)
 
     @tool(
         "plan_approve",

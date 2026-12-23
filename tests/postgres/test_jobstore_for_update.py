@@ -21,6 +21,7 @@ import threading
 from pathlib import Path
 
 import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
 
 _WEB = Path(__file__).parent.parent.parent / "apps" / "web-server"
 if str(_WEB) not in sys.path:
@@ -121,3 +122,77 @@ def test_double_start_same_job_is_safe(test_postgres_url, pg_schema):
 
     # Idempotent: the job is running exactly once regardless of the races.
     assert store.running_count() == 1
+
+
+@pytest.mark.usefixtures("pg_schema")
+def test_release_grant_is_conditional_on_postgres(test_postgres_url):
+    """#1209: the release UPDATE matches ``admission.started_at`` in a real JSON column."""
+    store = JobStateStore(database_url=test_postgres_url, max_concurrent=1)
+    store.upsert("j", service_status="ingested")
+    first = store.try_start("j")["admission"]["started_at"]
+    assert store.release_grant("j", "not-this-grant", error="stale") is False
+    assert store.release_grant("j", first, error="caller cancelled") is True
+    assert store.get("j")["lifecycle_state"] == "failed"
+    assert store.running_count() == 0
+
+    second = store.try_start("j")["admission"]["started_at"]
+    assert store.release_grant("j", first, error="stale") is False
+    row = store.get("j")
+    assert row["lifecycle_state"] == "running"
+    assert row["admission"]["started_at"] == second
+    store.close()
+
+
+@pytest.mark.usefixtures("pg_schema")
+def test_mirror_unless_running_on_postgres(test_postgres_url):
+    """#1209: the edit's write is refused only while a run holds the row."""
+    store = JobStateStore(database_url=test_postgres_url, max_concurrent=1)
+    assert store.mirror_unless_running("j", service_status="ingested") is True  # created
+    assert store.mirror_unless_running("j", service_status="processed") is True
+    store.try_start("j")
+    assert store.mirror_unless_running("j", service_status="ingested") is False
+    assert store.get("j")["lifecycle_state"] == "running"
+    store.close()
+
+
+def _compete(monkeypatch, competitor, *, before_read: bool) -> None:
+    """Run ``competitor`` around the edit's first row read, after its UPDATE."""
+    real = AsyncSession.get
+
+    async def get(self, *args, **kwargs):
+        monkeypatch.setattr(AsyncSession, "get", real)
+        if before_read:
+            competitor()
+        row = await real(self, *args, **kwargs)
+        if not before_read:
+            competitor()
+        return row
+
+    monkeypatch.setattr(AsyncSession, "get", get)
+
+
+@pytest.mark.usefixtures("pg_schema")
+def test_edit_write_after_a_competing_queued_insert_succeeds(test_postgres_url, monkeypatch):
+    store = JobStateStore(database_url=test_postgres_url)
+    other = JobStateStore(database_url=test_postgres_url)
+    _compete(monkeypatch, lambda: other.upsert("j", service_status="processed"), before_read=True)
+    assert store.mirror_unless_running("j", service_status="ingested") is True
+    assert store.get("j")["service_status"] == "ingested"
+    store.close()
+    other.close()
+
+
+@pytest.mark.usefixtures("pg_schema")
+def test_create_loses_to_a_competing_insert_and_grant(test_postgres_url, monkeypatch):
+    store = JobStateStore(database_url=test_postgres_url)
+    other = JobStateStore(database_url=test_postgres_url)
+
+    def insert_and_grant() -> None:
+        other.upsert("j", service_status="ingested")
+        other.try_start("j")
+
+    _compete(monkeypatch, insert_and_grant, before_read=False)
+    assert store.mirror_unless_running("j", service_status="ingested") is False
+    assert store.get("j")["lifecycle_state"] == "running"
+    store.close()
+    other.close()

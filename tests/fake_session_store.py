@@ -14,6 +14,7 @@ class FakeSessionStore:
         self.rows: dict[str, tuple[str, int]] = {}
         self.lease: dict[str, str] = {}
         self.lease_calls: list[tuple[str, str, int]] = []
+        self.renew_calls: list[tuple[str, str, int]] = []
         self.released: list[tuple[str, str]] = []
         self.acquire_error: Exception | None = None
         self.release_error: Exception | None = None
@@ -65,6 +66,10 @@ class FakeSessionStore:
             return False  # like the real UPDATE: no row, nothing to lease
         self.lease[session_id] = owner
         return True
+
+    def renew_emit_lease(self, session_id: str, owner: str, ttl_seconds: int) -> bool:
+        self.renew_calls.append((session_id, owner, ttl_seconds))
+        return self.lease.get(session_id) == owner
 
     def release_emit_lease(self, session_id: str, owner: str) -> None:
         self.released.append((session_id, owner))
