@@ -4,6 +4,7 @@
 
 ### Bug Fixes
 
+- A plan change the shared session store did not take now answers 503 instead of success. An emit or handoff still finishes, and the error names the issues, PR or task it created (#1246).
 - An edited plan whose old intent branch was already pushed is published on a new branch; the old branch is left in place (#1245).
 - Removed the unused `plan.agent_api.plan_process`, which ran a plan without holding its row (#1244).
 - A run that another run replaced no longer writes the plan, and a rejected plan gets no draft PR until its text changes and it is processed again (#1238).

@@ -242,16 +242,16 @@ def _tool_get_task_contract(args: dict[str, Any]) -> dict[str, Any]:
     # Build on demand (dry-run) if the plan has been processed.
     if sess.epic is None:
         raise _ToolError("plan not yet processed — cannot build a task contract")
-    from plan.service import SERVICE, EmitInProgressError, StaleSessionError
+    from plan.service import SERVICE, EmitInProgressError, SessionStoreError, StaleSessionError
 
     try:
         # The returned session carries the contract: with the shared store,
         # `sess` is a copy from before the call and never gets one (#779).
         sess = SERVICE.emit_contract(sess.session_id, dry_run=True)
-    except (EmitInProgressError, StaleSessionError) as exc:
+    except (EmitInProgressError, SessionStoreError, StaleSessionError) as exc:
         # A dry run takes no emit lease, but it holds the plan's row (#1230) and
         # saves the session: a run may hold it, or another replica may have
-        # changed it first (#758). Say so, so the caller knows a retry will work.
+        # changed it first (#758), or the store took no write (#1246). Say so, so the caller knows a retry will work.
         raise _ToolError(str(exc)) from exc
     except Exception as exc:
         logger.exception(

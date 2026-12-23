@@ -189,6 +189,18 @@ None yet.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_plan_session_store_failure.py` on the old code → 28 failed, 1 passed
+- 1: `pytest tests/test_plan_session_store_failure.py` → 29 passed; with only the job row undo for a lost disk copy removed → 1 failed
+- 2 red: the live emit, retry, stage push and handoff tests in that file on the old code → failed
+- 2: the 61 test files that mention `PlanService`, `session_store` or `plan.service` → 1071 passed, 1 failed; that test (`test_backfill_skips_missing_registry_and_unavailable_db`) also fails alone on plain dev
+- 3: `test_the_app_answers_503`, `test_the_contract_tool_says_that_a_retry_can_work` → passed
+- 4: CHANGELOG.md
+- O1: ingest, approve, process, approved-ingest and 503 tests → passed
+- O2: live emit, last-write blip, retried-cache, stage push and handoff tests → passed
+- O3: live emit, stage setup, stage push, contract emit and handoff tests → passed
+- O4: refused edit and approve tests with a job store, also for a disk copy → passed
+- O5: the 61 files above → no new failure
+
 ## Review triage
 
 - agy-plan r1: 4 findings
