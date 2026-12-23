@@ -19,8 +19,12 @@ path segment is the issue number.
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Protocol
+
+# Hard limit on one ``gh`` process; a live emit also caps it at half its lease (#1234).
+GH_CALL_TIMEOUT_SECONDS = 60
 
 
 class GhRunnerError(RuntimeError):
@@ -41,18 +45,24 @@ def _default_runner_fn(
     *,
     cwd: Path,
     stdin: str | None = None,
+    timeout: float = GH_CALL_TIMEOUT_SECONDS,
 ) -> _SubprocessResultLike:
     """Default runner that ACTUALLY shells out."""
     import subprocess
 
-    return subprocess.run(
-        argv,
-        cwd=str(cwd),
-        input=stdin if stdin is not None else None,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        return subprocess.run(
+            argv,
+            cwd=str(cwd),
+            input=stdin if stdin is not None else None,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        # No argv in the text: a title must not make this look retryable (#1234).
+        raise GhRunnerError("gh timed out") from None
 
 
 def _parse_issue_number(stdout: str) -> int:
@@ -80,12 +90,21 @@ class GhCliRunner:
         *,
         repo_dir: Path | None = None,
         runner_fn: Callable[..., _SubprocessResultLike] | None = None,
+        before_call: Callable[[], None] | None = None,
+        timeout: float = GH_CALL_TIMEOUT_SECONDS,
     ) -> None:
         if not repo_slug:
             raise GhRunnerError("repo_slug ('owner/repo') is required for live emit")
         self._repo = repo_slug
         self._cwd = repo_dir or Path.cwd()
-        self._run = runner_fn or _default_runner_fn
+        self._run = runner_fn or partial(_default_runner_fn, timeout=timeout)
+        self._before_call = before_call
+
+    def _call(self, argv: list[str], *, stdin: str | None = None) -> _SubprocessResultLike:
+        """Run one ``gh`` command, after ``before_call`` (which may refuse it)."""
+        if self._before_call:
+            self._before_call()
+        return self._run(argv, cwd=self._cwd, stdin=stdin)
 
     def _ensure_labels(self, labels: list[str]) -> None:
         """Best-effort: create any labels that don't exist yet so a later
@@ -103,7 +122,7 @@ class GhCliRunner:
         """
         for label in labels:
             try:
-                self._run(
+                self._call(
                     [
                         "gh",
                         "label",
@@ -115,8 +134,6 @@ class GhCliRunner:
                         "ededed",
                         "--force",
                     ],
-                    cwd=self._cwd,
-                    stdin=None,
                 )
             except Exception:  # noqa: BLE001 — label bootstrap is best-effort
                 pass
@@ -129,7 +146,7 @@ class GhCliRunner:
         argv = ["gh", "issue", "create", "-R", self._repo, "--title", title, "--body-file", "-"]
         for label in labels:
             argv += ["--label", label]
-        res = self._run(argv, cwd=self._cwd, stdin=body)
+        res = self._call(argv, stdin=body)
         if res.returncode != 0:
             raise GhRunnerError(f"gh issue create failed: {(res.stderr or '').strip()[:300]}")
         return _parse_issue_number(res.stdout)
@@ -141,17 +158,15 @@ class GhCliRunner:
         this resolves it first. Any failure raises ``GhRunnerError`` — the emitter
         records it as a (non-fatal) warning and the emit still succeeds.
         """
-        res = self._run(
+        res = self._call(
             ["gh", "api", f"repos/{self._repo}/issues/{child}", "--jq", ".id"],
-            cwd=self._cwd,
-            stdin=None,
         )
         if res.returncode != 0:
             raise GhRunnerError(
                 f"resolve issue #{child} id failed: {(res.stderr or '').strip()[:200]}"
             )
         child_id = (res.stdout or "").strip()
-        res2 = self._run(
+        res2 = self._call(
             [
                 "gh",
                 "api",
@@ -161,8 +176,6 @@ class GhCliRunner:
                 "-F",
                 f"sub_issue_id={child_id}",
             ],
-            cwd=self._cwd,
-            stdin=None,
         )
         if res2.returncode != 0:
             raise GhRunnerError(

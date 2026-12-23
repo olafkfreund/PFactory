@@ -272,11 +272,24 @@ def _post_with_readback(
         # required") → silent create-and-run fallback. (#517 PARR)
         _title = str(contract.get("feature") or spec_id or "task")[:120]
         _desc = "; ".join(contract.get("final_acceptance") or [])[:500] or _title
-        resp = http.post(
-            url,
-            params={"project_id": project_id, "title": _title, "description": _desc},
-            json={"plan": contract},
-        )
+        try:
+            resp = http.post(
+                url,
+                params={"project_id": project_id, "title": _title, "description": _desc},
+                json={"plan": contract},
+            )
+        except PostRefused:
+            if not correlation["task_id"]:
+                raise
+            # An earlier send made a task: report its id, outcome still unknown.
+            return {
+                **base_result,
+                "ok": False,
+                "outcome": "unknown",
+                "verified": False,
+                "correlation": dict(correlation),
+                "errors": ["Task creation outcome unknown; check the task before retrying"],
+            }
         body = _response_body(resp)
         task_id = _extract_task_id(body)
         correlation["task_id"] = task_id
@@ -354,6 +367,24 @@ def _attach_pubkey_signature(contract: dict[str, Any]) -> None:
         )
     except (ValueError, binascii.Error, ImportError) as exc:  # ImportError: no cryptography
         logger.warning("Ed25519 contract signing skipped: %s", type(exc).__name__)
+
+
+class PostRefused(RuntimeError):  # noqa: N818 - a refusal, caught only by emit
+    """The caller refused a send; ``sent`` says whether an earlier one had left."""
+
+    def __init__(self, *, sent: bool) -> None:
+        super().__init__("send refused")
+        self.sent = sent
+
+
+def _refused_after_send(url: str) -> dict[str, Any]:
+    return {
+        "ok": False,
+        "dry_run": False,
+        "endpoint": url,
+        "outcome": "unknown",
+        "errors": ["Task creation outcome unknown; check AIFactory for the task before retrying"],
+    }
 
 
 def emit_contract(  # noqa: PLR0911, PLR0912 - validation, dry-run, and fallback exit independently
@@ -466,6 +497,10 @@ def emit_contract(  # noqa: PLR0911, PLR0912 - validation, dry-run, and fallback
             signed=signed,
             max_retries=max_retries,
         )
+    except PostRefused as exc:
+        if not exc.sent:
+            raise
+        return _refused_after_send(url)
     except Exception as exc:
         # Fast-path unavailable; the legacy fallback is explicitly opt-in.
         # Factory#718: `exc` is whatever `_post_with_readback`'s transport call
@@ -532,6 +567,10 @@ def emit_contract(  # noqa: PLR0911, PLR0912 - validation, dry-run, and fallback
                 http=http,
                 dry_run=False,
             )
+        except PostRefused as refused:
+            if not refused.sent:
+                raise
+            return _refused_after_send(url)
         except Exception as fb_exc:  # noqa: BLE001 - the handoff must never 500
             logger.warning(
                 "emit_contract create-and-run fallback also failed for spec_id=%s: %s",
