@@ -188,6 +188,9 @@ Revert the merge commit. No schema change; the extra JSON field is ignored.
   back instead of trying them on every sweep.
 - Step 1: a run that fails after it was replaced raises `StaleSessionError`
   instead of its own error, so its setup does not touch the newer run's plan.
+- `tests/test_plan_discard.py` and `tests/test_plan_service_durable_state.py`
+  (not in `files:`) use a fake job store, but picked up a real plan store when
+  `DATABASE_URL` is set, as in the PostgreSQL CI job. They now use no plan store.
 - Step 3: `test_pushed_branch_needs_deleting` now goes through a real reject,
   edit, reprocess and poll.
 
@@ -202,6 +205,7 @@ Temporary HOME. `T` as above. Red runs use the new tests on `origin/dev`.
 - 3: `pytest $T` → 180 passed
 - 3 red: `pytest $T -k "rejected or pushed_branch"` → 5 failed, 2 passed (`test_pushed_branch_needs_deleting` passes today, as planned)
 - 3 red: `the cases added or changed after the diff review, on the reviewed commit` → 3 failed, 3 passed
+- 3: `pytest tests/test_plan_discard.py tests/test_plan_service_durable_state.py` with `DATABASE_URL` on PostgreSQL → 33 passed (6 failed in CI before the test setup was fixed)
 - 4: `pytest tests/postgres/test_session_write_grant_pg.py -m postgres` → 3 passed, five times in a row, on a throwaway PostgreSQL 18; PG 15 and 16 run in CI
 - 4 red: the same test with no guard → 3 failed; with a plain read instead of a lock → 3 failed; with the check committed before the write → 2 failed
 - 5: `grep -c 1238 CHANGELOG.md` → 1

@@ -134,6 +134,8 @@ def _patch_slotdenied(monkeypatch):
     mod.jobstore = sub
     monkeypatch.setitem(sys.modules, "server", mod)
     monkeypatch.setitem(sys.modules, "server.jobstore", sub)
+    # A real plan store has no job rows to match the fake one's (#1238).
+    monkeypatch.setattr("plan.service._resolve_session_store", lambda: None)
     yield
 
 
