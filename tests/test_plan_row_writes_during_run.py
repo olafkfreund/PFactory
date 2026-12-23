@@ -12,6 +12,7 @@ import os
 import sys
 import threading
 import time
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
@@ -20,11 +21,12 @@ from unittest.mock import AsyncMock
 from urllib.error import URLError
 
 import pytest
+
+from plan import stage_machine as sm
 from plan.decompose.models import ChildIssue
 from plan.emit import contract_emit
 from plan.service import EmitInProgressError, PlanService, PlanServiceError, StaleSessionError
 from plan.stage_policy import StageJobState
-
 from tests.test_emit_resumable import _approved, _Gh
 
 pytest.importorskip("sqlalchemy")
@@ -32,11 +34,12 @@ _WEB = Path(__file__).resolve().parents[1] / "apps" / "web-server"
 if str(_WEB) not in sys.path:
     sys.path.append(str(_WEB))
 
+from sqlalchemy import create_engine, text, update  # noqa: E402
+from sqlalchemy.ext.asyncio import create_async_engine  # noqa: E402
+
 from server.jobstore import JobStateStore, PlanSessionStore  # noqa: E402
 from server.jobstore.models import JobState  # noqa: E402
 from server.jobstore.plan_session_models import PlanSessionCounter, PlanSessionRow  # noqa: E402
-from sqlalchemy import create_engine, text, update  # noqa: E402
-from sqlalchemy.ext.asyncio import create_async_engine  # noqa: E402
 
 _PLAN = """# Refund API
 Add a REST API endpoint to the payments microservice with auth and a Kubernetes
@@ -235,7 +238,11 @@ async def test_superseded_run_cannot_move_the_newer_grant(svc, store):
         take_over(svc, sid)
     finally:
         finish.set()
-    await run
+    if svc._session_store is None:
+        await run
+    else:
+        with pytest.raises(StaleSessionError):
+            await run
 
     row = store.get(sid)
     assert row["lifecycle_state"] == "running"
@@ -862,6 +869,7 @@ async def test_outcome_event_during_a_run_is_stored(svc, store):
 def test_two_racing_outcome_events_are_both_stored(shared, monkeypatch):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
+
     from server.routes import contract_events
 
     sid = _rejected(shared)
@@ -1381,7 +1389,7 @@ def test_a_selected_sweep_respects_a_cleared_obligation(shared, published, monke
     real = type(shared).process_async
 
     def drop_and_reprocess():
-        _reject(shared, sid)
+        _setup(shared, sid, bootstrap_owed=False)
         asyncio.run(real(shared, sid, external_runner=lambda _p, _e: []))
 
     async def around(session_id, **kw):
@@ -1592,3 +1600,379 @@ def test_one_refused_label_write_stops_the_rest(shared, monkeypatch):
 
     assert shared.get(sid).stage_state["current_stage"] == "building"
     assert _outside_writes(provider) == 0
+
+
+# ── #1238: a superseded run writes nothing, a rejected plan stays unpublished ─
+
+
+def _take_over(store, url: str, sid: str) -> str:
+    """Both leases lapse and another grant takes the row; returns its stamp."""
+    # Its own thread: some callers sit inside a running event loop.
+    lapse = threading.Thread(target=_emit_lease, args=(url, sid, _PAST))
+    lapse.start()
+    lapse.join()
+    store.heartbeat(sid, ttl_seconds=-1)
+    store.reclaim_expired()
+    grant = store.try_start(sid)
+    assert grant["granted"]
+    return grant["admission"]["started_at"]
+
+
+def _parked():
+    entered, finish = threading.Event(), threading.Event()
+
+    def runner(_plan, _epic):
+        entered.set()
+        assert finish.wait(timeout=20)
+        return []
+
+    return runner, entered, finish
+
+
+async def test_superseded_run_writes_nothing(shared, store):
+    sid = _processed(shared)
+    (run_a, in_a, end_a), (run_b, in_b, end_b) = _parked(), _parked()
+    first = asyncio.create_task(shared.process_async(sid, external_runner=run_a))
+    assert await asyncio.to_thread(in_a.wait, 20)
+    store.heartbeat(sid, ttl_seconds=-1)  # its heartbeat is late
+    assert store.reclaim_expired() == 1
+    second = asyncio.create_task(shared.process_async(sid, external_runner=run_b))
+    assert await asyncio.to_thread(in_b.wait, 20)
+    before = shared._session_store.get(sid)
+
+    end_a.set()
+    with pytest.raises(StaleSessionError):
+        await first
+    assert shared._session_store.get(sid) == before
+
+    end_b.set()
+    assert (await second).status == "processed"
+    assert store.get(sid)["lifecycle_state"] == "review"
+
+
+async def test_late_run_nobody_replaced_is_kept(shared, store):
+    sid = _processed(shared)
+    runner, entered, finish = _parked()
+    run = asyncio.create_task(shared.process_async(sid, external_runner=runner))
+    assert await asyncio.to_thread(entered.wait, 20)
+    store.heartbeat(sid, ttl_seconds=-1)
+    assert store.reclaim_expired() == 1
+    assert store.get(sid)["error"]
+
+    finish.set()
+    assert (await run).status == "processed"
+    row = store.get(sid)
+    assert (row["lifecycle_state"], row["error"]) == ("review", None)
+
+
+def test_superseded_hold_writes_nothing(shared, store, url, monkeypatch):
+    sid = _processed(shared)
+    real, seen = shared._holding_row, []
+
+    @contextmanager
+    def taken_over(session):
+        with real(session):
+            _take_over(store, url, sid)
+            seen.append(shared._session_store.get(sid))
+            yield
+
+    monkeypatch.setattr(shared, "_holding_row", taken_over)
+    with pytest.raises(StaleSessionError):
+        _reject(shared, sid)
+    assert seen == [shared._session_store.get(sid)]
+
+
+@pytest.mark.parametrize("taken", [True, False])
+@pytest.mark.usefixtures("published")
+def test_setup_callbacks_carry_the_grant(shared, store, url, monkeypatch, taken):
+    sid = _staged(shared)
+    versions: list = []
+
+    async def publish(state, _provider, _session, before_push, **_kw):
+        if taken:
+            _take_over(store, url, sid)
+        versions.append(shared._session_store.get(sid)[1])
+        try:
+            before_push("b" * 40)
+        finally:
+            versions.append(shared._session_store.get(sid)[1])
+        state.pr_number, state.stage_status = 2, "draft"
+        return state
+
+    monkeypatch.setattr(sm, "bootstrap_intent_pr", publish)
+    with pytest.raises(StaleSessionError) if taken else nullcontext():
+        _boot(shared, sid)
+    assert versions[1] - versions[0] == (0 if taken else 1)
+
+
+@pytest.mark.parametrize("path", ["recovery", "approval"])
+def test_superseded_poll_callbacks_write_nothing(shared, store, url, monkeypatch, path):
+    sid = _staged(shared)
+    _run_now(shared, sid)
+    state = _stage_state(
+        stage_status="advance_pending" if path == "recovery" else "draft",
+        current_stage="intent",
+        head_sha="h",
+    )
+    _setup(shared, sid, stage_state=state, bootstrap_owed=False)
+    seen: dict = {}
+
+    async def advance(state, _p, _s, before_push, **_kw):
+        _take_over(store, url, sid)
+        seen["version"] = shared._session_store.get(sid)[1]
+        before_push("b" * 40)
+        return state
+
+    async def approve(*_a):
+        return SimpleNamespace(stage="intent")
+
+    monkeypatch.setattr(sm, "advance_stage_on_pr", advance)
+    monkeypatch.setattr("plan.stage_policy.verify_bound_approval", approve)
+    monkeypatch.setattr(sm, "load_stage_policy", lambda *_a: SimpleNamespace(verify_lanes=()))
+    provider = AsyncMock()
+    provider.fetch_pr.return_value = SimpleNamespace(target_branch="main", state="open")
+    provider._gh_client.get_pr_head_sha.return_value = "h"
+    provider.fetch_pr_comments.return_value = [object()]
+    with suppress(StaleSessionError):
+        shared.poll_issue_stage(sid, provider=provider)
+    assert shared._session_store.get(sid)[1] == seen["version"], "superseded poll wrote"
+
+
+@pytest.mark.parametrize("when", ["after_hold", "before_hold", "uncontested"])
+@pytest.mark.usefixtures("published")
+def test_failed_setup_cleanup(shared, store, url, monkeypatch, when):
+    sid = _staged(shared)
+
+    def fail(*_a):
+        if when == "after_hold":
+            _take_over(store, url, sid)
+        raise RuntimeError("policy")
+
+    if when == "before_hold":
+
+        def get_provider(*_a):
+            assert store.try_start(sid)["granted"]  # another run holds the row
+            raise RuntimeError("provider")
+
+        monkeypatch.setattr("runners.github.providers.factory.get_provider", get_provider)
+        with pytest.raises(RuntimeError):
+            shared.bootstrap_issue_stage(sid)
+    else:
+        monkeypatch.setattr(sm, "load_stage_policy", fail)
+        with pytest.raises(RuntimeError):
+            _boot(shared, sid)
+    assert shared.get(sid).bootstrap_owed is (when != "uncontested")
+
+
+def _publish_failed_once(svc: PlanService, monkeypatch) -> str:
+    """A staged plan whose first draft PR failed: ``bootstrap_pending``."""
+
+    async def fail(*_a, **_kw):
+        raise RuntimeError("provider down")
+
+    sid = _staged(svc)
+    with monkeypatch.context() as patch:
+        patch.setattr(sm, "bootstrap_intent_pr", fail)
+        with pytest.raises(RuntimeError):
+            _boot(svc, sid)
+    assert svc.get(sid).stage_state["stage_status"] == "bootstrap_pending"
+    return sid
+
+
+def test_rejected_plan_is_not_published_by_the_poller(shared, published, stages_on, monkeypatch):
+    sid = _publish_failed_once(shared, monkeypatch)
+    _reject(shared, sid)
+    _run_now(shared, sid)
+    assert stages_on(shared) == []  # not even tried
+    assert published == []
+
+
+def test_rejected_plan_is_not_published_by_a_delayed_setup(shared, published):
+    sid = _staged(shared)
+    _run_now(shared, sid)  # a person's run, before the setup the intake spawned
+    _reject(shared, sid)
+    _run_now(shared, sid)
+    _boot(shared, sid)
+    assert published == []
+
+
+def test_edited_rejected_plan_is_published_once(shared, published, stages_on):
+    sid = _staged(shared)
+    _run_now(shared, sid)
+    _reject(shared, sid)
+    shared.update_plan(sid, description="A different refund plan")
+    stages_on(shared)
+    assert published == []  # edited, not processed yet
+    _run_now(shared, sid)
+    stages_on(shared)
+    stages_on(shared)
+    assert published == ["processed"]
+
+
+@pytest.mark.parametrize("path", ["edit_then_poll", "same_text_reprocess"])
+def test_old_reject_survives_an_edit(shared, published, stages_on, monkeypatch, path):
+    sid = _publish_failed_once(shared, monkeypatch)
+    _reject(shared, sid)
+    _rewrite(shared, sid, lambda p: p.pop("rejected_text", None))  # stored before #1238
+    shared.update_plan(sid, title=shared.get(sid).plan.title)
+    if path == "same_text_reprocess":
+        _run_now(shared, sid)
+    stages_on(shared)
+    assert published == []
+
+
+async def _from_issue(shared, monkeypatch, spawned, **over):
+    """The real route, with access and project lookups stubbed."""
+    from server.routes import plan_pipeline as pp, projects
+
+    async def org(*_a, **_k):
+        return None
+
+    async def access(*_a, **_k):
+        return SimpleNamespace(project_id="p1")
+
+    monkeypatch.setattr(pp, "SERVICE", shared)
+    monkeypatch.setattr(pp, "_ingest_org", org)
+    monkeypatch.setattr(pp, "require_repo_project_role", access)
+    monkeypatch.setattr(pp.project_paths, "load_projects", dict)
+    monkeypatch.setattr(pp, "resolve_tenant", lambda _r: "default")
+    monkeypatch.setattr(pp, "_user", lambda _r: None)
+    monkeypatch.setattr(
+        pp, "_attribution", lambda *_a, **_k: {"originator": None, "agent_identity": None}
+    )
+    monkeypatch.setattr(pp, "get_settings", lambda: SimpleNamespace(ISSUE_STAGES_ENABLED=True))
+    monkeypatch.setattr(pp, "spawn", lambda coro, name: spawned.append(coro))
+    monkeypatch.setattr(projects, "ensure_tracked_project", lambda *_a: None)
+    body = pp.FromIssueBody(
+        repo="o/r",
+        issue_number=1,
+        title="Refund API",
+        body="# Refund API\nAdd it.\n## Acceptance Criteria\n- refunds work\n",
+        **over,
+    )
+    return await pp.ingest_from_issue(body, request=None, db=None)
+
+
+@pytest.mark.parametrize("edit", ["same_text_ok", "edited_then_failed"])
+async def test_rejected_plan_is_not_published_by_a_redelivery(shared, published, monkeypatch, edit):
+    sid = await asyncio.to_thread(_staged, shared)
+    await asyncio.to_thread(_run_now, shared, sid)
+    await asyncio.to_thread(_reject, shared, sid)
+    if edit == "edited_then_failed":
+        await asyncio.to_thread(shared.update_plan, sid, description="changed")
+        real = shared._decompose
+        monkeypatch.setattr(shared, "_decompose", _boom)
+        with pytest.raises(RuntimeError):
+            await asyncio.to_thread(_run_now, shared, sid)
+        monkeypatch.setattr(shared, "_decompose", real)
+        assert shared.get(sid).status == "failed"
+    else:
+        await asyncio.to_thread(_run_now, shared, sid)
+    monkeypatch.setattr("runners.github.providers.factory.get_provider", lambda *_a: _provider())
+    spawned: list = []
+    result = await _from_issue(shared, monkeypatch, spawned)
+    for coro in spawned:
+        await coro
+    assert (result["session_id"], published) == (sid, [])
+
+
+@pytest.fixture
+def pushed(shared, monkeypatch, tmp_path):
+    """A real ``bootstrap_intent_pr`` whose push landed and whose PR call failed."""
+    remote: dict = {}
+    opened: list = []
+
+    def git(args, **_kw):
+        if args[0] == "clone":
+            (tmp_path / "w").mkdir(exist_ok=True)
+        if args[0] == "push":
+            remote["branch"] = dict(remote["staged"])
+        return SimpleNamespace(stdout="c" * 40 + "\n")
+
+    def write(_work, stage, slug, content):
+        remote["staged"] = {f"{stage}/{slug}": content}
+        return f"{stage}/{slug}.md"
+
+    @contextmanager
+    def clone(*_a):
+        ok = "branch" in remote
+        yield SimpleNamespace(ok=ok, path=tmp_path if ok else None, commit="c" * 40 if ok else None)
+
+    async def open_pr(**_kw):
+        if not opened:
+            opened.append(None)
+            raise RuntimeError("PR API down")
+        opened.append(1)
+        return 7, "u"
+
+    monkeypatch.setattr(sm, "_run_git", git)
+    monkeypatch.setattr(sm, "_write_stage_file", write)
+    monkeypatch.setattr(
+        sm, "_read_stage_file", lambda _p, s, slug: remote["branch"].get(f"{s}/{slug}")
+    )
+    monkeypatch.setattr(sm, "clone_for_recon", clone)
+    monkeypatch.setattr(sm, "_open_draft_pr", open_pr)
+    monkeypatch.setattr(sm, "sync_stage_label", AsyncMock())
+    monkeypatch.setattr(sm, "load_stage_policy", lambda *_a: SimpleNamespace(base_sha="a" * 40))
+    sid = _staged(shared)
+    provider = _provider()
+    provider.fetch_prs.return_value = []
+    with pytest.raises(RuntimeError):
+        shared.bootstrap_issue_stage(sid, provider=provider)
+    return SimpleNamespace(sid=sid, provider=provider, remote=remote, opened=opened)
+
+
+def test_pushed_branch_is_recovered(shared, pushed):
+    shared.bootstrap_issue_stage(pushed.sid, provider=pushed.provider)
+    assert shared.get(pushed.sid).stage_state["pr_number"] == 7
+    assert pushed.opened == [None, 1]
+
+
+def test_pushed_branch_needs_deleting(shared, pushed, stages_on, monkeypatch):
+    """The way out of a reject: edit, reprocess, delete the pushed branch."""
+    monkeypatch.setattr(
+        "runners.github.providers.factory.get_provider", lambda *_a: pushed.provider
+    )
+    _reject(shared, pushed.sid)
+    shared.update_plan(pushed.sid, description="A different refund plan")
+    _run_now(shared, pushed.sid)
+    with pytest.raises(ValueError, match="expected intent"):
+        shared.bootstrap_issue_stage(pushed.sid, provider=pushed.provider)
+    pushed.remote.pop("branch")
+    assert stages_on(shared) == [pushed.sid]
+    assert shared.get(pushed.sid).stage_state["pr_number"] == 7
+    assert pushed.opened == [None, 1]
+
+
+def test_superseded_recovery_opens_no_pr(shared, store, url, pushed):
+    async def no_pr(*_a):
+        _take_over(store, url, pushed.sid)  # while the lookup was slow
+        return []
+
+    pushed.provider.fetch_prs.side_effect = no_pr
+    with pytest.raises(StaleSessionError):
+        shared.bootstrap_issue_stage(pushed.sid, provider=pushed.provider)
+    assert pushed.opened == [None]
+
+
+def test_superseded_setup_leaves_a_finished_replacement_alone(shared, store, url, monkeypatch):
+    """Its own run fails after another run took the row and ended."""
+    sid = _staged(shared)
+    real = shared._decompose
+
+    def replaced(*_a, **_kw):
+        monkeypatch.setattr(shared, "_decompose", real)
+        _take_over(store, url, sid)
+        store.heartbeat(sid, ttl_seconds=-1)
+        store.reclaim_expired()
+        other = threading.Thread(target=_run_now, args=(shared, sid))
+        other.start()
+        other.join()
+        assert shared.get(sid).status == "processed"
+        raise RuntimeError("late failure")
+
+    monkeypatch.setattr(shared, "_decompose", replaced)
+    with pytest.raises(StaleSessionError):
+        _boot(shared, sid)
+    session = shared.get(sid)
+    assert (session.status, session.bootstrap_owed) == ("processed", True)

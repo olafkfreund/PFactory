@@ -35,6 +35,7 @@ class FakeSessionStore:
         seq: int,  # noqa: ARG002 - contract signature
         tenant_id: str | None,  # noqa: ARG002 - contract signature
         expected_version: int,
+        holder: str | None = None,  # noqa: ARG002 - contract signature
     ) -> int | None:
         if self.upsert_error is not None:
             raise self.upsert_error
