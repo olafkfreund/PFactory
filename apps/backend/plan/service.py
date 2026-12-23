@@ -2054,8 +2054,7 @@ class PlanService:
                 raise
             session.status = "failed"
             session.process_error = type(exc).__name__
-            with suppress(StaleSessionError):
-                self._save(session)
+            self._save(session)  # StaleSessionError: another run or edit owns the plan now
             if isinstance(exc, TokenCeilingError):
                 notify_completion(session)  # terminal event + sentinel, typed halt_reason
             raise

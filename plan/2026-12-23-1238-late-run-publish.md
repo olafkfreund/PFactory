@@ -181,26 +181,36 @@ Revert the merge commit. No schema change; the extra JSON field is ignored.
   statement (`_ending_failed_setup`), not a `try` around the whole body. It runs
   at the same point, under the row; the function stays readable and the lint
   ratchet passes.
+- After the Codex diff review, two files not in `files:`:
+  `apps/backend/plan/stage_machine.py` calls `before_push` again before it opens
+  the PR of an already pushed branch, so a replaced setup stops there;
+  `apps/web-server/server/background/stage_poller.py` skips plans that are held
+  back instead of trying them on every sweep.
+- Step 1: a run that fails after it was replaced raises `StaleSessionError`
+  instead of its own error, so its setup does not touch the newer run's plan.
+- Step 3: `test_pushed_branch_needs_deleting` now goes through a real reject,
+  edit, reprocess and poll.
 
 ## Evidence
 
 Temporary HOME. `T` as above. Red runs use the new tests on `origin/dev`.
 
-- 1: `pytest $T` → 178 passed
+- 1: `pytest $T` → 180 passed
 - 1 red: `pytest $T -k "superseded or nobody_replaced"` → 6 failed, 5 passed
 - 1 red: `pytest $T -k "setup_callbacks or failed_setup_cleanup or old_reject"` → 5 failed, 2 passed
-- 2: `pytest $T` → 178 passed
-- 3: `pytest $T` → 178 passed
+- 2: `pytest $T` → 180 passed
+- 3: `pytest $T` → 180 passed
 - 3 red: `pytest $T -k "rejected or pushed_branch"` → 5 failed, 2 passed (`test_pushed_branch_needs_deleting` passes today, as planned)
+- 3 red: `the cases added or changed after the diff review, on the reviewed commit` → 3 failed, 3 passed
 - 4: `pytest tests/postgres/test_session_write_grant_pg.py -m postgres` → 3 passed, five times in a row, on a throwaway PostgreSQL 18; PG 15 and 16 run in CI
 - 4 red: the same test with no guard → 3 failed; with a plain read instead of a lock → 3 failed; with the check committed before the write → 2 failed
 - 5: `grep -c 1238 CHANGELOG.md` → 1
-- O1: `pytest $T` → 178 passed
-- O2: `pytest $T` → 178 passed
-- O3: `pytest $T` → 178 passed
-- O4: `pytest $T` → 178 passed
-- O5: `pytest $T` → 178 passed
-- the 15 other files under Tests → 283 passed
+- O1: `pytest $T` → 180 passed
+- O2: `pytest $T` → 180 passed
+- O3: `pytest $T` → 180 passed
+- O4: `pytest $T` → 180 passed
+- O5: `pytest $T` → 180 passed
+- the 15 other files under Tests → 283 passed after the review fixes
 - `ratchet_lint.py --base origin/dev` (ruff and mypy) → passed
 
 Not run: two real replicas, the full suite (CI).
@@ -216,3 +226,8 @@ Not run: two real replicas, the full suite (CI).
 - codex-plan r1 F6 [high] edited bootstrap_pending plan can be stuck => deferred: exists today; O4 states the way out
 - codex-plan r1 F7 [high] PostgreSQL test misses transaction lifetime => fixed (step 4)
 - codex-plan r1 F8 [high] failed stamped write reported as success => deferred: exists today; failing closed breaks #1234
+- codex-diff r1: 4 findings
+- codex-diff r1 F1 [blocker] a replaced setup can still open the PR of a pushed branch => fixed (apps/backend/plan/stage_machine.py)
+- codex-diff r1 F2 [blocker] a replaced setup's cleanup touches a finished newer run => fixed (apps/backend/plan/service.py)
+- codex-diff r1 F3 held-back plans are retried on every sweep => fixed (apps/web-server/server/background/stage_poller.py)
+- codex-diff r1 F4 the pushed-branch test never rejects the plan => fixed (tests/test_plan_row_writes_during_run.py); it passed on the reviewed code too

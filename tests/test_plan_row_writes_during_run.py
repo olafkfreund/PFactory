@@ -1783,7 +1783,7 @@ def test_rejected_plan_is_not_published_by_the_poller(shared, published, stages_
     sid = _publish_failed_once(shared, monkeypatch)
     _reject(shared, sid)
     _run_now(shared, sid)
-    stages_on(shared)
+    assert stages_on(shared) == []  # not even tried
     assert published == []
 
 
@@ -1876,9 +1876,9 @@ async def test_rejected_plan_is_not_published_by_a_redelivery(shared, published,
     assert (result["session_id"], published) == (sid, [])
 
 
-@pytest.mark.parametrize("edited", [False, True])
-def test_pushed_branch_needs_deleting(shared, monkeypatch, tmp_path, edited):
-    """Real bootstrap_intent_pr; git, clone and PR creation faked."""
+@pytest.fixture
+def pushed(shared, monkeypatch, tmp_path):
+    """A real ``bootstrap_intent_pr`` whose push landed and whose PR call failed."""
     remote: dict = {}
     opened: list = []
 
@@ -1919,11 +1919,60 @@ def test_pushed_branch_needs_deleting(shared, monkeypatch, tmp_path, edited):
     provider.fetch_prs.return_value = []
     with pytest.raises(RuntimeError):
         shared.bootstrap_issue_stage(sid, provider=provider)
-    if edited:
-        shared.update_plan(sid, description="A different refund plan")
-        with pytest.raises(ValueError, match="expected intent"):
-            shared.bootstrap_issue_stage(sid, provider=provider)
-        remote.pop("branch")  # the way out: delete the pushed branch
-    shared.bootstrap_issue_stage(sid, provider=provider)
-    assert shared.get(sid).stage_state["pr_number"] == 7
-    assert opened == [None, 1]
+    return SimpleNamespace(sid=sid, provider=provider, remote=remote, opened=opened)
+
+
+def test_pushed_branch_is_recovered(shared, pushed):
+    shared.bootstrap_issue_stage(pushed.sid, provider=pushed.provider)
+    assert shared.get(pushed.sid).stage_state["pr_number"] == 7
+    assert pushed.opened == [None, 1]
+
+
+def test_pushed_branch_needs_deleting(shared, pushed, stages_on, monkeypatch):
+    """The way out of a reject: edit, reprocess, delete the pushed branch."""
+    monkeypatch.setattr(
+        "runners.github.providers.factory.get_provider", lambda *_a: pushed.provider
+    )
+    _reject(shared, pushed.sid)
+    shared.update_plan(pushed.sid, description="A different refund plan")
+    _run_now(shared, pushed.sid)
+    with pytest.raises(ValueError, match="expected intent"):
+        shared.bootstrap_issue_stage(pushed.sid, provider=pushed.provider)
+    pushed.remote.pop("branch")
+    assert stages_on(shared) == [pushed.sid]
+    assert shared.get(pushed.sid).stage_state["pr_number"] == 7
+    assert pushed.opened == [None, 1]
+
+
+def test_superseded_recovery_opens_no_pr(shared, store, url, pushed):
+    async def no_pr(*_a):
+        _take_over(store, url, pushed.sid)  # while the lookup was slow
+        return []
+
+    pushed.provider.fetch_prs.side_effect = no_pr
+    with pytest.raises(StaleSessionError):
+        shared.bootstrap_issue_stage(pushed.sid, provider=pushed.provider)
+    assert pushed.opened == [None]
+
+
+def test_superseded_setup_leaves_a_finished_replacement_alone(shared, store, url, monkeypatch):
+    """Its own run fails after another run took the row and ended."""
+    sid = _staged(shared)
+    real = shared._decompose
+
+    def replaced(*_a, **_kw):
+        monkeypatch.setattr(shared, "_decompose", real)
+        _take_over(store, url, sid)
+        store.heartbeat(sid, ttl_seconds=-1)
+        store.reclaim_expired()
+        other = threading.Thread(target=_run_now, args=(shared, sid))
+        other.start()
+        other.join()
+        assert shared.get(sid).status == "processed"
+        raise RuntimeError("late failure")
+
+    monkeypatch.setattr(shared, "_decompose", replaced)
+    with pytest.raises(StaleSessionError):
+        _boot(shared, sid)
+    session = shared.get(sid)
+    assert (session.status, session.bootstrap_owed) == ("processed", True)
