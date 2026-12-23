@@ -4,6 +4,9 @@
 
 ### Bug Fixes
 
+- A plan can no longer change under a run or a live emit: re-gate is refused, outcome events are merged (the response now says `recorded`), a lost emit lease stops the emit, `gh` calls time out, and a refused stage setup is retried. A crashed emit, setup or poll can keep its job row for up to 30 minutes (the emit lease) instead of 10 (#1234).
+- Waive, access approval and emit answer 409 while a pipeline run holds the plan, and no run starts while they are applied (#1230).
+- Approve, reject and discard answer 409 while a pipeline run holds the plan, and only the granted run can move a running job row (#1223).
 - **auto-fix queue (#1222):** overlapping queue edits no longer drop one another, and the delegation tracker no longer overwrites an item that changed while it waited.
 - **admission (#1209):** processing or editing a session whose run is in progress answers 409 instead of starting a second pipeline next to it (an edit is refused only while a run holds the job, and a re-run refused after a saved edit says the edit was saved), and a cancelled caller's release no longer fails a row that a later grant took over.
 - **projects registry (#1208):** every writer of `projects.json` now holds the file lock from its load to its write, so two overlapping requests no longer drop each other's changes (a plan-source toggle could vanish after an auto-fix or project settings save); the MCP project tool writes the file atomically.

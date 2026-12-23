@@ -14,15 +14,18 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
 import os
 import re
 import socket
 import threading
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
+from contextvars import ContextVar
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any, Protocol, cast
 from uuid import uuid4
@@ -45,6 +48,7 @@ from plan.decompose.planner import decompose
 from plan.detect.migration_classifier import classify_migration
 from plan.detect.source_inspector import inspect_source
 from plan.detect.target_classifier import apply as detect_apply, classify_plan
+from plan.emit.contract_emit import PostRefused
 from plan.emit.contract_sync import ContractSyncState, SyncError, fold_event
 from plan.emit.signing import _canonical
 from plan.enrich.sources import deployment_sources, register_builtin_sources
@@ -83,6 +87,9 @@ from plan.usage import PlanUsage
 SessionStatus = str
 # ingested | processing | reviewing | processed | failed | approved | rejected | emitted
 
+# Statuses only a run in progress has (#1223).
+_TRANSIENT = frozenset({"processing", "reviewing"})
+
 # Terminal statuses a failed re-process leaves in place (#862).
 _KEEP_ON_FAILED_PROCESS = frozenset({"emitted", "discarded"})
 
@@ -105,6 +112,96 @@ __all__ = [
     "StaleSessionError",
     "board_state",
 ]
+
+
+# The grant this context holds, as (session_id, admission.started_at): set for a
+# pipeline run and for an action holding the row. Only that may move it (#1223).
+_RUN_GRANT: ContextVar[tuple[str, str] | None] = ContextVar("plan_run_grant", default=None)
+# While an action or a stage step holds a row, saves skip it: leaving the hold writes it once.
+_HELD_ROW: ContextVar[str | None] = ContextVar("plan_held_row", default=None)
+# The emit lease this context holds, as (session_id, owner) (#1234).
+_EMIT_LEASE: ContextVar[tuple[str, str] | None] = ContextVar("plan_emit_lease", default=None)
+# Set around a stage setup's first run, as (session_id, owed_only) (#1234).
+_SETUP_RUN: ContextVar[tuple[str, bool] | None] = ContextVar("plan_setup_run", default=None)
+
+
+def _own_lease() -> dict[str, str]:
+    """``emit_owner`` for a job-store call; empty when this context leases nothing."""
+    held = _EMIT_LEASE.get()
+    return {"emit_owner": held[1]} if held else {}
+
+
+def _dropped(session: PlanSession, owed_only: bool) -> bool:
+    """True when a stage setup must not go on for ``session`` (#1234)."""
+    return bool(
+        session.discard
+        or session.status in {"discarded", "rejected"}
+        or (owed_only and not session.stage_state and not session.bootstrap_owed)
+    )
+
+
+class _LeasedHttp:
+    """The handoff transport: every POST confirms the emit lease first (#1234)."""
+
+    def __init__(self, http: Any, confirm: Callable[[], None]) -> None:
+        self._http, self._confirm, self._sent = http, confirm, False
+
+    def post(self, *args: Any, **kwargs: Any) -> Any:
+        try:
+            self._confirm()
+        except EmitInProgressError as exc:
+            raise PostRefused(sent=self._sent) from exc
+        self._sent = True
+        return self._http.post(*args, **kwargs)
+
+    def __getattr__(self, name: str) -> Any:  # ``get`` passes through, if there is one
+        return getattr(self._http, name)
+
+
+def _keeps(written: Any, stored: Any) -> bool:
+    """True when ``written`` still holds everything in the JSON value ``stored``."""
+    if isinstance(stored, dict):
+        return isinstance(written, dict) and all(
+            key in written and _keeps(written[key], value) for key, value in stored.items()
+        )
+    if isinstance(stored, list):
+        return (
+            isinstance(written, list)
+            and len(written) == len(stored)
+            and all(map(_keeps, written, stored))
+        )
+    return bool(written == stored)
+
+
+class _LeasedProvider:
+    """A git provider whose issue writes each confirm the emit lease first (#1234)."""
+
+    _WRITES = frozenset({"remove_labels", "apply_labels", "add_comment"})
+
+    def __init__(self, provider: Any, confirm: Callable[[], None]) -> None:
+        self._provider, self._confirm = provider, confirm
+        self._refused: EmitInProgressError | None = None
+
+    def _check(self) -> None:
+        # Latched: sync_stage_label swallows a refused removal, so later writes must too.
+        if self._refused is None:
+            try:
+                self._confirm()
+            except EmitInProgressError as exc:
+                self._refused = exc
+        if self._refused is not None:
+            raise self._refused
+
+    def __getattr__(self, name: str) -> Any:
+        attr = getattr(self._provider, name)
+        if name not in self._WRITES:
+            return attr
+
+        async def write(*args: Any, **kwargs: Any) -> Any:
+            await asyncio.to_thread(self._check)
+            return await attr(*args, **kwargs)
+
+        return write
 
 
 class PlanSession(BaseModel):
@@ -133,6 +230,8 @@ class PlanSession(BaseModel):
     project_id: str | None = None
     stage_state: dict[str, Any] | None = None
     issue_stage_requested: bool = False
+    # The first stage setup is still to be done: the poller retries it (#1234).
+    bootstrap_owed: bool = False
     # The repo the epic was emitted to (#1775). Kept apart from `repo`, the
     # analysed target, because the two can differ and the emitted-epic key must
     # name the repo the epic issue actually lives in.
@@ -207,6 +306,8 @@ class PlanSession(BaseModel):
     # of one session in the same process (a long process() and a human's
     # approve) must not be able to overwrite each other either.
     _store_version: int | None = PrivateAttr(default=None)
+    # The payload that version was read or written as: the base of a merge (#1234).
+    _store_raw: str | None = PrivateAttr(default=None)
     # ``usage`` is cumulative across re-runs (cost reporting); the ceiling bounds
     # one ``process()`` run, so it counts from the total seen when that run began.
     _run_base_tokens: int = PrivateAttr(default=0)
@@ -385,6 +486,28 @@ logger = logging.getLogger(__name__)
 # instance (which would exhaust Postgres connections + balloon runtime).
 _JOB_STORE_CACHE: dict[str, object] = {}
 _JOB_STORE_LOCK = threading.Lock()
+
+
+def _start_row_renewal(store: Any, sid: str, stamp: str, interval: float) -> threading.Event:
+    """Renew a held row's lease until the returned event is set (#1223)."""
+    stop = threading.Event()
+
+    def _run() -> None:
+        while not stop.wait(interval):
+            try:
+                if not store.heartbeat(sid, holder=stamp):
+                    return
+            except Exception:  # noqa: BLE001 - retry on the next tick
+                logger.warning("failed to renew the held row of %s", sid, exc_info=True)
+
+    threading.Thread(target=_run, name="held-row-renew", daemon=True).start()
+    return stop
+
+
+def _holder(session_id: str) -> str | None:
+    """The grant stamp this context holds on ``session_id``'s row, if any."""
+    grant = _RUN_GRANT.get()
+    return grant[1] if grant and grant[0] == session_id else None
 
 
 def _resolve_job_store() -> object | None:
@@ -883,20 +1006,18 @@ class PlanService:
             return
         sid = session.session_id
         try:
-            expected = session._store_version
-            if expected is None:
-                # ponytail: a listed copy has no version, so learn it now. A
-                # write landing between this read and the upsert is lost; only
-                # the store-down fallback in get() writes such a copy.
-                row = store.get(sid)
-                expected = row[1] if row is not None else 0
-            version = store.upsert(
-                sid,
-                payload=session.model_dump_json(),
-                seq=_seq_of(sid),
-                tenant_id=session.tenant_id,
-                expected_version=expected,
-            )
+            for attempt in reversed(range(4)):  # one write, then up to three merges
+                payload = session.model_dump_json()
+                version = store.upsert(
+                    sid,
+                    payload=payload,
+                    seq=_seq_of(sid),
+                    tenant_id=session.tenant_id,
+                    # No version (a listed copy) only ever inserts (#1234).
+                    expected_version=session._store_version or 0,
+                )
+                if version is not None or not attempt or not self._adopt_feedback(store, session):
+                    break
         except Exception as exc:  # noqa: BLE001 — a DB hiccup must not fail the request
             logger.warning("shared plan-session write failed for %s: %s", sid, exc)
             return
@@ -915,6 +1036,40 @@ class PlanService:
                 f"session {sid!r} was changed by another replica; reload and retry"
             )
         session._store_version = version
+        session._store_raw = payload
+
+    @staticmethod
+    def _adopt_feedback(store: SessionStore, session: PlanSession) -> bool:
+        """Take the stored ``downstream`` when only a callback moved the row (#1234).
+
+        True when ``session`` may be written again. Never for a copy that changed
+        ``downstream`` itself, or when anything else differs from what it read.
+        """
+        if session._store_raw is None:
+            return False
+        try:
+            row = store.get(session.session_id)
+            if row is None:
+                return False
+            base = PlanSession.model_validate_json(session._store_raw)
+            stored = PlanSession.model_validate_json(row[0])
+            raw = json.loads(row[0])
+        except Exception:  # noqa: BLE001 - report the conflict instead
+            logger.warning("could not merge %s", session.session_id, exc_info=True)
+            return False
+        # Merge only if this model writes back every stored field unchanged (so a
+        # newer replica's field is never dropped) and reads the stored and base
+        # rows as equal apart from ``downstream`` (so an added default is no change).
+        rest = {"downstream"}
+        if (
+            not _keeps(stored.model_dump(mode="json"), raw)
+            or session.downstream != base.downstream
+            or stored.model_dump(exclude=rest) != base.model_dump(exclude=rest)
+        ):
+            return False
+        session.downstream = stored.downstream
+        session._store_raw, session._store_version = row
+        return True
 
     @staticmethod
     def _insert_new(store: SessionStore, session: PlanSession) -> None:
@@ -932,6 +1087,7 @@ class PlanService:
         )
         if version is not None:
             session._store_version = version
+            session._store_raw = session.model_dump_json()
 
     def _import_sessions_into_store(self) -> None:
         """One-shot: copy sessions already on disk into the shared store (#755).
@@ -979,7 +1135,7 @@ class PlanService:
         (``result`` / ``error`` / ``usage``) so a terminal row is complete.
         """
         store = self._job_store
-        if store is None:
+        if store is None or _HELD_ROW.get() == session.session_id:
             return
         result: dict | None = None
         error: str | None = None
@@ -989,9 +1145,10 @@ class PlanService:
             result = {"rejected": True}
             error = "plan rejected at review"
         try:
-            store.upsert(
+            written = cast(Any, store).mirror_unless_running(
                 session.session_id,
                 service_status=session.status,
+                holder=_holder(session.session_id),
                 correlation_key=session.correlation_key or session.emitted_issue_number,
                 result=result,
                 error=error,
@@ -999,6 +1156,8 @@ class PlanService:
                 artifacts=session.artifact_refs or None,
                 tenant_id=session.tenant_id,
             )
+            if not written:
+                logger.info("row of %s is held by another grant; not moved", session.session_id)
         except Exception as exc:  # noqa: BLE001 — durable mirror is best-effort
             logger.warning(
                 "failed to mirror plan session %s to the durable store: %s",
@@ -1063,6 +1222,7 @@ class PlanService:
         session.origin_issue_number = origin_issue_number
         if origin_issue_number is not None:
             session.correlation_key = correlation_key_for(session)
+        session.bootstrap_owed = issue_stage_requested  # only with the whole intake (#1234)
         self._save(session)
         return session
 
@@ -1344,6 +1504,7 @@ class PlanService:
         self, artifacts: list[dict[str, str]], **kwargs: Any
     ) -> tuple[PlanSession, bool]:
         """Run artifact review off-loop under the normal admission cap."""
+        self.refuse_unseen("an artifact review")  # no cross-replica cap (#1223)
         if self._job_store is not None:
             job_id = f"artifact-review:{uuid4().hex}"
             store = cast(Any, self._job_store)
@@ -1557,6 +1718,7 @@ class PlanService:
             logger.warning("unreadable stored plan session %s: %s", session_id, exc)
             return None
         session._store_version = version
+        session._store_raw = raw
         with self._store_lock:
             self._sessions[session.session_id] = session
         return session
@@ -1588,6 +1750,73 @@ class PlanService:
         except Exception as exc:  # noqa: BLE001 - same rule as _mirror
             logger.warning("could not write the durable row of %s: %s", session.session_id, exc)
             return True
+
+    def _refuse_before_bootstrap(self, session: PlanSession) -> None:
+        """Keep the row for a first stage bootstrap: take no hold before it (#1230)."""
+        if session.issue_stage_requested and not session.stage_state:
+            raise EmitInProgressError(
+                f"session {session.session_id!r} awaits its stage bootstrap; retry after it"
+            )
+
+    @contextmanager
+    def _holding_row(self, session: PlanSession) -> Iterator[None]:
+        """Take the row's grant while a person's action is applied (#1223).
+
+        Admission's own lock is the gate: while held, no run can be granted, and
+        a row a run already holds refuses the action. Saves inside skip the row;
+        leaving writes the stored session's status once, which frees it. Fails
+        closed: nothing is changed when the row cannot be shown to be free.
+        """
+        sid = session.session_id
+        if _HELD_ROW.get() == sid:  # already held further up
+            yield
+            return
+        busy = (
+            f"session {sid!r} is held by a run; retry when it ends. If that run's server "
+            "stopped, the hold is released after its lease expires, the next time any "
+            "plan is processed"
+        )
+        store = cast(Any, self._job_store)
+        if store is None:
+            self.refuse_unseen(f"session {sid!r}")
+            yield
+            return
+        try:
+            from server.jobstore import lease_heartbeat_interval  # noqa: PLC0415
+
+            # Creates a missing row; refused while a run holds it. A status left
+            # over from a crashed run is not one a holderless write may carry.
+            status = "ingested" if session.status in _TRANSIENT else session.status
+            free = store.mirror_unless_running(
+                sid, service_status=status, tenant_id=session.tenant_id, **_own_lease()
+            )
+            grant = store.try_start(sid, capped=False, **_own_lease()) if free else None
+        except Exception as exc:  # noqa: BLE001 - fail closed
+            logger.warning("could not hold the row of %s: %s", sid, exc)
+            raise EmitInProgressError(
+                f"cannot confirm session {sid!r} is not running; retry"
+            ) from None
+        if not grant or not grant.get("granted"):
+            raise EmitInProgressError(busy)
+        stamp = grant["admission"]["started_at"]
+        stop = _start_row_renewal(store, sid, stamp, lease_heartbeat_interval())
+        token = _RUN_GRANT.set((sid, stamp))
+        held = _HELD_ROW.set(sid)
+        try:
+            yield
+        finally:
+            stop.set()
+            _HELD_ROW.reset(held)
+            try:
+                try:
+                    shown = self.get(sid)
+                except PlanServiceError:  # deleted elsewhere: end the row anyway
+                    shown = session
+                if shown.status in _TRANSIENT:  # writing it would keep the row running
+                    shown = shown.model_copy(update={"status": "failed"})
+                self._mirror(shown)
+            finally:
+                _RUN_GRANT.reset(token)
 
     def update_plan(
         self,
@@ -1752,9 +1981,21 @@ class PlanService:
             from plan.providers.review_runner import provider_runner
 
             external_runner = provider_runner
+        if _holder(session_id) is None:  # called without admission (#1223)
+            self.refuse_unseen(f"session {session_id!r}")
+            self._refuse_while_running(session_id)
         session = self.get(session_id)
         if session.source_artifacts is not None:
             raise ArtifactSessionError("artifact session: re-submit instead")
+        setup = _SETUP_RUN.get()
+        if (
+            setup
+            and setup[0] == session_id
+            # Dropped, or set up by another, before the grant: free the row, change nothing.
+            and (_dropped(session, setup[1]) or session.stage_state)
+        ):
+            self._mirror(session)
+            return session
         session._run_base_tokens = session.usage.total_tokens  # ceiling is per run
         session.usage.route = ""  # a run names its own route; totals stay cumulative
         # Transient sub-states so a background-run session animates on the board:
@@ -1800,6 +2041,49 @@ class PlanService:
         # before approval). Emit a non-terminal usage snapshot here. Best-effort.
         emit_usage_snapshot(session)
         return session
+
+    def _runs_unseen(self) -> bool:
+        """A shared session store but no job store: boot found the table unready,
+        so another replica may hold a run this one cannot see."""
+        return (
+            self._job_store is None
+            and self._session_store is not None
+            and bool(os.environ.get("DATABASE_URL", "").strip())
+        )
+
+    def refuse_unseen(self, what: str) -> None:
+        """409, and say why in the log, when other replicas' runs cannot be seen.
+
+        The stores attach at boot only, so this lasts until a restart.
+        """
+        if not self._runs_unseen():
+            return
+        logger.error(
+            "refusing %s: DATABASE_URL is set and the shared session store is attached, "
+            "but the job-state store is not attached (job_states was not ready at boot), "
+            "so another replica's run cannot be seen. Apply migrations and restart.",
+            what,
+        )
+        raise EmitInProgressError(f"cannot confirm no run is active for {what}; retry")
+
+    def _refuse_while_running(self, session_id: str, *, fail_closed: bool = False) -> None:
+        """Refuse while a run holds the row; ``fail_closed`` also when unknowable."""
+        unknown = f"cannot confirm session {session_id!r} is not running; retry"
+        if self._job_store is None:
+            if fail_closed:
+                self.refuse_unseen(f"session {session_id!r}")
+            return
+        try:
+            store = cast(Any, self._job_store)
+            store.reclaim_expired(**_own_lease())
+            row = store.get(session_id)
+        except Exception as exc:  # noqa: BLE001 - best effort, the writes stay conditional
+            logger.warning("could not read the durable row of %s: %s", session_id, exc)
+            if fail_closed:
+                raise EmitInProgressError(unknown) from None
+            return
+        if row and row["lifecycle_state"] == "running":
+            raise EmitInProgressError(f"session {session_id!r} is already being processed; retry")
 
     def _review_existing_epic(  # noqa: PLR0913 - same review seam for authored and supplied epics
         self,
@@ -1918,6 +2202,7 @@ class PlanService:
           - no durable store   → the in-process :class:`asyncio.Semaphore`
             (single-pod dev only).
         """
+        self.refuse_unseen(f"session {session_id!r}")  # never plan unguarded (#1223)
         if self.get(session_id).source_artifacts is not None:
             raise ArtifactSessionError("artifact session: re-submit instead")
         if self._job_store is not None:
@@ -2010,7 +2295,9 @@ class PlanService:
         store = cast(Any, self._job_store)
         delay = 0.05
         while True:
-            grant = asyncio.ensure_future(asyncio.to_thread(store.try_start, session_id))
+            grant = asyncio.ensure_future(
+                asyncio.to_thread(store.try_start, session_id, **_own_lease())
+            )
             try:
                 # Grant happens in a worker thread (the store's sync API drives
                 # its own loop via asyncio.run; calling it on the event loop
@@ -2033,18 +2320,24 @@ class PlanService:
                 await asyncio.shield(release)
                 raise
             except SlotDenied:
+                if _SETUP_RUN.get() == (session_id, True):  # the poller's sweep must not wait
+                    raise EmitInProgressError(f"no free slot to set up {session_id!r}") from None
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, 1.0)  # bounded exponential backoff
+        # The grant's stamp names this run; only it may move the row (#1223).
+        stamp = ((granted or {}).get("admission") or {}).get("started_at")
         if on_granted is not None:
             on_granted()  # #1199: no await since the grant, so a cancel cannot land before this
         # Renew this job's lease while the pipeline runs, so a HEALTHY long plan
         # is never reclaimed as a dead one. Runs on the event loop, which the
         # off-loop worker deliberately keeps free (#219).
         renew = asyncio.create_task(
-            self._renew_lease(store, session_id, lease_heartbeat_interval())
+            self._renew_lease(store, session_id, lease_heartbeat_interval(), stamp)
         )
 
         async def _run() -> Any:
+            if stamp:  # to_thread copies the context into process()
+                _RUN_GRANT.set((session_id, stamp))
             try:
                 if operation is not None:
                     return await asyncio.to_thread(operation)
@@ -2060,8 +2353,9 @@ class PlanService:
                     raise
                 try:
                     await asyncio.to_thread(
-                        store.upsert,
+                        store.mirror_unless_running,
                         session_id,
+                        holder=stamp,
                         service_status="failed",
                         error=f"process() raised: {exc}",
                     )
@@ -2084,7 +2378,7 @@ class PlanService:
         return await asyncio.shield(work)
 
     @staticmethod
-    async def _renew_lease(store, job_id: str, interval: float) -> None:
+    async def _renew_lease(store, job_id: str, interval: float, holder: str | None = None) -> None:
         """Refresh ``job_id``'s lease every ``interval`` seconds until cancelled.
 
         Best-effort: a transient DB hiccup must not kill the run, and one missed
@@ -2094,7 +2388,7 @@ class PlanService:
         while True:
             await asyncio.sleep(interval)
             try:
-                if not await asyncio.to_thread(store.heartbeat, job_id):
+                if not await asyncio.to_thread(store.heartbeat, job_id, holder=holder):
                     return
             except Exception as exc:  # noqa: BLE001 — a renewal is best-effort
                 logger.warning("failed to renew the lease for plan %s: %s", job_id, exc)
@@ -2489,9 +2783,11 @@ class PlanService:
         review state, no waiver on the audit trail.
         """
         session = self.get(session_id)
-        if session.review is None or session.epic is None:
-            raise PlanServiceError("process the plan before re-running the readiness gate")
-        return self._refresh_readiness(session)
+        self._refuse_before_bootstrap(session)
+        with self._holding_row(session):
+            if session.review is None or session.epic is None:
+                raise PlanServiceError("process the plan before re-running the readiness gate")
+            return self._refresh_readiness(session)
 
     def approve(  # noqa: PLR0913 - provider review provenance travels with approval
         self,
@@ -2511,33 +2807,34 @@ class PlanService:
         _session: PlanSession | None = None,
     ) -> PlanSession:
         session = _session if _session is not None else self.get(session_id)
-        if session.source_artifacts is not None and session.status == "emitted":
-            raise ArtifactSessionError("artifact session already emitted")
-        if (
-            session.issue_stage_requested or session.stage_state
-        ) and auth_kind != "provider_review":
-            raise PlanServiceError("staged plans require PR approval")
-        if session.review is None:
-            raise PlanServiceError("process the plan before approving")
-        self._refresh_readiness(session, save=_save)
-        approve_review(
-            session.review,
-            session.plan,
-            approver=approver,
-            feedback=feedback,
-            user_id=user_id,
-            auth_kind=auth_kind,
-            provider=provider,
-            provider_user_id=provider_user_id,
-            username=username,
-            pr_number=pr_number,
-            approved_head_sha=approved_head_sha,
-        )
-        if session.source_artifacts is not None:
-            session.review.human_approval.approver_display = approver_display or user_id
-        session.status = "approved"
-        if _save:
-            self._save(session)
+        with self._holding_row(session) if _save else nullcontext():
+            if session.source_artifacts is not None and session.status == "emitted":
+                raise ArtifactSessionError("artifact session already emitted")
+            if (
+                session.issue_stage_requested or session.stage_state
+            ) and auth_kind != "provider_review":
+                raise PlanServiceError("staged plans require PR approval")
+            if session.review is None:
+                raise PlanServiceError("process the plan before approving")
+            self._refresh_readiness(session, save=_save)
+            approve_review(
+                session.review,
+                session.plan,
+                approver=approver,
+                feedback=feedback,
+                user_id=user_id,
+                auth_kind=auth_kind,
+                provider=provider,
+                provider_user_id=provider_user_id,
+                username=username,
+                pr_number=pr_number,
+                approved_head_sha=approved_head_sha,
+            )
+            if session.source_artifacts is not None:
+                session.review.human_approval.approver_display = approver_display or user_id
+            session.status = "approved"
+            if _save:
+                self._save(session)
         return session
 
     def waive(
@@ -2552,33 +2849,37 @@ class PlanService:
         from plan.review.readiness.waiver import waive as waive_review
 
         session = self.get(session_id)
-        if session.review is None:
-            raise PlanServiceError("process the plan before waiving")
-        # #450: waive against the CURRENT verdict. Waiving a stale failure would
-        # record a human accepting a risk the code no longer finds — the audit
-        # trail's worst outcome. `waive_review` refuses a check that is not
-        # currently a hard failure, so refreshing first is what makes that true.
-        self._refresh_readiness(session)
-        waive_review(
-            session.review,
-            session.plan,
-            check_ids=check_ids,
-            reason=reason,
-            waived_by=waived_by,
-        )
-        self._save(session)
-        return session
+        self._refuse_before_bootstrap(session)
+        with self._holding_row(session):
+            if session.review is None:
+                raise PlanServiceError("process the plan before waiving")
+            # #450: waive against the CURRENT verdict. Waiving a stale failure would
+            # record a human accepting a risk the code no longer finds — the audit
+            # trail's worst outcome. `waive_review` refuses a check that is not
+            # currently a hard failure, so refreshing first is what makes that true.
+            self._refresh_readiness(session)
+            waive_review(
+                session.review,
+                session.plan,
+                check_ids=check_ids,
+                reason=reason,
+                waived_by=waived_by,
+            )
+            self._save(session)
+            return session
 
     def reject(self, session_id: str, *, approver: str, feedback: str) -> PlanSession:
         session = self.get(session_id)
-        if session.review is None:
-            raise PlanServiceError("process the plan before rejecting")
-        reject_review(session.review, session.plan, approver=approver, feedback=feedback)
-        session.status = "rejected"
-        # Terminal too: emit the completion event with a synthetic key (no issue#).
-        session.correlation_key = correlation_key_for(session)
-        notify_completion(session)
-        self._save(session)
+        with self._holding_row(session):
+            if session.review is None:
+                raise PlanServiceError("process the plan before rejecting")
+            reject_review(session.review, session.plan, approver=approver, feedback=feedback)
+            session.status = "rejected"
+            session.bootstrap_owed = False
+            # Terminal too: emit the completion event with a synthetic key (no issue#).
+            session.correlation_key = correlation_key_for(session)
+            self._save(session)
+        notify_completion(session)  # after the save: a lost write publishes nothing
         return session
 
     def discard(self, session_id: str, *, actor: str, reason: str) -> PlanSession:
@@ -2612,26 +2913,30 @@ class PlanService:
         """
         session = self.get(session_id)
         if session.status == "discarded":
+            # A re-run may hold a discarded plan.
+            self._refuse_while_running(session_id, fail_closed=True)
             return session
-        # Captured BEFORE the mutation below — board_state() is derived from
-        # status, so reading it afterwards would report "done" for every discard
-        # and lose the only interesting part of the record.
-        from_status = session.status
-        session.status = "discarded"
-        session.discard = {
-            "actor": actor,
-            "reason": reason,
-            "at": datetime.now(UTC).isoformat(),
-            # The status it was abandoned FROM. Without it the record cannot
-            # distinguish a probe binned before anyone looked at it from a fully
-            # reviewed plan someone decided to drop.
-            "from_status": from_status,
-        }
-        # Terminal: same synthetic-key path as reject, since a discarded session
-        # may never have reached emit and so carries no issue number.
-        session.correlation_key = correlation_key_for(session)
+        with self._holding_row(session):
+            # Captured BEFORE the mutation below — board_state() is derived from
+            # status, so reading it afterwards would report "done" for every discard
+            # and lose the only interesting part of the record.
+            from_status = session.status
+            session.status = "discarded"
+            session.bootstrap_owed = False
+            session.discard = {
+                "actor": actor,
+                "reason": reason,
+                "at": datetime.now(UTC).isoformat(),
+                # The status it was abandoned FROM. Without it the record cannot
+                # distinguish a probe binned before anyone looked at it from a fully
+                # reviewed plan someone decided to drop.
+                "from_status": from_status,
+            }
+            # Terminal: same synthetic-key path as reject, since a discarded session
+            # may never have reached emit and so carries no issue number.
+            session.correlation_key = correlation_key_for(session)
+            self._save(session)
         notify_completion(session)
-        self._save(session)
         return session
 
     def discard_stale_ingested(
@@ -2792,11 +3097,15 @@ class PlanService:
                 raise PlanServiceError(f"unknown session '{session_id}'")
             if not acquired:
                 raise EmitInProgressError(
-                    f"an emit of session {session_id!r} is already running on another replica"
+                    f"an emit of session {session_id!r} is already running on another replica; "
+                    "if that replica stopped, retry after its lease expires (30 minutes by "
+                    "default)"
                 )
+            token = _EMIT_LEASE.set((session_id, owner))
             try:
                 yield
             finally:
+                _EMIT_LEASE.reset(token)
                 try:
                     store.release_emit_lease(session_id, owner)
                 except Exception as exc:  # noqa: BLE001 — the TTL frees it
@@ -2804,46 +3113,127 @@ class PlanService:
         finally:
             lock.release()
 
+    def _confirm_emit_lease(self, session_id: str) -> None:
+        """Renew the live emit's lease before sending; refuse once it is gone (#1234).
+
+        No lease here (dry run, no shared store): nothing to check.
+        """
+        held = _EMIT_LEASE.get()
+        if held is None or held[0] != session_id:
+            return
+        try:
+            kept = cast(Any, self._session_store).renew_emit_lease(
+                session_id, held[1], _emit_lease_ttl()
+            )
+        except Exception:  # noqa: BLE001 - fail closed
+            logger.warning("could not renew the emit lease of %s", session_id, exc_info=True)
+            kept = False
+        if not kept:
+            # No retry marker of the emitter in this text: the create must not be retried.
+            raise EmitInProgressError(
+                f"lost the emit lease of session {session_id!r}; nothing more was sent, "
+                "emit it again"
+            )
+
+    @contextmanager
+    def _leased_writes(self, session_id: str, provider: Any) -> Iterator[Any]:
+        """``provider`` for the handoff's issue writes: each needs the live lease (#1234)."""
+        try:
+            yield _LeasedProvider(provider, partial(self._confirm_emit_lease, session_id))
+        except EmitInProgressError:
+            logger.warning("emit lease lost: issue of %s left as it was", session_id)
+
     def emit(self, session_id: str, **kwargs: Any) -> PlanSession:
         """Emit the epic + children to GitHub; see :meth:`_emit`."""
         live = not kwargs.get("dry_run", True)
         with self._emit_lock(session_id, live=live):
-            current = self.get(session_id)
-            if current.issue_stage_requested or current.stage_state:
+            first = self.get(session_id)
+            if first.issue_stage_requested or first.stage_state:
                 raise PlanServiceError("staged plans emit only through the stage handoff")
-            # Under the lease, read what the last holder left. A partial emit
-            # (#119) is not "emitted", so it still resumes.
-            if (
-                live
-                and self._session_store is not None
-                and current.status == "emitted"
-                and current.emitted_issue_number is not None
-            ):
-                return current
-            return self._emit(session_id, **kwargs)
+            with self._holding_row(first):
+                current = self.get(session_id)
+                # Under the lease, read what the last holder left. A partial emit
+                # (#119) is not "emitted", so it still resumes.
+                if (
+                    live
+                    and self._session_store is not None
+                    and current.status == "emitted"
+                    and current.emitted_issue_number is not None
+                ):
+                    return current
+                return self._emit(session_id, **kwargs)
 
     def emit_contract(self, session_id: str, **kwargs: Any) -> PlanSession:
         """Emit the signed Task Contract; see :meth:`_emit_contract`."""
         with self._emit_lock(session_id, live=not kwargs.get("dry_run", True)):
-            return self._emit_contract(session_id, **kwargs)
+            first = self.get(session_id)
+            staged = first.issue_stage_requested or first.stage_state
+            if staged and not kwargs.get("stage_handoff"):
+                raise PlanServiceError(
+                    "staged plans emit only after PR approval in the stage machine"
+                )
+            with self._holding_row(first):
+                return self._emit_contract(session_id, **kwargs)
 
-    def bootstrap_issue_stage(self, session_id: str, *, provider: Any = None) -> PlanSession:
-        """Process an issue and open its intent draft PR once."""
+    def bootstrap_issue_stage(
+        self, session_id: str, *, provider: Any = None, owed_only: bool = False
+    ) -> PlanSession:
+        """Process an issue and open its intent draft PR once.
+
+        A busy refusal leaves ``bootstrap_owed`` for the poller; any other failure
+        before ``stage_state`` clears it, so a broken setup cannot loop (#1234).
+        ``owed_only`` (the poller's first setup) goes on only while it is owed.
+        """
+        try:
+            return self._bootstrap_issue_stage(session_id, provider=provider, owed_only=owed_only)
+        except (EmitInProgressError, StaleSessionError):
+            raise
+        except Exception:
+            with suppress(PlanServiceError):
+                session = self.get(session_id)
+                if session.bootstrap_owed and not session.stage_state:
+                    session.bootstrap_owed = False
+                    self._save(session)
+            raise
+
+    def _bootstrap_issue_stage(
+        self, session_id: str, *, provider: Any, owed_only: bool
+    ) -> PlanSession:
         from plan.stage_machine import bootstrap_intent_pr, load_stage_policy  # noqa: PLC0415
         from runners.github.providers.factory import get_provider  # noqa: PLC0415
 
-        with self._emit_lock(session_id, live=True), asyncio.Runner() as runner:
+        with (
+            self._emit_lock(session_id, live=True),
+            asyncio.Runner() as runner,
+            ExitStack() as held,
+        ):
             session = self.get(session_id)
             if not session.issue_stage_requested and not session.stage_state:
                 raise PlanServiceError("issue staging was not selected at intake")
+            if _dropped(session, owed_only):
+                return session
             if session.stage_state and session.stage_state.get("pr_number"):
                 return session
             if not session.repo or session.origin_issue_number is None:
                 raise PlanServiceError("issue stage requires a repository and issue number")
             provider = provider or get_provider(session.provider, session.repo)
+
+            async def first_run() -> None:
+                # Set inside the coroutine: the runner keeps the context it was entered with.
+                token = _SETUP_RUN.set((session_id, owed_only))
+                try:
+                    await self.process_async(session_id)
+                finally:
+                    _SETUP_RUN.reset(token)
+
             if not session.stage_state:
-                runner.run(self.process_async(session_id))
+                runner.run(first_run())
                 session = self.get(session_id)  # process() saved a newer CAS version
+            held.enter_context(self._holding_row(session))  # no other run from here (#1223)
+            session = self.get(session_id)
+            # Rejected, discarded or published by another before the hold.
+            if _dropped(session, owed_only) or (session.stage_state or {}).get("pr_number"):
+                return session
             trusted_base = runner.run(provider.get_default_branch())
             if session.base_ref and session.base_ref != trusted_base:
                 raise PlanServiceError("repository default branch changed since issue intake")
@@ -2909,7 +3299,11 @@ class PlanService:
         from plan.stage_policy import verify_bound_approval  # noqa: PLC0415
         from runners.github.providers.factory import get_provider  # noqa: PLC0415
 
-        with self._emit_lock(session_id, live=True), asyncio.Runner() as runner:
+        with (
+            self._emit_lock(session_id, live=True),
+            asyncio.Runner() as runner,
+            ExitStack() as held,  # the row's grant, once a plan is being approved
+        ):
             session = self.get(session_id)
             raw = session.stage_state
             if not raw or (
@@ -2920,15 +3314,19 @@ class PlanService:
                 )
             ):
                 return session
+            self._refuse_while_running(session_id)  # no stage change during a run (#1223)
             state = StageJobState(
                 **{
                     **raw,
+                    # A copy: a poll refused at the row gate must not consume a comment.
+                    "consumed_comment_ids": list(raw.get("consumed_comment_ids", [])),
                     "approvals": [BoundApproval(**a) for a in raw.get("approvals", [])],
                 }
             )
             provider = provider or get_provider(state.provider, state.repo)
 
             def needs_human(message: str) -> PlanSession:
+                held.enter_context(self._holding_row(session))
                 state.current_stage = "needs_human"
                 state.stage_status = "failed"
                 session.status = "needs_human"
@@ -2945,6 +3343,7 @@ class PlanService:
             if pr.target_branch != state.base_ref:
                 return needs_human("Stage PR target branch changed; human review is required.")
             if pr.state != "open":
+                held.enter_context(self._holding_row(session))
                 state.current_stage = "needs_human"
                 state.stage_status = "failed"
                 session.status = "discarded"
@@ -2971,6 +3370,7 @@ class PlanService:
             if not live_sha:
                 raise PlanServiceError("could not verify the live PR head")
             if state.stage_status in {"advance_pending", "handoff_pending"}:
+                held.enter_context(self._holding_row(session))  # no run from here (#1223)
                 if state.plan_hash and state.plan_hash != session.plan.compute_hash():
                     return needs_human("Pending stage plan changed; human review is required.")
                 if state.current_stage == "approved":
@@ -3052,8 +3452,9 @@ class PlanService:
                 state.head_sha = live_sha
                 state.last_comment_since = datetime.now(UTC).isoformat()
                 state.approvals = [a for a in state.approvals if a.stage != state.current_stage]
-                session.stage_state = asdict(state)
-                self._save(session)
+                with self._holding_row(session):
+                    session.stage_state = asdict(state)
+                    self._save(session)
                 return session
             since = (
                 datetime.fromisoformat(state.last_comment_since)
@@ -3076,22 +3477,23 @@ class PlanService:
                 )
                 if approval is None:
                     if len(state.consumed_comment_ids) != before:
-                        session.stage_state = asdict(state)
-                        self._save(session)
-                        if hasattr(provider, "add_comment"):
-                            source = policy.owners_for(
-                                state.current_stage, cast(str, state.artifact_slug)
-                            )[1]
-                            message = (
-                                f"Approval refused under {source}; "
-                                f"post a fresh /approve {state.current_stage}."
-                            )
-                            runner.run(
-                                provider.add_comment(
-                                    str(state.pr_number),
-                                    message,
+                        with self._holding_row(session):
+                            session.stage_state = asdict(state)
+                            self._save(session)
+                            if hasattr(provider, "add_comment"):
+                                source = policy.owners_for(
+                                    state.current_stage, cast(str, state.artifact_slug)
+                                )[1]
+                                message = (
+                                    f"Approval refused under {source}; "
+                                    f"post a fresh /approve {state.current_stage}."
                                 )
-                            )
+                                runner.run(
+                                    provider.add_comment(
+                                        str(state.pr_number),
+                                        message,
+                                    )
+                                )
                         return session
                     continue
                 if approval.stage == "spec":
@@ -3112,10 +3514,12 @@ class PlanService:
                         plan_id=session.plan.plan_id,
                         title=session.plan.title,
                     )
-                    session.plan = _carry_tier(plan, session.plan.autonomy_tier)
-                    self._save(session)
+                    with self._holding_row(session):
+                        session.plan = _carry_tier(plan, session.plan.autonomy_tier)
+                        self._save(session)
                     runner.run(self.process_async(session_id))
                     session = self.get(session_id)
+                held.enter_context(self._holding_row(session))  # no run from here (#1223)
                 if approval.stage == "plan":
                     if not state.plan_hash or state.plan_hash != session.plan.compute_hash():
                         return needs_human("Reviewed plan changed; human review is required.")
@@ -3237,8 +3641,8 @@ class PlanService:
                 save_result=False,
                 stage_handoff=True,
             )
-        except StaleSessionError:
-            raise
+        except (StaleSessionError, EmitInProgressError):
+            raise  # nothing was sent: the stored stage stays as it was (#1234)
         except Exception as exc:  # noqa: BLE001 - leave an approved handoff retryable
             logger.warning("stage handoff pending for %s (%s)", session_id, type(exc).__name__)
             self._save(session)
@@ -3250,14 +3654,15 @@ class PlanService:
             result.status = "needs_human"
             result.stage_state = asdict(state)
             self._save(result)
-            runner.run(sync_stage_label(provider, state.issue_number, "needs_human"))
-            if hasattr(provider, "add_comment"):
-                runner.run(
-                    provider.add_comment(
-                        str(state.issue_number),
-                        "Task creation outcome unknown; check AIFactory before retrying.",
+            with self._leased_writes(session_id, provider) as leased:
+                runner.run(sync_stage_label(leased, state.issue_number, "needs_human"))
+                if hasattr(leased, "add_comment"):
+                    runner.run(
+                        leased.add_comment(
+                            str(state.issue_number),
+                            "Task creation outcome unknown; check AIFactory before retrying.",
+                        )
                     )
-                )
             return result
         state.current_stage = "building" if contract_result.get("ok") else "approved"
         if state.current_stage == "building":
@@ -3265,14 +3670,15 @@ class PlanService:
         result.stage_state = asdict(state)
         self._save(result)
         if state.current_stage == "building":
-            runner.run(sync_stage_label(provider, state.issue_number, "building"))
-            if hasattr(provider, "add_comment"):
-                runner.run(
-                    provider.add_comment(
-                        str(state.issue_number),
-                        f"Signed contract handed off as task {result.aifactory_task_id}.",
+            with self._leased_writes(session_id, provider) as leased:
+                runner.run(sync_stage_label(leased, state.issue_number, "building"))
+                if hasattr(leased, "add_comment"):
+                    runner.run(
+                        leased.add_comment(
+                            str(state.issue_number),
+                            f"Signed contract handed off as task {result.aifactory_task_id}.",
+                        )
                     )
-                )
         return result
 
     def _emit(
@@ -3301,9 +3707,14 @@ class PlanService:
         # runner when none is injected; tests/callers may pass a fake. Dry-run
         # needs no runner — nothing is created.
         if gh is None and not dry_run:
-            from plan.emit.gh_runner import GhCliRunner
+            from plan.emit.gh_runner import GH_CALL_TIMEOUT_SECONDS, GhCliRunner
 
-            gh = GhCliRunner(repo)
+            # Renewed before every call, and no call outlasts the lease (#1234).
+            gh = GhCliRunner(
+                repo,
+                before_call=partial(self._confirm_emit_lease, session_id),
+                timeout=min(GH_CALL_TIMEOUT_SECONDS, _emit_lease_ttl() / 2),
+            )
         # Apply the taxonomy (#H): pfactory + type/plan-type/priority/sev labels and
         # the machine-readable pfactory:meta block AIFactory/TFactory parse.
         labels = taxonomy_labels(session.plan, session.epic, session.review)
@@ -3538,6 +3949,7 @@ class PlanService:
 
         def on_signed(contract: dict[str, Any]) -> dict[str, Any] | None:
             nonlocal digest
+            self._confirm_emit_lease(session_id)
             digest = hashlib.sha256(
                 _canonical(
                     {"contract": contract, "base_url": base.rstrip("/"), "project_id": pid}
@@ -3558,50 +3970,58 @@ class PlanService:
                 self._save(session)
             return None
 
-        result = _emit_contract(
-            signed_session.plan,
-            cast(EpicPlan, signed_session.epic),
-            signed_session.review,
-            http=http,
-            dry_run=dry_run,
-            on_signed=on_signed if not dry_run else None,
-            base_url=base,
-            project_id=pid,
-            key=key,
-            repo=repo,
-            correlation_key=corr,
-            config=access_config,
-            spec_text=access_spec_text,
-            approvals=signed_session.access_approvals or None,
-            tenant_id=signed_session.tenant_id,
-            source_artifacts=signed_session.source_artifacts,
-            submission_id=signed_session.submission_id,
-            allow_fallback=not artifact_session,
-            require_signed=artifact_session,
-            max_retries=0 if artifact_session else 2,
-            handoff=(
-                {
-                    key: signed_session.stage_state[key]
-                    for key in (
-                        "project_id",
-                        "provider",
-                        "repo",
-                        "base_ref",
-                        "source_branch",
-                        "approved_head_sha",
-                        "pr_number",
-                    )
-                }
-                if signed_session.stage_state
-                and signed_session.stage_state.get("approved_head_sha")
-                else None
-            ),
-            approval_timestamp=(
-                signed_session.review.human_approval.approved_at
-                if signed_session.review and signed_session.review.human_approval.approved_at
-                else signed_session.created_at
-            ),
+        sender = (
+            None
+            if http is None
+            else _LeasedHttp(http, partial(self._confirm_emit_lease, session_id))
         )
+        try:
+            result = _emit_contract(
+                signed_session.plan,
+                cast(EpicPlan, signed_session.epic),
+                signed_session.review,
+                http=sender,
+                dry_run=dry_run,
+                on_signed=on_signed if not dry_run else None,
+                base_url=base,
+                project_id=pid,
+                key=key,
+                repo=repo,
+                correlation_key=corr,
+                config=access_config,
+                spec_text=access_spec_text,
+                approvals=signed_session.access_approvals or None,
+                tenant_id=signed_session.tenant_id,
+                source_artifacts=signed_session.source_artifacts,
+                submission_id=signed_session.submission_id,
+                allow_fallback=not artifact_session,
+                require_signed=artifact_session,
+                max_retries=0 if artifact_session else 2,
+                handoff=(
+                    {
+                        key: signed_session.stage_state[key]
+                        for key in (
+                            "project_id",
+                            "provider",
+                            "repo",
+                            "base_ref",
+                            "source_branch",
+                            "approved_head_sha",
+                            "pr_number",
+                        )
+                    }
+                    if signed_session.stage_state
+                    and signed_session.stage_state.get("approved_head_sha")
+                    else None
+                ),
+                approval_timestamp=(
+                    signed_session.review.human_approval.approved_at
+                    if signed_session.review and signed_session.review.human_approval.approved_at
+                    else signed_session.created_at
+                ),
+            )
+        except PostRefused as exc:  # nothing left this process
+            raise EmitInProgressError(str(exc.__cause__)) from exc
         if result.get("duplicate"):
             response = result.get("response")
             task_id = (
@@ -3679,38 +4099,40 @@ class PlanService:
         from plan.access_discovery import curate_requirement
 
         session = self.get(session_id)
-        block = ((session.contract_result or {}).get("contract") or {}).get("access") or {}
-        req = next(
-            (r for r in (block.get("requirements") or []) if r.get("resource") == resource),
-            None,
-        )
-        if req is None:
-            raise PlanServiceError(
-                f"resource '{resource}' not in the contract access block; emit a "
-                "dry-run contract first to discover access requirements"
+        self._refuse_before_bootstrap(session)
+        with self._holding_row(session):
+            block = ((session.contract_result or {}).get("contract") or {}).get("access") or {}
+            req = next(
+                (r for r in (block.get("requirements") or []) if r.get("resource") == resource),
+                None,
             )
-        approval = {
-            "approved_by": approved_by,
-            "scope": scope,
-            "approved_at": approved_at or datetime.now(UTC).isoformat(),
-        }
-        probe = ref_exists or probe_ref_exists
-
-        def liveness(r) -> bool:  # credential must be present to curate at approval
-            return probe(r.get("credential_ref")) is True
-
-        _curated, audit = curate_requirement(req, approval=approval, liveness_check=liveness)
-        if audit is None:
-            return {
-                "ok": False,
-                "resource": resource,
-                "reason": "cannot curate now: class D (un-automatable), or the "
-                "credential is not present/verifiable at approval time",
+            if req is None:
+                raise PlanServiceError(
+                    f"resource '{resource}' not in the contract access block; emit a "
+                    "dry-run contract first to discover access requirements"
+                )
+            approval = {
+                "approved_by": approved_by,
+                "scope": scope,
+                "approved_at": approved_at or datetime.now(UTC).isoformat(),
             }
-        session.access_approvals[resource] = approval
-        session.access_audit.append(audit)
-        self._save(session)
-        return {"ok": True, "resource": resource, "state": "curated", "audit": audit}
+            probe = ref_exists or probe_ref_exists
+
+            def liveness(r) -> bool:  # credential must be present to curate at approval
+                return probe(r.get("credential_ref")) is True
+
+            _curated, audit = curate_requirement(req, approval=approval, liveness_check=liveness)
+            if audit is None:
+                return {
+                    "ok": False,
+                    "resource": resource,
+                    "reason": "cannot curate now: class D (un-automatable), or the "
+                    "credential is not present/verifiable at approval time",
+                }
+            session.access_approvals[resource] = approval
+            session.access_audit.append(audit)
+            self._save(session)
+            return {"ok": True, "resource": resource, "state": "curated", "audit": audit}
 
     def classify_preview(self, session_id: str) -> dict:
         """Lightweight classification preview (no full pipeline run)."""
