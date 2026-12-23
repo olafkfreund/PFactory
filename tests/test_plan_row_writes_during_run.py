@@ -1505,3 +1505,90 @@ def test_a_newer_replicas_field_is_not_merged_away(shared, where):
         shared._save(stale)
 
     assert "from_a_newer_replica" in shared._session_store.get(sid)[0]
+
+
+# ── #1234, second diff review ───────────────────────────────────────────────
+
+
+def _rewrite(svc: PlanService, sid: str, change) -> None:
+    """Write the stored row as another replica's code would."""
+    raw, version = svc._session_store.get(sid)
+    payload = json.loads(raw)
+    change(payload)
+    assert svc._session_store.upsert(
+        sid, payload=json.dumps(payload), seq=1, tenant_id="default", expected_version=version
+    )
+
+
+def test_an_outcome_event_on_a_pre_upgrade_row_is_merged(shared):
+    sid = _rejected(shared)
+    _rewrite(shared, sid, lambda p: p.pop("bootstrap_owed"))
+    stale = shared.get(sid)
+    assert shared.record_downstream(_event(shared, sid))
+
+    stale.selected_template = "mine"
+    shared._save(stale)
+
+    stored = shared.get(sid)
+    assert (stored.selected_template, stored.downstream.aifactory_status) == ("mine", "completed")
+
+
+def test_a_run_over_a_pre_upgrade_row_survives_an_outcome_event(shared, monkeypatch):
+    sid = _rejected(shared)
+    event = _event(shared, sid)
+    _rewrite(shared, sid, lambda p: p.pop("bootstrap_owed"))
+    upsert = shared._session_store.upsert
+    raced: list[int] = []
+
+    def racing(session_id, **kw):
+        if not raced:  # before the run's first write, so its base is the old row
+            raced.append(1)
+            assert shared.record_downstream(event)
+        return upsert(session_id, **kw)
+
+    monkeypatch.setattr(shared._session_store, "upsert", racing)
+
+    _run_now(shared, sid)
+
+    session = shared.get(sid)
+    assert (session.status, session.downstream.aifactory_status) == ("processed", "completed")
+
+
+def test_a_field_already_there_at_the_read_is_not_merged_away(shared):
+    sid = _rejected(shared)
+    assert shared.record_downstream(_event(shared, sid))
+    feedback = json.loads(shared._session_store.get(sid)[0])["downstream"]
+    _rewrite(shared, sid, lambda p: p.update(from_a_newer_replica=1, downstream=None))
+    stale = shared.get(sid)
+    _rewrite(shared, sid, lambda p: p.update(downstream=feedback))  # its outcome event
+
+    with pytest.raises(StaleSessionError):
+        shared._save(stale)
+
+    assert "from_a_newer_replica" in shared._session_store.get(sid)[0]
+
+
+def test_one_refused_label_write_stops_the_rest(shared, monkeypatch):
+    monkeypatch.setenv("AIFACTORY_TRUSTED_PLAN_KEY_PFACTORY", "test-key")
+    sid = _handoff_pending(shared)
+    renew = shared._session_store.renew_emit_lease
+    fail_once: list[int] = []
+
+    def post(*_a, **_kw):
+        fail_once.append(1)  # the next confirmation fails, later ones succeed
+        return {"taskId": "t-1"}
+
+    def flaky(*args):
+        if fail_once:
+            fail_once.clear()
+            raise ConnectionError("db blip")
+        return renew(*args)
+
+    monkeypatch.setattr(shared._session_store, "renew_emit_lease", flaky)
+    monkeypatch.setattr("plan.emit.http_transport._UrllibHttp", lambda: SimpleNamespace(post=post))
+    provider = _stage_provider()
+
+    shared.poll_issue_stage(sid, provider=provider)
+
+    assert shared.get(sid).stage_state["current_stage"] == "building"
+    assert _outside_writes(provider) == 0

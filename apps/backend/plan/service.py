@@ -158,6 +158,21 @@ class _LeasedHttp:
         return getattr(self._http, name)
 
 
+def _keeps(written: Any, stored: Any) -> bool:
+    """True when ``written`` still holds everything in the JSON value ``stored``."""
+    if isinstance(stored, dict):
+        return isinstance(written, dict) and all(
+            key in written and _keeps(written[key], value) for key, value in stored.items()
+        )
+    if isinstance(stored, list):
+        return (
+            isinstance(written, list)
+            and len(written) == len(stored)
+            and all(map(_keeps, written, stored))
+        )
+    return bool(written == stored)
+
+
 class _LeasedProvider:
     """A git provider whose issue writes each confirm the emit lease first (#1234)."""
 
@@ -165,6 +180,17 @@ class _LeasedProvider:
 
     def __init__(self, provider: Any, confirm: Callable[[], None]) -> None:
         self._provider, self._confirm = provider, confirm
+        self._refused: EmitInProgressError | None = None
+
+    def _check(self) -> None:
+        # Latched: sync_stage_label swallows a refused removal, so later writes must too.
+        if self._refused is None:
+            try:
+                self._confirm()
+            except EmitInProgressError as exc:
+                self._refused = exc
+        if self._refused is not None:
+            raise self._refused
 
     def __getattr__(self, name: str) -> Any:
         attr = getattr(self._provider, name)
@@ -172,7 +198,7 @@ class _LeasedProvider:
             return attr
 
         async def write(*args: Any, **kwargs: Any) -> Any:
-            await asyncio.to_thread(self._confirm)
+            await asyncio.to_thread(self._check)
             return await attr(*args, **kwargs)
 
         return write
@@ -1025,17 +1051,21 @@ class PlanService:
             row = store.get(session.session_id)
             if row is None:
                 return False
-            # Raw JSON: parsing would hide a field only a newer replica knows.
-            base_raw, stored_raw = json.loads(session._store_raw), json.loads(row[0])
             base = PlanSession.model_validate_json(session._store_raw)
             stored = PlanSession.model_validate_json(row[0])
+            raw = json.loads(row[0])
         except Exception:  # noqa: BLE001 - report the conflict instead
             logger.warning("could not merge %s", session.session_id, exc_info=True)
             return False
-        base_raw.pop("downstream", None)
-        feedback = stored_raw.pop("downstream", None)
-        read = stored.downstream.model_dump(mode="json") if stored.downstream else None
-        if session.downstream != base.downstream or stored_raw != base_raw or feedback != read:
+        # Merge only if this model writes back every stored field unchanged (so a
+        # newer replica's field is never dropped) and reads the stored and base
+        # rows as equal apart from ``downstream`` (so an added default is no change).
+        rest = {"downstream"}
+        if (
+            not _keeps(stored.model_dump(mode="json"), raw)
+            or session.downstream != base.downstream
+            or stored.model_dump(exclude=rest) != base.model_dump(exclude=rest)
+        ):
             return False
         session.downstream = stored.downstream
         session._store_raw, session._store_version = row
