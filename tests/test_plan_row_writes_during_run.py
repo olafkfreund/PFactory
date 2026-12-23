@@ -7,20 +7,25 @@ Real :class:`JobStateStore`: SQLite, or the throwaway PostgreSQL database named 
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import sys
 import threading
+import time
 from dataclasses import asdict
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from urllib.error import URLError
 
 import pytest
 from plan.decompose.models import ChildIssue
-from plan.service import EmitInProgressError, PlanService, PlanServiceError
+from plan.emit import contract_emit
+from plan.service import EmitInProgressError, PlanService, PlanServiceError, StaleSessionError
 from plan.stage_policy import StageJobState
 
-from tests.test_emit_resumable import _Gh
+from tests.test_emit_resumable import _approved, _Gh
 
 pytest.importorskip("sqlalchemy")
 _WEB = Path(__file__).resolve().parents[1] / "apps" / "web-server"
@@ -30,6 +35,7 @@ if str(_WEB) not in sys.path:
 from server.jobstore import JobStateStore, PlanSessionStore  # noqa: E402
 from server.jobstore.models import JobState  # noqa: E402
 from server.jobstore.plan_session_models import PlanSessionCounter, PlanSessionRow  # noqa: E402
+from sqlalchemy import create_engine, text, update  # noqa: E402
 from sqlalchemy.ext.asyncio import create_async_engine  # noqa: E402
 
 _PLAN = """# Refund API
@@ -755,3 +761,834 @@ def test_an_action_cannot_take_the_row_from_a_parked_first_bootstrap(svc, monkey
 
     assert [type(exc) for exc in raised] == [EmitInProgressError], raised
     assert session.stage_state["stage_status"] == "bootstrap_pending"
+
+
+# ── #1234: re-gate, outcome events, a lost lease and early actions ──────────
+
+
+@pytest.fixture
+def shared(store, url, monkeypatch):
+    """A service with the shared session store, which leases and versions rows."""
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    sessions = PlanSessionStore(database_url=url)
+    yield PlanService(persist=False, job_store=store, session_store=sessions)
+    sessions.close()
+
+
+def _emit_lease(url: str, sid: str, until: object, owner: str = "dead:1:aaaa") -> None:
+    """Set the emit lease directly: lapsing or holding it needs no waiting."""
+
+    async def _write() -> None:
+        engine = create_async_engine(url)
+        async with engine.begin() as conn:
+            await conn.execute(
+                update(PlanSessionRow)
+                .where(PlanSessionRow.session_id == sid)
+                .values(emit_lease_owner=owner, emit_lease_until=until)
+            )
+        await engine.dispose()
+
+    asyncio.run(_write())
+
+
+_PAST, _FUTURE = datetime(2000, 1, 1), datetime(2999, 1, 1)
+
+
+def _lapse(url: str, sid: str) -> None:
+    """The emit lease of ``sid`` runs out, whoever holds it."""
+
+    async def _write() -> None:
+        engine = create_async_engine(url)
+        async with engine.begin() as conn:
+            await conn.execute(
+                update(PlanSessionRow)
+                .where(PlanSessionRow.session_id == sid)
+                .values(emit_lease_until=_PAST)
+            )
+        await engine.dispose()
+
+    asyncio.run(_write())
+
+
+def _crashed(store: JobStateStore, url: str, sid: str) -> None:
+    """A dead emitter: a ``running`` row and both leases expired."""
+    assert store.try_start(sid, capped=False)["granted"]
+    store.heartbeat(sid, ttl_seconds=-1)
+    _emit_lease(url, sid, _PAST)
+
+
+def _run_now(svc: PlanService, sid: str) -> None:
+    asyncio.run(svc.process_async(sid, external_runner=lambda _p, _e: []))
+
+
+async def test_regate_during_a_run_is_refused(svc, store):
+    sid = _processed(svc)
+
+    grants, raised = await _during_run(svc, sid, lambda s, i: s.re_gate(i))
+
+    assert grants == 1
+    assert isinstance(raised, EmitInProgressError), raised
+    assert store.get(sid)["service_status"] == "processed"
+
+
+def _event(svc: PlanService, sid: str, service: str = "aifactory") -> dict:
+    return {
+        "correlation_key": svc.get(sid).correlation_key,
+        "correlation": {"session_id": sid},
+        "service": service,
+        "status": "completed",
+    }
+
+
+def _rejected(svc: PlanService) -> str:
+    """A plan with a correlation key, ready to run again."""
+    sid = _processed(svc)
+    _reject(svc, sid)
+    return sid
+
+
+async def test_outcome_event_during_a_run_is_stored(svc, store):
+    sid = _rejected(svc)
+    event = _event(svc, sid)
+
+    grants, raised = await _during_run(svc, sid, lambda s, _i: s.record_downstream(event))
+
+    assert (grants, raised) == (1, None)
+    session = svc.get(sid)
+    assert session.status == "processed"
+    assert session.downstream.aifactory_status == "completed"
+
+
+def test_two_racing_outcome_events_are_both_stored(shared, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from server.routes import contract_events
+
+    sid = _rejected(shared)
+    first, second = _event(shared, sid), _event(shared, sid, "tfactory")
+    monkeypatch.setattr(contract_events, "SERVICE", shared)
+    upsert = shared._session_store.upsert
+    raced = []
+
+    def racing(session_id, **kw):
+        if not raced:
+            raced.append(1)
+            assert shared.record_downstream(second)
+        return upsert(session_id, **kw)
+
+    monkeypatch.setattr(shared._session_store, "upsert", racing)
+    app = FastAPI()
+    app.include_router(contract_events.router)
+
+    assert TestClient(app).post("/api/contract-events", json=first).status_code == 200
+
+    stored = shared.get(sid).downstream
+    assert (stored.aifactory_status, stored.tfactory_status) == ("completed", "completed")
+
+
+def test_a_change_beside_the_feedback_still_conflicts(shared):
+    sid = _rejected(shared)
+    stale = shared.get(sid)
+    _setup(shared, sid, selected_category="changed")
+
+    stale.selected_template = "mine"
+    with pytest.raises(StaleSessionError):
+        shared._save(stale)
+
+
+def test_unversioned_copy_never_overwrites(shared, store, url, monkeypatch):
+    sid = _rejected(shared)
+    other = PlanSessionStore(database_url=url)
+    try:
+        shared._list_sessions()  # caches copies that carry no version
+        writer = PlanService(persist=False, job_store=store, session_store=other)
+        assert writer.record_downstream(_event(writer, sid))
+        with monkeypatch.context() as patch:
+            patch.setattr(shared._session_store, "get", _boom)
+            copy = shared.get(sid)
+        with pytest.raises(StaleSessionError):
+            shared._save(copy)
+        assert shared.get(sid).downstream is not None
+    finally:
+        other.close()
+
+
+class _HeldGh(_Gh):
+    """Parks inside the first child's create, after GitHub took it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.parked, self.release = threading.Event(), threading.Event()
+
+    def create_issue(self, title, body, labels):
+        number = super().create_issue(title, body, labels)
+        if len(self.titles) == 2:
+            self.parked.set()
+            assert self.release.wait(20)
+        return number
+
+
+def test_no_run_is_granted_while_a_live_emit_lost_its_row(shared, store):
+    sid = _approved(shared)
+    gh, out = _HeldGh(), {}
+    emit = threading.Thread(
+        target=lambda: out.update(s=shared.emit(sid, repo="o/r", dry_run=False, gh=gh))
+    )
+    emit.start()
+    try:
+        assert gh.parked.wait(20)
+        store.heartbeat(sid, ttl_seconds=-1)
+        with pytest.raises(EmitInProgressError):
+            _run_now(shared, sid)
+    finally:
+        gh.release.set()
+        emit.join(30)
+
+    session = shared.get(sid)
+    assert len(session.emit_result["child_numbers"]) == len(session.epic.children)
+    assert store.get(sid)["service_status"] == "emitted"
+
+
+def test_a_lease_expiring_this_second_is_live(shared, store, url):
+    if not url.startswith("sqlite"):
+        pytest.skip("needs the whole-second SQLite clock")
+    sid = _processed(shared)
+    engine = create_engine(url.replace("+aiosqlite", ""))
+
+    def second() -> str:
+        with engine.connect() as conn:
+            return conn.execute(text("select datetime('now')")).scalar_one()
+
+    for _ in range(20):
+        store.mirror_unless_running(sid, service_status="ingested")
+        assert store.try_start(sid, capped=False)["granted"]
+        store.heartbeat(sid, ttl_seconds=-1)
+        before = second()
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "update plan_sessions set emit_lease_owner='x', "
+                    "emit_lease_until=datetime('now') where session_id=:s"
+                ),
+                {"s": sid},
+            )
+        reclaimed = store.reclaim_expired()
+        renewed = shared._session_store.renew_emit_lease(sid, "x", 60)
+        if second() == before:
+            break
+        store.heartbeat(sid, ttl_seconds=-1)
+        _emit_lease(url, sid, _PAST)
+        store.reclaim_expired()
+    engine.dispose()
+    assert (reclaimed, renewed) == (0, True)
+
+
+def test_another_holders_live_lease_protects_the_row(shared, store, url):
+    sid = _processed(shared)
+    assert store.try_start(sid, capped=False)["granted"]
+    store.heartbeat(sid, ttl_seconds=-1)
+    _emit_lease(url, sid, _FUTURE, "live:1:bbbb")
+
+    assert store.reclaim_expired() == 0
+    assert store.try_start(sid, capped=False)["granted"] is False
+    assert store.reclaim_expired(emit_owner="other:2:cccc") == 0
+    assert store.try_start(sid, capped=False, emit_owner="other:2:cccc")["granted"] is False
+    assert store.get(sid)["lifecycle_state"] == "running"
+    assert store.reclaim_expired(emit_owner="live:1:bbbb") == 1
+
+
+def test_lone_emit_retry_recovers_a_crashed_emit(shared, store, url):
+    sid = _approved(shared)
+    _crashed(store, url, sid)
+
+    assert shared.emit(sid, repo="o/r", dry_run=False, gh=_Gh()).status == "emitted"
+
+
+def test_the_refusal_says_how_a_dead_hold_ends(shared, store):
+    sid = _processed(shared)
+    assert store.try_start(sid, capped=False)["granted"]
+
+    with pytest.raises(EmitInProgressError, match="next time any plan is processed"):
+        shared.re_gate(sid)
+
+
+def test_lone_poll_recovers_a_crashed_emit(shared, store, url):
+    sid = _processed(shared)
+    _setup(shared, sid, stage_state=_stage_state())
+    _crashed(store, url, sid)
+
+    _stage_pr_closed(shared, sid)
+
+    assert shared.get(sid).status == "discarded"
+
+
+def _staged(svc: PlanService) -> str:
+    return svc.ingest_text(
+        _PLAN,
+        title="Refund API",
+        repo="o/r",
+        origin_issue_number=1,
+        issue_stage_requested=True,
+    ).session_id
+
+
+@pytest.fixture
+def published(monkeypatch) -> list[str]:
+    """The status of each session whose intent draft PR was published."""
+    calls: list[str] = []
+
+    async def publish(state, _provider, session, **_kw):
+        calls.append(session.status)
+        state.pr_number, state.stage_status = 2, "draft"
+        return state
+
+    monkeypatch.setattr("plan.stage_machine.bootstrap_intent_pr", publish)
+    monkeypatch.setattr(
+        "plan.stage_machine.load_stage_policy", lambda *_a: SimpleNamespace(base_sha="a" * 40)
+    )
+    return calls
+
+
+def _provider() -> AsyncMock:
+    provider = AsyncMock()
+    provider.get_default_branch.return_value = "main"
+    return provider
+
+
+def _boot(svc: PlanService, sid: str, **kw) -> None:
+    svc.bootstrap_issue_stage(sid, provider=_provider(), **kw)
+
+
+def test_lone_first_setup_recovers(shared, store, url, published):
+    sid = _staged(shared)
+    _crashed(store, url, sid)
+
+    _boot(shared, sid)
+
+    assert published == ["processed"]
+
+
+def _fake_gh(monkeypatch, on_create):
+    """Replace the ``gh`` subprocess; returns the titles of the issues created."""
+    from plan.emit import gh_runner
+
+    created: list[str] = []
+
+    def run(argv, **_kw):
+        out = ""
+        if argv[1:3] == ["issue", "create"]:
+            created.append(argv[argv.index("--title") + 1])
+            out = f"https://github.com/o/r/issues/{100 + len(created)}"
+            on_create(len(created))
+        elif argv[1] == "api":
+            out = "1"
+        return SimpleNamespace(returncode=0, stdout=out, stderr="")
+
+    monkeypatch.setattr(gh_runner, "_default_runner_fn", run)
+    return created
+
+
+def test_emit_stops_when_its_lease_lapsed(shared, url, monkeypatch):
+    sid = _approved(shared)
+    lapse = [True]
+
+    def on_create(count):
+        if count == 2 and lapse:
+            lapse.clear()
+            _lapse(url, sid)
+
+    created = _fake_gh(monkeypatch, on_create)
+
+    first = shared.emit(sid, repo="o/r", dry_run=False)
+
+    assert len(created) == 2
+    assert first.status != "emitted"
+    assert first.emitted_issue_number == 101
+    assert len(shared.get(sid).emit_result["child_numbers"]) == 1
+    assert shared.emit(sid, repo="o/r", dry_run=False).status == "emitted"
+    assert len(created) == len(set(created)) == 1 + len(shared.get(sid).epic.children)
+
+
+class _LapsingHttp:
+    """The emit lease lapses inside the first POST."""
+
+    def __init__(self, lapse, *, fail: bool = False) -> None:
+        self.posts = 0
+        self._lapse, self._fail = lapse, fail
+
+    def post(self, *_a, **_kw):
+        self.posts += 1
+        if self.posts == 1:
+            self._lapse()
+            if self._fail:
+                raise URLError("connection reset")
+        return {"taskId": "t-1"}
+
+    def get(self, *_a, **_kw):
+        return {}  # never matches, so the read-back asks for another send
+
+
+@pytest.mark.parametrize("mode", ["readback", "fallback"])
+def test_no_post_after_the_lease_lapses(shared, url, monkeypatch, mode):
+    sid = _approved(shared)
+    if mode == "readback":
+        monkeypatch.setenv(contract_emit._HANDSHAKE_ENV, "1")
+    else:
+        monkeypatch.setenv("PFACTORY_EMIT_FALLBACK", "1")
+    http = _LapsingHttp(lambda: _lapse(url, sid), fail=mode == "fallback")
+
+    out = shared.emit_contract(sid, dry_run=False, http=http)
+
+    assert http.posts == 1
+    assert out.contract_result["outcome"] == "unknown"
+    if mode == "readback":  # the id the first POST returned is not lost
+        assert out.contract_result["correlation"]["task_id"] == "t-1"
+
+
+def test_gh_create_in_flight_is_killed_before_the_lease_lapses(
+    shared, store, tmp_path, monkeypatch
+):
+    from plan.emit.github_emitter import _is_retryable
+
+    sid = _approved(shared)
+    marker = tmp_path / "creates"
+    fake = tmp_path / "bin" / "gh"
+    fake.parent.mkdir()
+    fake.write_text(
+        f'#!/bin/sh\nif [ "$1 $2" = "issue create" ]; then echo x >> {marker}; exec sleep 30; fi\n'
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake.parent}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("PFACTORY_EMIT_LEASE_TTL_SECONDS", "4")
+    out: dict = {}
+    emit = threading.Thread(
+        target=lambda: out.update(s=shared.emit(sid, repo="o/r", dry_run=False))
+    )
+    emit.start()
+    deadline = time.monotonic() + 20
+    while not marker.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)  # wait for the create to be in flight
+    started = time.monotonic()
+    store.heartbeat(sid, ttl_seconds=-1)
+    with pytest.raises(EmitInProgressError):
+        _run_now(shared, sid)
+    emit.join(60)
+
+    assert time.monotonic() - started < 4
+    errors = out["s"].emit_result["errors"]
+    assert "gh timed out" in errors[0]
+    assert not _is_retryable(RuntimeError(errors[0]))
+    assert marker.read_text().count("x") == 1
+
+
+def _handoff_pending(svc: PlanService) -> str:
+    """A staged plan whose approved handoff is still to be sent (needs a signing key)."""
+    sid = _processed(svc)
+    svc.approve(
+        sid,
+        approver="a",
+        user_id="7",
+        auth_kind="provider_review",
+        provider="github",
+        provider_user_id=7,
+        username="a",
+        pr_number=2,
+        approved_head_sha="a" * 40,
+    )
+    _setup(
+        svc,
+        sid,
+        issue_stage_requested=True,
+        stage_state=_stage_state(
+            current_stage="approved",
+            stage_status="handoff_pending",
+            head_sha="a" * 40,
+            approved_head_sha="a" * 40,
+            plan_hash=svc.get(sid).plan.compute_hash(),
+        ),
+    )
+    return sid
+
+
+def _stage_provider(on_fetch=lambda: None) -> AsyncMock:
+    provider = AsyncMock()
+
+    async def fetch_pr(_number):
+        await asyncio.to_thread(on_fetch)
+        return SimpleNamespace(target_branch="main", state="open")
+
+    provider.fetch_pr.side_effect = fetch_pr
+    provider._gh_client.get_pr_head_sha.return_value = "a" * 40
+    return provider
+
+
+def _outside_writes(provider: AsyncMock) -> int:
+    return sum(
+        m.await_count for m in (provider.apply_labels, provider.remove_labels, provider.add_comment)
+    )
+
+
+def test_unsent_handoff_stays_pending(shared, url, monkeypatch):
+    monkeypatch.setenv("AIFACTORY_TRUSTED_PLAN_KEY_PFACTORY", "test-key")
+    sid = _handoff_pending(shared)
+    posts: list[int] = []
+    http = SimpleNamespace(post=lambda *_a, **_kw: posts.append(1) or {"taskId": "t-1"})
+    monkeypatch.setattr("plan.emit.http_transport._UrllibHttp", lambda: http)
+    lapse = [True]
+    provider = _stage_provider(lambda: _lapse(url, sid) if lapse else None)
+
+    with pytest.raises(EmitInProgressError):
+        shared.poll_issue_stage(sid, provider=provider)
+
+    assert (len(posts), _outside_writes(provider)) == (0, 0)
+    assert shared.get(sid).stage_state["stage_status"] == "handoff_pending"
+    lapse.clear()
+    shared.poll_issue_stage(sid, provider=provider)
+    assert len(posts) == 1
+    assert shared.get(sid).stage_state["current_stage"] == "building"
+
+
+@pytest.mark.parametrize("answer", ["retry", "success"])
+def test_sent_handoff_without_the_lease_writes_nothing_outside(shared, url, monkeypatch, answer):
+    monkeypatch.setenv("AIFACTORY_TRUSTED_PLAN_KEY_PFACTORY", "test-key")
+    sid = _handoff_pending(shared)
+    if answer == "retry":
+        monkeypatch.setenv(contract_emit._HANDSHAKE_ENV, "1")
+    http = _LapsingHttp(lambda: _lapse(url, sid))
+    monkeypatch.setattr("plan.emit.http_transport._UrllibHttp", lambda: http)
+    provider = _stage_provider()
+
+    shared.poll_issue_stage(sid, provider=provider)
+
+    assert (http.posts, _outside_writes(provider)) == (1, 0)
+    stage = shared.get(sid).stage_state["current_stage"]
+    assert stage == ("needs_human" if answer == "retry" else "building")
+
+
+@pytest.fixture
+def stages_on(monkeypatch):
+    from server.background import stage_poller
+
+    monkeypatch.setattr(
+        stage_poller, "get_settings", lambda: SimpleNamespace(ISSUE_STAGES_ENABLED=True)
+    )
+    monkeypatch.setattr("runners.github.providers.factory.get_provider", lambda *_a: _provider())
+    return stage_poller.poll_active_issue_stages
+
+
+def test_setup_refused_by_a_holder_is_retried_by_the_poller(shared, published, stages_on):
+    sid = _staged(shared)
+    refused: list[Exception] = []
+
+    def boot():
+        try:
+            _boot(shared, sid)
+        except EmitInProgressError as exc:
+            refused.append(exc)
+
+    with shared._holding_row(shared.get(sid)):
+        thread = threading.Thread(target=boot)
+        thread.start()
+        thread.join(20)
+    assert refused
+
+    stages_on(shared)
+
+    assert published == ["processed"]
+
+
+def test_failed_setup_is_not_retried(shared, published, stages_on, monkeypatch):
+    sid = _staged(shared)
+    attempts: list[int] = []
+
+    def broken(*_a):
+        attempts.append(1)
+        raise RuntimeError("provider down")
+
+    monkeypatch.setattr("runners.github.providers.factory.get_provider", broken)
+    with pytest.raises(RuntimeError):
+        shared.bootstrap_issue_stage(sid)
+
+    stages_on(shared)
+    stages_on(shared)
+
+    assert (len(attempts), published) == (1, [])
+
+
+def test_sweep_during_intake_keeps_the_obligation(shared, published, stages_on, monkeypatch):
+    save = shared._save
+    swept = []
+
+    def save_then_sweep(session, **kw):
+        save(session, **kw)
+        if not swept:
+            swept.append(1)
+            stages_on(shared)
+
+    monkeypatch.setattr(shared, "_save", save_then_sweep)
+    sid = _staged(shared)
+
+    assert shared.get(sid).bootstrap_owed is True
+    stages_on(shared)
+    assert published == ["processed"]
+
+
+@pytest.mark.parametrize("name", ["reject", "discard"])
+@pytest.mark.parametrize("when", ["before_grant", "after_run"])
+def test_dropped_plan_gets_no_draft_pr(shared, store, published, monkeypatch, name, when):
+    sid = _staged(shared)
+    if name == "reject" or when == "after_run":
+        _run_now(shared, sid)
+    real = type(shared).process_async
+
+    async def around(session_id, **kw):
+        if when == "before_grant":
+            await asyncio.to_thread(ACTIONS[name], shared, session_id)
+        result = await real(shared, session_id, external_runner=lambda _p, _e: [])
+        if when == "after_run":
+            await asyncio.to_thread(ACTIONS[name], shared, session_id)
+        return result
+
+    monkeypatch.setattr(shared, "process_async", around)
+
+    _boot(shared, sid)
+
+    session = shared.get(sid)
+    assert published == []
+    assert session.status == AFTER[name][0]
+    assert session.bootstrap_owed is False
+    assert store.get(sid)["lifecycle_state"] != "running"
+
+
+def test_a_session_stored_before_the_change_is_not_swept(shared, published, stages_on):
+    sid = _staged(shared)
+    row = shared._session_store.get(sid)
+    payload = json.loads(row[0])
+    del payload["bootstrap_owed"]
+    shared._session_store.upsert(
+        sid, payload=json.dumps(payload), seq=1, tenant_id="default", expected_version=row[1]
+    )
+
+    stages_on(shared)
+
+    assert published == []
+
+
+@pytest.mark.parametrize("when", ["before_setup", "before_grant"])
+def test_a_selected_sweep_respects_a_cleared_obligation(shared, published, monkeypatch, when):
+    sid = _staged(shared)
+    _run_now(shared, sid)
+    real = type(shared).process_async
+
+    def drop_and_reprocess():
+        _reject(shared, sid)
+        asyncio.run(real(shared, sid, external_runner=lambda _p, _e: []))
+
+    async def around(session_id, **kw):
+        # A plain thread: the person's run does not inherit the setup's context.
+        await asyncio.get_running_loop().run_in_executor(None, drop_and_reprocess)
+        return await real(shared, session_id, external_runner=lambda _p, _e: [])
+
+    if when == "before_setup":
+        drop_and_reprocess()
+    else:
+        monkeypatch.setattr(shared, "process_async", around)
+
+    _boot(shared, sid, owed_only=True)
+
+    assert published == []
+    assert shared.get(sid).status == "processed"
+
+
+# ── #1234, first diff review ────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("when", ["before_grant", "after_run"])
+def test_a_setup_finished_by_another_is_not_published_again(
+    shared, store, published, monkeypatch, when
+):
+    sid = _staged(shared)
+    real = type(shared).process_async
+    runs: list[int] = []
+
+    def other_finishes():
+        _setup(shared, sid, stage_state=_stage_state())
+
+    async def around(session_id, **_kw):
+        if when == "before_grant":
+            await asyncio.to_thread(other_finishes)
+        result = await real(shared, session_id, external_runner=lambda _p, _e: runs.append(1) or [])
+        if when == "after_run":
+            await asyncio.to_thread(other_finishes)
+        return result
+
+    monkeypatch.setattr(shared, "process_async", around)
+
+    _boot(shared, sid)
+
+    assert published == []
+    assert shared.get(sid).stage_state == _stage_state()
+    assert store.get(sid)["lifecycle_state"] != "running"
+    if when == "before_grant":
+        assert runs == []
+
+
+@pytest.mark.parametrize("path", ["building", "needs_human"])
+@pytest.mark.parametrize("lapses_in", ["remove_labels", "apply_labels"])
+def test_every_handoff_write_needs_the_lease(shared, url, monkeypatch, path, lapses_in):
+    monkeypatch.setenv("AIFACTORY_TRUSTED_PLAN_KEY_PFACTORY", "test-key")
+    sid = _handoff_pending(shared)
+
+    def post(*_a, **_kw):
+        if path == "needs_human":
+            raise URLError("connection reset")
+        return {"taskId": "t-1"}
+
+    monkeypatch.setattr("plan.emit.http_transport._UrllibHttp", lambda: SimpleNamespace(post=post))
+    provider = _stage_provider()
+
+    async def lapse(*_a):
+        await asyncio.to_thread(_lapse, url, sid)
+
+    getattr(provider, lapses_in).side_effect = lapse
+
+    shared.poll_issue_stage(sid, provider=provider)
+
+    assert shared.get(sid).stage_state["current_stage"] == path
+    assert (
+        provider.remove_labels.await_count,
+        provider.apply_labels.await_count,
+        provider.add_comment.await_count,
+    ) == (1, int(lapses_in == "apply_labels"), 0)
+
+
+def test_a_poller_setup_does_not_wait_for_a_slot(shared, store, published, stages_on):
+    sid = _staged(shared)
+    busy = [f"busy-{n}" for n in range(4)]
+    for job in busy:
+        store.upsert(job, service_status="ingested")
+        assert store.try_start(job)["granted"]
+
+    def free() -> None:
+        for job in busy:
+            store.heartbeat(job, ttl_seconds=-1)
+        store.reclaim_expired()
+
+    sweep = threading.Thread(target=lambda: stages_on(shared), daemon=True)
+    sweep.start()
+    sweep.join(10)
+    waited = sweep.is_alive()
+    owed = shared.get(sid).bootstrap_owed
+    free()
+    sweep.join(20)
+
+    assert (waited, owed, published) == (False, True, [])
+    stages_on(shared)
+    assert published == ["processed"]
+
+
+@pytest.mark.parametrize("where", ["payload", "downstream"])
+def test_a_newer_replicas_field_is_not_merged_away(shared, where):
+    sid = _rejected(shared)
+    stale = shared.get(sid)
+    if where == "downstream":
+        assert shared.record_downstream(_event(shared, sid))
+    raw, version = shared._session_store.get(sid)
+    payload = json.loads(raw)
+    target = payload if where == "payload" else payload["downstream"]
+    target["from_a_newer_replica"] = 1
+    shared._session_store.upsert(
+        sid, payload=json.dumps(payload), seq=1, tenant_id="default", expected_version=version
+    )
+
+    with pytest.raises(StaleSessionError):
+        shared._save(stale)
+
+    assert "from_a_newer_replica" in shared._session_store.get(sid)[0]
+
+
+# ── #1234, second diff review ───────────────────────────────────────────────
+
+
+def _rewrite(svc: PlanService, sid: str, change) -> None:
+    """Write the stored row as another replica's code would."""
+    raw, version = svc._session_store.get(sid)
+    payload = json.loads(raw)
+    change(payload)
+    assert svc._session_store.upsert(
+        sid, payload=json.dumps(payload), seq=1, tenant_id="default", expected_version=version
+    )
+
+
+def test_an_outcome_event_on_a_pre_upgrade_row_is_merged(shared):
+    sid = _rejected(shared)
+    _rewrite(shared, sid, lambda p: p.pop("bootstrap_owed"))
+    stale = shared.get(sid)
+    assert shared.record_downstream(_event(shared, sid))
+
+    stale.selected_template = "mine"
+    shared._save(stale)
+
+    stored = shared.get(sid)
+    assert (stored.selected_template, stored.downstream.aifactory_status) == ("mine", "completed")
+
+
+def test_a_run_over_a_pre_upgrade_row_survives_an_outcome_event(shared, monkeypatch):
+    sid = _rejected(shared)
+    event = _event(shared, sid)
+    _rewrite(shared, sid, lambda p: p.pop("bootstrap_owed"))
+    upsert = shared._session_store.upsert
+    raced: list[int] = []
+
+    def racing(session_id, **kw):
+        if not raced:  # before the run's first write, so its base is the old row
+            raced.append(1)
+            assert shared.record_downstream(event)
+        return upsert(session_id, **kw)
+
+    monkeypatch.setattr(shared._session_store, "upsert", racing)
+
+    _run_now(shared, sid)
+
+    session = shared.get(sid)
+    assert (session.status, session.downstream.aifactory_status) == ("processed", "completed")
+
+
+def test_a_field_already_there_at_the_read_is_not_merged_away(shared):
+    sid = _rejected(shared)
+    assert shared.record_downstream(_event(shared, sid))
+    feedback = json.loads(shared._session_store.get(sid)[0])["downstream"]
+    _rewrite(shared, sid, lambda p: p.update(from_a_newer_replica=1, downstream=None))
+    stale = shared.get(sid)
+    _rewrite(shared, sid, lambda p: p.update(downstream=feedback))  # its outcome event
+
+    with pytest.raises(StaleSessionError):
+        shared._save(stale)
+
+    assert "from_a_newer_replica" in shared._session_store.get(sid)[0]
+
+
+def test_one_refused_label_write_stops_the_rest(shared, monkeypatch):
+    monkeypatch.setenv("AIFACTORY_TRUSTED_PLAN_KEY_PFACTORY", "test-key")
+    sid = _handoff_pending(shared)
+    renew = shared._session_store.renew_emit_lease
+    fail_once: list[int] = []
+
+    def post(*_a, **_kw):
+        fail_once.append(1)  # the next confirmation fails, later ones succeed
+        return {"taskId": "t-1"}
+
+    def flaky(*args):
+        if fail_once:
+            fail_once.clear()
+            raise ConnectionError("db blip")
+        return renew(*args)
+
+    monkeypatch.setattr(shared._session_store, "renew_emit_lease", flaky)
+    monkeypatch.setattr("plan.emit.http_transport._UrllibHttp", lambda: SimpleNamespace(post=post))
+    provider = _stage_provider()
+
+    shared.poll_issue_stage(sid, provider=provider)
+
+    assert shared.get(sid).stage_state["current_stage"] == "building"
+    assert _outside_writes(provider) == 0

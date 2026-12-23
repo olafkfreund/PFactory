@@ -57,13 +57,14 @@ async def ingest_event(payload: dict[str, Any], request: Request) -> dict:
     # reaches the planner. The session may have moved on: reload and refold.
     for _ in range(3):
         try:
-            cast(PlanService, SERVICE).record_downstream(payload, tenant_id=tenant)
+            recorded = cast(PlanService, SERVICE).record_downstream(payload, tenant_id=tenant)
             break
         except StaleSessionError:
             continue
     else:
         raise HTTPException(status_code=503, detail="plan session busy, retry")
-    return state.model_dump()
+    # #1234: an unmatched or unverifiable event is not on any session.
+    return {**state.model_dump(), "recorded": recorded}
 
 
 @router.get("/handbacks")
