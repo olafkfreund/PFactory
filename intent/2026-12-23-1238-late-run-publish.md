@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1238
 author: olafkfreund
 ---
@@ -54,6 +54,8 @@ stage poll while they hold the row.
 - Sessions stored before the change must still load and work.
 
 ## Open questions
+
+The owner accepted every recommendation below on 2026-12-23.
 
 1. What should a reject mean for a staged plan's draft PR? Today a staged plan
    can only go forward through that PR, so "never publish" would strand it.
