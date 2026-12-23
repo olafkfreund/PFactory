@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1246
 intent: intent/2026-12-23-1246-failed-session-write.md
 ---
