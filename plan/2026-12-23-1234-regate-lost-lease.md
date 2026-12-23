@@ -9,6 +9,13 @@ tiers:
   4: "heavy — concurrency: stops issue creation and the handoff"
   5: "heavy — concurrency: retries a setup that publishes a draft PR"
   6: "light — changelog line"
+coders:
+  1: claude   # heavy and long, independent of the other tasks; the agent that traced the code
+  2: claude   # heavy and long, independent of the other tasks; the agent that traced the code
+  3: claude   # heavy and long, independent of the other tasks; the agent that traced the code
+  4: claude   # heavy and long, independent of the other tasks; the agent that traced the code
+  5: claude   # heavy and long, independent of the other tasks; the agent that traced the code
+  6: claude   # heavy and long, independent of the other tasks; the agent that traced the code
 reviewers:
   - codex   # plan review: concurrency and recovery
   - codex   # diff review: a provider other than the implementer
@@ -17,11 +24,16 @@ files:
   - spec/2026-12-23-1234-regate-lost-lease.md
   - plan/2026-12-23-1234-regate-lost-lease.md
   - apps/backend/plan/service.py
+  - apps/backend/plan/emit/gh_runner.py
+  - apps/backend/plan/emit/contract_emit.py
   - apps/web-server/server/routes/plan_pipeline.py
+  - apps/web-server/server/routes/contract_events.py
   - apps/web-server/server/jobstore/store.py
   - apps/web-server/server/background/stage_poller.py
   - tests/test_plan_row_writes_during_run.py
   - tests/test_plan_routes_conflict.py
+  - tests/test_contract_events_feedback.py
+  - tests/test_jobstore_state.py
   - CHANGELOG.md
 dependencies: []
 ---
@@ -30,11 +42,18 @@ dependencies: []
 
 Re-gate takes the row hold. An outcome event is stored and merged, not refused
 (no sender of `/api/contract-events` was found). A job row is not reclaimed while
-its emit lease is live, and a live emit renews that lease before each creation,
-stopping if it cannot. A first stage setup refused because something was busy is
-retried by the poller; a rejected or discarded plan is not published. No database
-migration, no new dependency. The manager does every step: all touch
-`service.py` or its tests, so none is handed off.
+its emit lease is live; a live emit renews that lease before each thing it sends
+and stops if it cannot, and each `gh` call has a hard timeout far below the
+lease. A first stage setup refused because something was busy is retried by the
+poller; a rejected or discarded plan is not published. No database migration, no
+new dependency. Each step is implemented by the `claude` coder named above, in
+order; the manager reviews and commits.
+
+Guaranteed by 3 and 4: while the emitting process is alive with its database, no
+other writer gets the row while a create request is in flight and every number
+GitHub answers with is saved. Not guaranteed: a crash or failed save between
+GitHub's answer and the save, or a timeout after GitHub accepted the request,
+can create that one issue twice.
 
 Accepted cost: a crashed emit, bootstrap or poll keeps its row up to
 `PFACTORY_EMIT_LEASE_TTL_SECONDS` (30 minutes) instead of 10. Without a shared
@@ -73,80 +92,126 @@ Write each step's test first and see it fail. New tests go in
    - `service.py` 220: add `_store_raw: str | None = PrivateAttr(default=None)`.
    - Set it where a version is set: `_load_from_store` 1596, `_insert_new` 967,
      and after a successful upsert at 950.
+   - `_upsert_session` 919-925: delete the lookup that learns a version;
+     `expected = session._store_version or 0`.
    - `_upsert_session` 918-950: on `version is None`, try at most three times to
      adopt the stored `downstream`: only if `_store_raw` is set, the row exists,
      `session.downstream` equals the base's, and the stored model equals the
      base model with `downstream` excluded. Then set `downstream`,
      `_store_version` and `_store_raw` from the row and upsert the re-serialized
      session. Otherwise keep today's handling.
+   - `routes/contract_events.py` 56-67: keep the result of `record_downstream`
+     and return `{**state.model_dump(), "recorded": recorded}`.
    - Red: `test_outcome_event_during_a_run_is_stored` (reject, re-run, record an
      event while parked: run succeeds, `downstream` stored, status
-     `processed`). Also: two copies each folding a different event, the second
-     raises `StaleSessionError`; a change to any other field still raises.
+     `processed`); two events racing through the route are both stored; a change
+     to any other field still raises; `test_unversioned_copy_never_overwrites`
+     (list, record an event, make one `store.get` fail, save the cached copy:
+     `StaleSessionError`, event kept); route test: unverifiable match answers
+     `recorded: false`.
    Deps: none
    Traps: a writer that changed `downstream` must never adopt the stored one.
+   Run `tests/test_plan_emit_lease.py` (a copy with version None).
    Skills: none
 
-3. A live emit lease protects the row.
-   - `apps/web-server/server/jobstore/store.py` 573-600 (`_reclaim_on`): import
-     `PlanSessionRow` from `.plan_session_models`; add
-     `~exists(...)` for a row with `session_id == JobState.job_id` and
-     `emit_lease_until > now`, where `now` is `func.now()` on PostgreSQL and
-     `func.datetime("now")` on SQLite (as `PlanSessionStore._now_and_until`).
+3. A live emit lease protects the row, and a dead one is recovered.
+   - `apps/web-server/server/jobstore/store.py` 573-600 (`_reclaim_on`): add
+     `~exists(...)` for a `PlanSessionRow` (from `.plan_session_models`) with
+     `session_id == JobState.job_id` and `emit_lease_until >= now`, where `now`
+     is `func.now()` on PostgreSQL and `func.datetime("now")` on SQLite. Add it
+     only when the table has `emit_lease_until`: inspect once through the
+     connection (`run_sync`), cache a True result.
+   - `service.py` 2932-2944 (`_emit_lock`): when a live emit has a job store,
+     call `reclaim_expired()` before `acquire_emit_lease`, inside the same
+     `try` (fail closed).
    - Red: `test_no_run_is_granted_while_a_live_emit_lost_its_row` (live emit
      parked in `gh`, `store.heartbeat(sid, ttl_seconds=-1)`, `process_async`
-     raises `EmitInProgressError`; the emit records every child and the row ends
-     `emitted`). Also: an expired row with an expired emit
-     lease is still reclaimed.
+     raises `EmitInProgressError`; every child recorded, row ends `emitted`);
+     `test_a_lease_expiring_this_second_is_live` (set `emit_lease_until` to
+     `datetime('now')`, reclaim, repeat until the clock read the same second
+     before and after: 0 reclaimed and renew succeeds);
+     `test_lone_emit_retry_recovers_a_crashed_one` (row `running` with expired
+     row and emit leases, only `svc.emit`);
+     in `tests/test_jobstore_state.py`, `try_start` and reclaim work on a
+     schema with only `job_states`.
    Deps: none
-   Traps: tests that build the schema with `JobState.metadata.create_all` get
-   `plan_sessions` from this import; run them. The clock is the database's.
+   Traps: an expired row with an expired emit lease is still reclaimed. Use the
+   database clock. `JobState.metadata.create_all` now builds `plan_sessions`
+   too, so the job-only test creates `JobState.__table__` alone.
    Skills: none
 
-4. The emit stops when its lease is gone.
+4. The emit stops when its lease is gone, within a time bound.
+   - `apps/backend/plan/emit/gh_runner.py` 26-160: add
+     `GH_CALL_TIMEOUT_SECONDS = 60`; `_default_runner_fn` passes it to
+     `subprocess.run` and turns `TimeoutExpired` into
+     `GhRunnerError("gh timed out")` (no argv in the text).
+     `GhCliRunner(..., before_call=None)` runs it before every `self._run`.
    - `service.py` 116-118: add a `_EMIT_LEASE` context variable
      `(session_id, owner)`. `_emit_lock` 2956-2962 sets it around `yield` when it
      took a lease, and resets it.
    - Add `_confirm_emit_lease(session_id)`: no value for this session, return;
      else `renew_emit_lease(sid, owner, _emit_lease_ttl())`; False or an
      exception raises `EmitInProgressError`.
-   - `_emit` 3490-3493: wrap `gh` when `not dry_run` so `create_issue` confirms
-     first and every other attribute passes through.
-   - `_emit_contract` 3726-3746 (`on_signed`): confirm first.
-   - Red: `test_emit_stops_when_its_lease_lapsed`
-     (`PFACTORY_EMIT_LEASE_TTL_SECONDS=1`, gate after the first child for more
-     than 2 s: no further issue, epic and child recorded, not `emitted`; a second
-     emit creates only the rest); `test_lapsed_lease_sends_no_handoff` (fake
-     `http` sees no POST).
-   Deps: none
-   Traps: the error text must not match `_is_retryable` in
-   `emit/github_emitter.py`, or it is retried. SQLite lease times have whole
-   seconds.
+   - `_emit` 3490-3493: pass it as `before_call` to the `GhCliRunner` it builds.
+   - `_emit_contract` 3726-3746 (`on_signed`): confirm first. Wrap `http` for
+     `_emit_contract` (3748) so `post` confirms first and raises
+     `PostRefused` from the failure; `get` passes through.
+   - `apps/backend/plan/emit/contract_emit.py`: add `class PostRefused`; before
+     the `except Exception` at 469 and the one at 535, catch it and return
+     `ok: False`, `outcome: "unknown"`, with no further send.
+   - Red (lapse: `PFACTORY_EMIT_LEASE_TTL_SECONDS=1`, sleep over 2 s):
+     `test_emit_stops_when_its_lease_lapsed` (patch
+     `gh_runner._default_runner_fn` with a fake, lapse after the first child: no
+     further `gh issue create`; a second emit creates only the rest);
+     `test_no_post_after_the_lease_lapses` (the fake `http` lapses the lease
+     inside the first POST: with a read-back that asks for a retry, and with the
+     first POST failing and `PFACTORY_EMIT_FALLBACK=1`, exactly one POST);
+     `test_gh_call_timeout_is_well_below_the_emit_lease`
+     (`GH_CALL_TIMEOUT_SECONDS * 2 <= _EMIT_LEASE_TTL_DEFAULT`, and a real
+     `_default_runner_fn` over a sleeping command with a patched short timeout
+     raises `GhRunnerError` that `_is_retryable` rejects).
+   Deps: 3
+   Traps: the error text must not match `_is_retryable`, or a create that may
+   have happened is retried. `_ensure_labels` swallows errors; the create call
+   confirms again. SQLite lease times have whole seconds.
    Skills: none
 
 5. Retry a refused first setup; never publish a dropped plan.
-   - `service.py` 146: add `bootstrap_owed: bool = False`. `_store` 1047 (or
-     `ingest_text` 1084) sets it to `issue_stage_requested`.
+   - `service.py` 146: add `bootstrap_owed: bool = False`. `ingest_text` sets it
+     to `issue_stage_requested` next to the other intake fields, before the save
+     at 1102 (not in `_store`).
+   - `reject` 2732 and `discard` 2779: set `bootstrap_owed = False` before the
+     save.
    - `bootstrap_issue_stage` 2998-3070: move the body to
      `_bootstrap_issue_stage`; the public method re-raises
      `EmitInProgressError` and `StaleSessionError` untouched, and on any other
      exception, if `bootstrap_owed` and no `stage_state`, saves it False
      (suppressing `PlanServiceError`) and re-raises.
-   - In the body: after 3008, return the session if `session.discard` or status
-     is `discarded` or `rejected`. After the hold at 3019, re-read and check
-     again; when `discard` is set but the status is not `discarded`, restore it
-     and save before returning.
+   - In the body, return the session when `session.discard` or status is
+     `discarded` or `rejected`: after 3008, and again on a re-read after the
+     hold at 3019.
+   - Set a `_SETUP_RUN` context variable inside a small wrapper coroutine
+     around `process_async` (3017), and reset it in `finally`:
+     `asyncio.Runner` keeps the context it was entered with, so a `set` outside
+     `runner.run` is not seen. In
+     `process` 1858, when it is set and the session is dropped as above, call
+     `self._mirror(session)` and return, before any status change.
    - `apps/web-server/server/background/stage_poller.py` 40-52: bootstrap also
      when `session.bootstrap_owed and not session.stage_state` (check before the
      `isinstance(raw, dict)` skip), with the same exception handling.
    - Red: `test_setup_refused_by_a_holder_is_retried_by_the_poller` (hold the
      row, bootstrap raises, release, `poll_active_issue_stages(svc)` publishes);
      `test_failed_setup_is_not_retried` (provider error, two sweeps, one
-     attempt); `test_dropped_plan_gets_no_draft_pr` (reject and discard after
-     the first run, discard before it).
+     attempt); `test_sweep_during_intake_keeps_the_obligation` (sweep after the
+     first save); `test_dropped_plan_gets_no_draft_pr`, with this order for
+     reject: session already processed, bootstrap passes its entry check, reject,
+     then the first grant: status stays `rejected`, `bootstrap_owed` False, no
+     PR, row not `running`; also discard before the grant and either after the
+     run; a stored payload without `bootstrap_owed` is not swept.
    Deps: none
    Traps: the poller reads `ISSUE_STAGES_ENABLED`; set it in the test. Do not
-   write anything on a busy refusal.
+   write anything on a busy refusal. A person re-processing a rejected plan is
+   not a setup run and must still work.
    Skills: none
 
 6. `CHANGELOG.md`, under Unreleased, Bug Fixes: one entry for #1234 naming the
@@ -171,7 +236,8 @@ run() { env -u DATABASE_URL PYTHONDONTWRITEBYTECODE=1 "$P" -m pytest -p no:cache
 run tests/test_plan_row_writes_during_run.py tests/test_plan_routes_conflict.py
 run tests/test_contract_events_feedback.py tests/test_issue_stage_machine.py \
     tests/test_emit_resumable.py tests/test_jobstore_state.py \
-    tests/test_plan_orphan_sweep.py tests/test_ingest_approved.py
+    tests/test_plan_orphan_sweep.py tests/test_ingest_approved.py \
+    tests/test_plan_emit_lease.py tests/test_service_emit_contract.py
 run tests
 ```
 
@@ -191,3 +257,15 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- codex r1: 7 findings
+- codex r1 F1 [blocker] issue duplicated or unrecorded if the leases expire during a create => fixed (spec/2026-12-23-1234-regate-lost-lease.md)
+- codex r1 F2 [blocker] handoff retries and fallback POST after lease loss => fixed (plan/2026-12-23-1234-regate-lost-lease.md)
+- codex r1 F3 [blocker] bootstrap can publish a rejected plan => fixed (plan/2026-12-23-1234-regate-lost-lease.md)
+- codex r1 F4 reclaim and renewal disagree at the expiry second => fixed (plan/2026-12-23-1234-regate-lost-lease.md)
+- codex r1 F5 unversioned copy overwrites a stored event; route reports success unrecorded => fixed (plan/2026-12-23-1234-regate-lost-lease.md)
+- codex r1 F6 obligation published before intake is complete => fixed (plan/2026-12-23-1234-regate-lost-lease.md)
+- codex r1 F7 reclaim query breaks admission without plan_sessions => fixed (plan/2026-12-23-1234-regate-lost-lease.md)
+
+Claim refuted by codex, confirmed at `apps/backend/plan/service.py:1661-1664`: a
+lone emit retry never reached reclaim; fixed by step 3.
