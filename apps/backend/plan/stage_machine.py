@@ -488,51 +488,57 @@ async def bootstrap_intent_pr(  # noqa: PLR0912, PLR0913, PLR0915 - staged git a
             if existing.ok and existing.path is not None and existing.commit:
                 if existing.commit != state.pending_head_sha:
                     raise ValueError("existing stage branch is not the pending commit")
-                prior = _read_stage_file(existing.path, "intent", artifact_slug)
-                if prior != markdown:
-                    raise ValueError("existing stage branch does not contain the expected intent")
-                prs = await provider.fetch_prs(
-                    PRFilters(state="open", base_branch=base_ref, head_branch=source_branch)
-                )
-                if len(prs) > 1:
-                    raise ValueError("multiple stage PRs exist for the branch")
-                if prs:
-                    pr_number, pr_url = prs[0].number, prs[0].url
+                if _read_stage_file(existing.path, "intent", artifact_slug) != markdown:
+                    # The text changed after our push: publish on a new branch and leave
+                    # the old one (#1245). Named from the old commit, so it never grows.
+                    source_branch = assert_safe_git_ref(
+                        f"factory/{state.issue_number}-{short_slug}-{existing.commit[:8]}",
+                        "source_branch",
+                    )
+                    state.source_branch = source_branch
                 else:
-                    if before_push:  # saves under the run's grant: a replaced one stops here
-                        before_push(existing.commit)
-                    with tempfile.TemporaryDirectory(prefix="pfactory-stage-") as recovery_tmp:
-                        url = _git_url(state.repo)
-                        env = _hardened_env(
-                            home=recovery_tmp,
-                            token=_recon_token() if url.startswith(_CRED_PREFIX) else "",
-                        )
-                        pr_number, pr_url = await _open_draft_pr(
-                            state=state,
-                            provider=provider,
-                            base_ref=base_ref,
-                            source_branch=source_branch,
-                            title=f"feat(#{state.issue_number}): {resolved_title}",
-                            body=f"Staged artifact workflow for #{state.issue_number}.",
-                            cwd=recovery_tmp,
-                            env=env,
-                            gh_runner=gh_runner,
-                        )
-                state.base_ref = base_ref
-                state.source_branch = source_branch
-                state.artifact_slug = artifact_slug
-                state.pr_number = pr_number
-                state.pr_url = pr_url
-                state.current_stage = "intent"
-                state.stage_status = "draft"
-                state.head_sha = existing.commit
-                state.pending_head_sha = None
-                state.last_comment_since = state.pending_published_at or (
-                    prs[0].created_at.isoformat() if prs else datetime.now(UTC).isoformat()
-                )
-                state.pending_published_at = None
-                await sync_stage_label(provider, state.issue_number, "intent")
-                return state
+                    prs = await provider.fetch_prs(
+                        PRFilters(state="open", base_branch=base_ref, head_branch=source_branch)
+                    )
+                    if len(prs) > 1:
+                        raise ValueError("multiple stage PRs exist for the branch")
+                    if prs:
+                        pr_number, pr_url = prs[0].number, prs[0].url
+                    else:
+                        if before_push:  # saves under the run's grant: a replaced one stops here
+                            before_push(existing.commit)
+                        with tempfile.TemporaryDirectory(prefix="pfactory-stage-") as recovery_tmp:
+                            url = _git_url(state.repo)
+                            env = _hardened_env(
+                                home=recovery_tmp,
+                                token=_recon_token() if url.startswith(_CRED_PREFIX) else "",
+                            )
+                            pr_number, pr_url = await _open_draft_pr(
+                                state=state,
+                                provider=provider,
+                                base_ref=base_ref,
+                                source_branch=source_branch,
+                                title=f"feat(#{state.issue_number}): {resolved_title}",
+                                body=f"Staged artifact workflow for #{state.issue_number}.",
+                                cwd=recovery_tmp,
+                                env=env,
+                                gh_runner=gh_runner,
+                            )
+                    state.base_ref = base_ref
+                    state.source_branch = source_branch
+                    state.artifact_slug = artifact_slug
+                    state.pr_number = pr_number
+                    state.pr_url = pr_url
+                    state.current_stage = "intent"
+                    state.stage_status = "draft"
+                    state.head_sha = existing.commit
+                    state.pending_head_sha = None
+                    state.last_comment_since = state.pending_published_at or (
+                        prs[0].created_at.isoformat() if prs else datetime.now(UTC).isoformat()
+                    )
+                    state.pending_published_at = None
+                    await sync_stage_label(provider, state.issue_number, "intent")
+                    return state
     tmp = tempfile.mkdtemp(prefix="pfactory-stage-")
     work = Path(tmp) / "repo"
     url = _git_url(state.repo)
