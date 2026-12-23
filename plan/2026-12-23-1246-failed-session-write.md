@@ -16,6 +16,7 @@ files:
   - plan/2026-12-23-1246-failed-session-write.md
   - apps/backend/plan/service.py
   - apps/web-server/server/main.py
+  - apps/web-server/server/routes/mcp_rpc.py  # the contract tool says why, not "failed"
   - tests/test_plan_session_store_failure.py
   - tests/test_plan_service.py
   - tests/test_plan_stale_write.py
@@ -55,14 +56,14 @@ go in one commit: step 1 alone would stop a live emit at the first failed progre
 1. The error, the strict write and the person's actions.
    - Before `SessionNotDeletableError` (458): add `class SessionStoreError(Exception)` with a
      `client_message` property returning `str(self)`, and `_SAVE_RETRY_DELAYS = (0.2, 0.5)`.
-     It must not subclass `PlanServiceError`, `RuntimeError` or `ValueError`.
+     It must not subclass `PlanServiceError`, `RuntimeError` or `ValueError`. Add it to `__all__`.
    - `_upsert_session` (1015): return `bool`. `True` with no store and after a good write; `False`
      in the `except Exception` that only logs today. `StaleSessionError` paths are unchanged.
    - `_save` (977): add `strict: bool = True`. When the upsert returns `False`: if not strict,
      return; else `self._forget_refused(session)` and raise
      `SessionStoreError("the plan could not be saved; retry")`, before `_mirror` and the disk write.
      Fix its docstring.
-   - New `_forget_refused(session)`: under `_store_lock`, only if `self._sessions[sid] is session`:
+   - New `_forget_refused(session)`: under `_store_lock`, only if `self._sessions.get(sid) is session`:
      when `_store_raw` is set, cache `PlanSession.model_validate_json(_store_raw)` carrying
      `_store_version` and `_store_raw`; else when `_store_version` is `0` or `None` (never stored, or only read from the disk mirror),
      delete the entry.
@@ -74,6 +75,8 @@ go in one commit: step 1 alone would stop a live emit at the first failed progre
    - `ingest_approved` (1415): add `except SessionStoreError: raise` above `except BaseException`;
      in the latter use `self._save(session, strict=False)`.
    - `update_plan` (1842): the job-row undo catches `(StaleSessionError, SessionStoreError)`.
+     After a `SessionStoreError` it also undoes the row when the plan is no longer cached: a copy
+     read only from the disk mirror was dropped by `_forget_refused`, not deleted elsewhere. Test it.
    - `process` (1988): re-raise `(StaleSessionError, SessionStoreError)` above `except Exception`;
      the failed-mark save there is `strict=False`.
    - `discard_stale_ingested` (2967): add `SessionStoreError` to the per-session `except`.
@@ -133,9 +136,12 @@ go in one commit: step 1 alone would stop a live emit at the first failed progre
    `app.include_router(plan_meta_routes.router)` (543) import `SessionStoreError` from
    `plan.service` and register `@app.exception_handler(SessionStoreError)` returning
    `JSONResponse(status_code=503, content={"detail": exc.client_message})`.
-   → verify by `test_the_app_answers_503`.
+   In `routes/mcp_rpc.py` (`_tool_get_task_contract`, 251) add `SessionStoreError` to the errors
+   whose text the tool passes on.
+   → verify by `test_the_app_answers_503` and
+   `test_the_contract_tool_says_that_a_retry_can_work`.
    Deps: 1
-   Traps: routes must not catch it; it is not a `PlanServiceError` on purpose. `openapi.yaml` does
+   Traps: other routes must not catch it; it is not a `PlanServiceError` on purpose. `openapi.yaml` does
    not change.
    Skills: none
 4. `CHANGELOG.md`, `## Unreleased` → `### Bug Fixes`, first bullet: "A plan change the shared
@@ -149,13 +155,13 @@ go in one commit: step 1 alone would stop a live emit at the first failed progre
 ## Tests
 
 `tests/test_plan_session_store_failure.py`, a `FakeSessionStore` subclass whose writes can fail
-(all, or the next N). 27 test cases: error type; failed ingest leaves nothing; refused approve with
+(all, or the next N). 29 test cases: error type; failed ingest leaves nothing; refused approve with
 and without working reads; refused write on a disk copy; lost process result is not `failed`; lost
 approved-ingest result stays `ingested` and a retry works; live emit goes on and names the numbers;
 a blip on the last emit write is retried away; a retried write is what the replica serves; first
 stage setup record lost stays owed; stage setup (`before_push`, `after_push`, `after_pr`); stage
 push by recovery and by advance (`before_push`, `after_push`, after the advance); refused edit and
-approve leave the job row; handoff of a known and of an unknown outcome still comments; contract
+approve leave the job row, also for a disk copy; the contract tool passes the reason on; handoff of a known and of an unknown outcome still comments; contract
 emit names the task; stale sweep goes on; app answers 503. It reuses fixtures from
 `tests/test_plan_row_writes_during_run.py`, `_Gh` from `tests/test_emit_resumable.py`,
 `_ready_artifacts` from `tests/test_ingest_approved.py` and `persist` from `tests/conftest.py`.
