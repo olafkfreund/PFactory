@@ -331,6 +331,8 @@ Red runs used the sources before this change with the new tests.
 - O4: `pytest tests/test_plan_stale_write.py tests/test_plan_row_writes_during_run.py tests/test_plan_routes_conflict.py tests/test_contract_events_feedback.py tests/test_jobstore_state.py` → 239 passed
 - O5: `pytest tests/test_plan_stale_write.py tests/test_plan_row_writes_during_run.py tests/test_plan_routes_conflict.py tests/test_contract_events_feedback.py tests/test_jobstore_state.py` → 239 passed
 
+- Full suites at 8b093bd4: `pytest tests/ apps/web-server/tests/ -m "not slow"` → 7081 passed, 4 failed. The 4 need a real home folder (registry login, a home outside /tmp, an existing database); they passed with one at 972fafc2, and CI runs them.
+
 ## Review triage
 
 - codex r1: 7 findings
@@ -364,3 +366,8 @@ lone emit retry never reaches reclaim. The claim is corrected in spec section 3
 - codex r4 F3 [blocker] a newer replica's field that was there at the read is deleted => fixed (8b093bd4)
 - codex r4 F4 labels or a comment stay undone after the lease lapses => rejected: the approved spec accepts it (spec/2026-12-23-1234-regate-lost-lease.md:135)
 - codex r4 F5 label removal swallows the lease refusal => fixed (8b093bd4)
+- codex r5: 1 finding
+- codex r5 F1 a stored number 0 in a true/false field is accepted by the merge => rejected: every version writes that field through the model, which stores true or false, so no writer produces a number there
+
+The r4 F1 numbers were confirmed in round 5 for the default lease; a lease
+configured below about 123 seconds would be exposed.
