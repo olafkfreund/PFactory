@@ -438,7 +438,7 @@ async def sync_stage_label(provider: Any, issue_number: int | str, stage: str) -
     return target
 
 
-async def bootstrap_intent_pr(  # noqa: PLR0913, PLR0915 - staged git and PR recovery
+async def bootstrap_intent_pr(  # noqa: PLR0912, PLR0913, PLR0915 - staged git and PR recovery
     state: StageJobState,
     provider: Any,
     plan_or_session: Any = None,
@@ -499,6 +499,8 @@ async def bootstrap_intent_pr(  # noqa: PLR0913, PLR0915 - staged git and PR rec
                 if prs:
                     pr_number, pr_url = prs[0].number, prs[0].url
                 else:
+                    if before_push:  # saves under the run's grant: a replaced one stops here
+                        before_push(existing.commit)
                     with tempfile.TemporaryDirectory(prefix="pfactory-stage-") as recovery_tmp:
                         url = _git_url(state.repo)
                         env = _hardened_env(
