@@ -5,8 +5,8 @@ tiers:
   1: "light — removes one unused function and updates its two test calls"
   2: "light — changelog line"
 reviewers:
-  - agy  # plan review: confirm no caller of the removed function is left
-  - agy  # diff review: a provider other than the implementer
+  - agy (plan)  # confirm no caller of the removed function is left
+  - agy (diff)  # a provider other than the implementer
 files:
   - plan/2026-12-23-1244-plan-process-grant.md
   - apps/backend/plan/agent_api.py
@@ -78,7 +78,8 @@ the module is internal to the backend.
      `server/mcp_stdio/router.py`, `tests/test_skills.py` or `guides/agent-handoff.md`. Those name
      the MCP tool, which stays.
    - `plan/service.py` is not changed, so there is no overlap there with #1245 or #1246.
-   - Check: the tests below pass, and `grep -rn "agent_api.plan_process" apps scripts tests` is empty.
+   - Check: the tests below pass, and `grep -rnE "agent_api" apps scripts tests` shows no use or import of its `plan_process`,
+     dotted or by name (`from plan.agent_api import ...`).
    Deps: none. Traps: above. Skills: none.
 2. `CHANGELOG.md`, first bullet under Unreleased / Bug Fixes (line 7): "Removed the unused
    `plan.agent_api.plan_process`, which ran a plan without holding its row (#1244)." Check: the line
