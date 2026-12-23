@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1224
 spec: spec/2026-12-23-1224-session-target-repo.md
 tiers:
@@ -163,4 +163,7 @@ Revert the commit. Old code ignores the stored `repo_configured` field.
 
 ## Review triage
 
-agy plan review, round 1: NOT READY, three findings, all held and fixed (rules 2, 4 and 5).
+- agy-plan r1: 3 findings
+- agy-plan r1 F1 [blocker] a viewer in another organisation makes a repository configured => fixed (9c6eb6ac05)
+- agy-plan r1 F2 a qualified repository from ingest-approved is qualified twice => fixed (9c6eb6ac05)
+- agy-plan r1 F3 the flag is hidden state and is not always set => fixed (9c6eb6ac05)
