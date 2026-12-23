@@ -34,19 +34,24 @@ from server.routes.project_authz import (
     scope_role_ceiling,
     visible_project_ids,
 )
-from server.services import task_log_store
+from server.services import project_paths, task_log_store
 from server.services.git_utils import confine_to_workspace, git_run, safe_spec_component
+from server.services.plan_sources import DisabledPlanSources, save_disabled_sources
 from server.services.project_paths import (
     NO_LOCAL_CLONE_DETAIL,
     get_projects_file,
     load_projects,
+    locked_projects_file,
     resolve_project_path,
     resolve_project_path_or_error,
     save_projects,
+    updating_projects,
+    write_project_registry,
 )
 from server.services.project_workspace_service import (
     GitOperationError,
     clone_or_update,
+    pod_github_credential,
     slug_from_git_url,
     workspace_root,
 )
@@ -261,31 +266,46 @@ def ensure_tracked_project(repo: str, org_id: str | None = None) -> str | None:
     # declared, which is one of the ways a GitLab tenant's run ended up on
     # GitHub. An unqualified reference is GitHub, exactly as before.
     provider, repo = parse_repo_ref(repo) or ("github", repo)
-    try:
-        projects = load_projects()
-        # Reuse an existing project registered for this repo (don't overwrite a
-        # real clone's record).
+
+    def _existing(projects: dict[str, dict[str, Any]]) -> str | None:
+        # Reuse an existing project registered for this repo (don't overwrite
+        # a real clone's record).
         for pid, pdata in projects.items():
             existing_provider = (pdata.get("settings") or {}).get("gitProvider", "github")
             if canonical_repo_ref(pdata.get("repo"), existing_provider) == canonical_repo_ref(
                 repo, provider
             ):
                 return pid
-        project_id = (f"{provider}-" if provider != "github" else "") + repo.replace("/", "-")
-        if project_id not in projects:
-            projects[project_id] = {
-                "name": repo.split("/")[-1],
-                "repo": repo,
-                "path": "",  # repo-only; no local clone yet
-                "source": "plan-session",
-                "created_at": datetime.now().isoformat(),
-                # The declared host, so the project's own provider resolution
-                # agrees with the contract that created it.
-                "settings": {"gitProvider": provider},
-            }
-            if org_id:
-                projects[project_id]["org_id"] = org_id
-            save_projects(projects)
+        return None
+
+    try:
+        # This runs on every pipeline call, on the event loop, and almost always
+        # finds the project: look without the lock first (writes are atomic).
+        found = _existing(load_projects())
+        if found:
+            return found
+        # Not updating_projects(): load again under the lock, write only an insert.
+        registry = project_paths.get_projects_file()
+        with locked_projects_file(registry):
+            projects = load_projects()
+            found = _existing(projects)
+            if found:
+                return found
+            project_id = (f"{provider}-" if provider != "github" else "") + repo.replace("/", "-")
+            if project_id not in projects:
+                projects[project_id] = {
+                    "name": repo.split("/")[-1],
+                    "repo": repo,
+                    "path": "",  # repo-only; no local clone yet
+                    "source": "plan-session",
+                    "created_at": datetime.now().isoformat(),
+                    # The declared host, so the project's own provider resolution
+                    # agrees with the contract that created it.
+                    "settings": {"gitProvider": provider},
+                }
+                if org_id:
+                    projects[project_id]["org_id"] = org_id
+                write_project_registry(registry, projects)
         return project_id
     except Exception:
         logger.exception("[projects] ensure_tracked_project failed for repo=%s", sanitize_log(repo))
@@ -355,7 +375,8 @@ def project_to_response(
         "useClaudeMd": True,
     }
     # Merge saved settings from projects.json (written by update_project_settings)
-    saved_settings = project_data.get("settings", {})
+    saved_settings = project_data.get("settings", {}).copy()
+    saved_settings.pop("disabledPlanSources", None)
     if not include_secrets:
         secret_keys = ("token", "secret", "password", "credential", "apikey", "api_key")
         saved_settings = {
@@ -672,6 +693,8 @@ async def create_project(project: ProjectCreate, org_id: str | None = None) -> d
         credential: tuple[str, str] | None = None
         if project.gitCredentialId:
             credential = await _resolve_git_credential(project.gitCredentialId)
+        else:
+            credential = pod_github_credential(project.gitUrl)
         try:
             cloned_path = await clone_or_update(
                 git_url=project.gitUrl,
@@ -733,10 +756,6 @@ async def create_project(project: ProjectCreate, org_id: str | None = None) -> d
                 detail=f"Path is not a directory: {project.path}",
             )
 
-    # Check if already registered
-    projects = load_projects()
-    _check_project_overlap(project_path.resolve(), org_id)
-
     # Create project entry
     project_id = str(uuid4())
     now = datetime.now().isoformat()
@@ -756,8 +775,10 @@ async def create_project(project: ProjectCreate, org_id: str | None = None) -> d
         if project.branch:
             project_data["clonedBranch"] = project.branch
 
-    projects[project_id] = project_data
-    save_projects(projects)
+    with updating_projects() as projects:
+        # Check if already registered, under the lock that covers the insert.
+        _check_project_overlap(project_path.resolve(), org_id)
+        projects[project_id] = project_data
 
     response = project_to_response(project_id, project_data)
     if created_directory:
@@ -807,40 +828,39 @@ async def get_project(
 @router.put("/{project_id}", dependencies=[Depends(require_project_access("admin"))])
 async def update_project(project_id: str, project: ProjectCreate):
     """Update a project's metadata."""
-    projects = load_projects()
-    if project_id not in projects:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Project not found",
-        )
-
-    # Update fields
-    project_data = projects[project_id]
-    if project.path:
-        try:
-            project_path = confine_to_workspace(
-                project.path
-            )  # #335: confine updated path to the workspace
-        except ValueError:
+    # Every raise below comes before the first change to the entry, so a
+    # refused update writes nothing.
+    with updating_projects() as projects:
+        if project_id not in projects:
             raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="path outside the allowed workspace",
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Project not found",
             )
-        _check_project_overlap(project_path.resolve(), project_data.get("org_id"), project_id)
-        if not project_path.exists():
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Path does not exist: {project.path}",
-            )
-        project_data["path"] = str(project_path.resolve())
 
-    if project.name:
-        project_data["name"] = project.name
+        # Update fields
+        project_data = projects[project_id]
+        if project.path:
+            try:
+                project_path = confine_to_workspace(
+                    project.path
+                )  # #335: confine updated path to the workspace
+            except ValueError:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="path outside the allowed workspace",
+                )
+            _check_project_overlap(project_path.resolve(), project_data.get("org_id"), project_id)
+            if not project_path.exists():
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Path does not exist: {project.path}",
+                )
+            project_data["path"] = str(project_path.resolve())
 
-    project_data["updated_at"] = datetime.now().isoformat()
+        if project.name:
+            project_data["name"] = project.name
 
-    projects[project_id] = project_data
-    save_projects(projects)
+        project_data["updated_at"] = datetime.now().isoformat()
 
     return project_to_response(project_id, project_data)
 
@@ -852,15 +872,13 @@ async def update_project(project_id: str, project: ProjectCreate):
 )
 async def remove_project(project_id: str):
     """Remove a project (unregister, does not delete files)."""
-    projects = load_projects()
-    if project_id not in projects:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Project not found",
-        )
-
-    del projects[project_id]
-    save_projects(projects)
+    with updating_projects() as projects:
+        if project_id not in projects:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Project not found",
+            )
+        del projects[project_id]
 
 
 @router.post("/{project_id}/initialize", dependencies=[Depends(require_project_access("member"))])
@@ -872,8 +890,6 @@ async def initialize_project(project_id: str):
     # Raises 404 for an unknown id and 409 for a repo-only project, so the
     # ".pfactory" below is never built onto a relative path (#647).
     project_path = resolve_project_path(project_id)
-    projects = load_projects()
-    project_data = projects[project_id]
 
     try:
         # Create .pfactory directory structure
@@ -881,10 +897,9 @@ async def initialize_project(project_id: str):
         (magestic_ai_dir / "specs").mkdir(parents=True, exist_ok=True)
 
         # Update timestamp and autoBuildPath
-        project_data["updated_at"] = datetime.now().isoformat()
-        project_data["autoBuildPath"] = ".pfactory"
-        projects[project_id] = project_data
-        save_projects(projects)
+        with updating_projects() as projects:
+            projects[project_id]["updated_at"] = datetime.now().isoformat()
+            projects[project_id]["autoBuildPath"] = ".pfactory"
 
         # Return nested format expected by frontend
         return {"success": True, "data": {"success": True}}
@@ -926,6 +941,9 @@ class ProjectSettingsUpdate(BaseModel):
 
     model_config = ConfigDict(populate_by_name=True)
 
+    disabled_plan_sources: DisabledPlanSources | None = Field(
+        default=None, alias="disabledPlanSources"
+    )
     model: str | None = None
     # BUG-1.2-003: Validate memoryBackend against allowed values
     memoryBackend: MemoryBackendType | None = None
@@ -963,106 +981,121 @@ class ProjectSettingsUpdate(BaseModel):
         return v
 
 
-@router.patch("/{project_id}/settings", dependencies=[Depends(require_project_access("admin"))])
-async def update_project_settings(project_id: str, settings: ProjectSettingsUpdate):
+@router.patch("/{project_id}/settings")
+async def update_project_settings(
+    project_id: str,
+    settings: ProjectSettingsUpdate,
+    principal: Annotated[dict[str, Any], Depends(require_project_access("admin"))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict[str, Any]:
     """Update project settings."""
-    projects = load_projects()
-    if project_id not in projects:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Project not found",
-        )
+    if settings.model_fields_set != {"disabled_plan_sources"}:
+        _update_checkout_settings(project_id, settings)
+    if settings.disabled_plan_sources is not None:
+        await save_disabled_sources(project_id, settings.disabled_plan_sources, principal, db)
+    return {"success": True, "message": "Project settings updated successfully"}
 
+
+def _update_checkout_settings(project_id: str, settings: ProjectSettingsUpdate) -> None:
+    path = get_projects_file()
     try:
-        project_data = projects[project_id]
-        project_path = Path(project_data["path"])
-        env_path = project_path / ".pfactory" / ".env"
+        with locked_projects_file(path):
+            projects = load_projects()
+            if project_id not in projects:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Project not found",
+                )
 
-        # Read existing .env or start fresh
-        existing = {}
-        if env_path.exists():
-            for line in env_path.read_text().split("\n"):
-                line = line.strip()
-                if line and not line.startswith("#") and "=" in line:
-                    key, value = line.split("=", 1)
-                    existing[key.strip()] = value.strip()
+            project_data = projects[project_id]
+            project_path = Path(project_data["path"])
+            env_path = project_path / ".pfactory" / ".env"
 
-        # Map ProjectSettingsUpdate fields to environment variables
-        # Only update non-None values
-        settings_dict = settings.model_dump(exclude_none=True)
+            # Read existing .env or start fresh
+            existing = {}
+            if env_path.exists():
+                for line in env_path.read_text().split("\n"):
+                    line = line.strip()
+                    if line and not line.startswith("#") and "=" in line:
+                        key, value = line.split("=", 1)
+                        existing[key.strip()] = value.strip()
 
-        env_mapping = {
-            "model": "AI_FACTORY_MODEL",
-            "memoryBackend": "MEMORY_BACKEND",
-            "graphitiMcpUrl": "GRAPHITI_MCP_URL",
-            "mainBranch": "MAIN_BRANCH",
-            "gitProvider": "GIT_PROVIDER",
-            "gitToken": "GIT_TOKEN",
-            "gitBaseUrl": "GIT_BASE_URL",
-            "gitOrg": "GIT_ORG",
-            "gitProject": "GIT_PROJECT",
-            "gitRepo": "GIT_REPO",
-        }
+            # Map ProjectSettingsUpdate fields to environment variables
+            # Only update non-None values
+            settings_dict = settings.model_dump(
+                exclude_none=True, exclude={"disabled_plan_sources"}
+            )
 
-        # Handle boolean settings with "true"/"false" string values
-        bool_mapping = {
-            "graphitiMcpEnabled": "GRAPHITI_ENABLED",
-            "useClaudeMd": "USE_CLAUDE_MD",
-            "remoteControlByDefault": "REMOTE_CONTROL_BY_DEFAULT",
-            "delegateByDefault": "DELEGATE_BY_DEFAULT",
-        }
+            env_mapping = {
+                "model": "AI_FACTORY_MODEL",
+                "memoryBackend": "MEMORY_BACKEND",
+                "graphitiMcpUrl": "GRAPHITI_MCP_URL",
+                "mainBranch": "MAIN_BRANCH",
+                "gitProvider": "GIT_PROVIDER",
+                "gitToken": "GIT_TOKEN",
+                "gitBaseUrl": "GIT_BASE_URL",
+                "gitOrg": "GIT_ORG",
+                "gitProject": "GIT_PROJECT",
+                "gitRepo": "GIT_REPO",
+            }
 
-        # Update string/value settings
-        for settings_key, env_key in env_mapping.items():
-            if settings_key in settings_dict:
-                existing[env_key] = str(settings_dict[settings_key])
+            # Handle boolean settings with "true"/"false" string values
+            bool_mapping = {
+                "graphitiMcpEnabled": "GRAPHITI_ENABLED",
+                "useClaudeMd": "USE_CLAUDE_MD",
+                "remoteControlByDefault": "REMOTE_CONTROL_BY_DEFAULT",
+                "delegateByDefault": "DELEGATE_BY_DEFAULT",
+            }
 
-        # Mirror for backwards compatibility
-        if settings_dict.get("gitToken"):
-            existing["GITHUB_TOKEN"] = str(settings_dict["gitToken"])
-        if settings_dict.get("gitRepo"):
-            existing["GITHUB_REPO"] = str(settings_dict["gitRepo"])
+            # Update string/value settings
+            for settings_key, env_key in env_mapping.items():
+                if settings_key in settings_dict:
+                    existing[env_key] = str(settings_dict[settings_key])
 
-        # Update boolean settings
-        for settings_key, env_key in bool_mapping.items():
-            if settings_key in settings_dict:
-                existing[env_key] = "true" if settings_dict[settings_key] else "false"
+            # Mirror for backwards compatibility
+            if settings_dict.get("gitToken"):
+                existing["GITHUB_TOKEN"] = str(settings_dict["gitToken"])
+            if settings_dict.get("gitRepo"):
+                existing["GITHUB_REPO"] = str(settings_dict["gitRepo"])
 
-        # Ensure .pfactory directory exists
-        env_path.parent.mkdir(parents=True, exist_ok=True)
+            # Update boolean settings
+            for settings_key, env_key in bool_mapping.items():
+                if settings_key in settings_dict:
+                    existing[env_key] = "true" if settings_dict[settings_key] else "false"
 
-        # Write back to .env file
-        content = "\n".join(f"{k}={v}" for k, v in existing.items())
-        env_path.write_text(content)
+            # Ensure .pfactory directory exists
+            env_path.parent.mkdir(parents=True, exist_ok=True)
 
-        # Set secure file permissions (owner read/write only)
-        env_path.chmod(0o600)
+            # Write back to .env file
+            content = "\n".join(f"{k}={v}" for k, v in existing.items())
+            env_path.write_text(content)
 
-        # Also update settings in projects.json
-        if "settings" not in project_data:
-            project_data["settings"] = {}
+            # Set secure file permissions (owner read/write only)
+            env_path.chmod(0o600)
 
-        # BUG-1.2-005: Handle notifications field specially to merge with existing values
-        if "notifications" in settings_dict:
-            notifications_update = settings_dict.pop("notifications")
-            if notifications_update:
-                # Ensure notifications dict exists
-                if "notifications" not in project_data["settings"]:
-                    project_data["settings"]["notifications"] = {
-                        "onTaskComplete": True,
-                        "onTaskFailed": True,
-                        "onReviewNeeded": True,
-                        "sound": True,
-                    }
-                # Merge the update into existing notifications
-                project_data["settings"]["notifications"].update(notifications_update)
+            # Also update settings in projects.json
+            if "settings" not in project_data:
+                project_data["settings"] = {}
 
-        project_data["settings"].update(settings_dict)
-        project_data["updated_at"] = datetime.now().isoformat()
+            # BUG-1.2-005: Handle notifications field specially to merge with existing values
+            if "notifications" in settings_dict:
+                notifications_update = settings_dict.pop("notifications")
+                if notifications_update:
+                    # Ensure notifications dict exists
+                    if "notifications" not in project_data["settings"]:
+                        project_data["settings"]["notifications"] = {
+                            "onTaskComplete": True,
+                            "onTaskFailed": True,
+                            "onReviewNeeded": True,
+                            "sound": True,
+                        }
+                    # Merge the update into existing notifications
+                    project_data["settings"]["notifications"].update(notifications_update)
 
-        save_projects(projects)
+            project_data["settings"].update(settings_dict)
+            project_data["updated_at"] = datetime.now().isoformat()
 
-        return {"success": True, "message": "Project settings updated successfully"}
+            write_project_registry(path, projects)
 
     except HTTPException:
         raise

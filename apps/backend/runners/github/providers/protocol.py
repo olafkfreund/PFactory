@@ -403,6 +403,17 @@ class WorkItemProvider(Protocol):
             True if closed successfully
         """
 
+    async def reopen_issue(self, number: IssueRef) -> bool:
+        """
+        Reopen a closed issue.
+
+        Args:
+            number: Issue number
+
+        Returns:
+            True if reopened successfully
+        """
+
     async def add_comment(
         self,
         issue_or_pr_number: IssueRef,

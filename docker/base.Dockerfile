@@ -1,8 +1,20 @@
 # PFactory runtime base: install Wolfi packages before building the application.
-# Held on the last Python 3.14 digest: the application does not build on 3.15
-# (real_ladybug has no cp315 wheel), see Factory#4000. The python-3.14 floors
-# below fail the build if the image changes minor.
-FROM cgr.dev/chainguard/python:latest-dev@sha256:96cb9c155159daf6b21e70555f244081909ff161c5589112ddf308624c1a1c77 AS runtime
+# Follows cgr.dev/chainguard/python:latest-dev (Python 3.15). real_ladybug has
+# no cp315 wheel, so this stage builds one and the main Dockerfile installs it
+# from /opt/wheels (Factory#4000). CXXFLAGS: its vendored thrift headers miss
+# <cstdint> under GCC 16; drop the flag once upstream fixes the include.
+FROM cgr.dev/chainguard/python:latest-dev@sha256:4ce2a816a359b0fd231a23361edaa15284143d2209bfc3e85ea4fca8a4dfc8d5 AS ladybug-wheel
+USER root
+RUN apk add --no-cache cmake
+# The source archive is pinned by hash; to take a newer release, change the
+# version and hash together (both from pypi.org/project/real_ladybug).
+RUN python3 -m venv /tmp/venv \
+ && echo "real_ladybug==0.15.3 --hash=sha256:2556e5274e5d0ea8d9ef2cf989b81d91684511696afd89af1fcecfaedf649849" > /tmp/ladybug.txt \
+ && CXXFLAGS="-include cstdint" /tmp/venv/bin/pip wheel --no-cache-dir --no-deps \
+        --no-binary real-ladybug --require-hashes -w /wheels -r /tmp/ladybug.txt \
+ && [ "$(ls /wheels/real_ladybug-*.whl | wc -l)" = 1 ]
+
+FROM cgr.dev/chainguard/python:latest-dev@sha256:4ce2a816a359b0fd231a23361edaa15284143d2209bfc3e85ea4fca8a4dfc8d5 AS runtime
 LABEL org.opencontainers.image.source="https://github.com/olafkfreund/PFactory"
 
 USER root
@@ -28,9 +40,9 @@ USER root
 #                   can create the sandbox.
 #   socat         — required alongside bwrap by the SDK sandbox network-proxy
 #                   path; its absence triggers the same warning.
-# Two version floors below are CVE remediation, not preference. Both packages
-# come from the base image layer, which pins them in /etc/apk/world; only naming
-# them here moves them (see the SECURITY_REFRESH note below):
+# The version floors below are CVE remediation, not preference. They fail the
+# build if the index cannot supply the fixed version (see the SECURITY_REFRESH
+# note below):
 #   libssl3 / libcrypto3 3.6.3-r3 — CVE-2026-14456 (HIGH), fixed in 3.6.3-r5.
 #                        Named together because they ship from the same openssl
 #                        origin and apk will not move one without the other.
@@ -53,29 +65,34 @@ USER root
 #                        Named together: same brotli origin.
 #   py3-pip-wheel 26.2.1-r2 — CVE-2026-114613 (HIGH), msgpack map-deserialization
 #                        leak in pip's vendored msgpack 1.2.1; fixed in 26.2.2-r1
-#                        (vendors 1.2.3). python-3.14 depends on it, so it cannot
+#                        (vendors 1.2.3). python-3.15 depends on it, so it cannot
 #                        be apk-deleted with the other pip packages below.
 #   libexpat1 2.8.5-r0 — CVE-2026-113351 and CVE-2026-115506, both HIGH, both
 #                        fixed in 2.10.0-r0.
-#   python-3.14 (+ -base, -base-dev, -dev) 3.14.8_git20261001-r1 — CVE-2026-119170,
-#                        HIGH, fixed in 3.14.10_git20261111-r0.
+#   python-3.15 (+ -base, -base-dev, -dev) 3.15.2_git20261204-r0 — the version
+#                        the pinned digest ships. Not a CVE floor: the build fails
+#                        when the image changes Python minor (Factory#4000).
 # Floors rather than == pins, so the build stays green as Wolfi revs further
 # (1.38.0-r1 and later already exist); drop each once the base digest ships it.
 # Verified present in the Wolfi x86_64 APKINDEX before pinning — a floor above
 # the newest available version fails the build outright. (brotli 1.2.0-r7:
 # verified present 2026-10-24.)
-# How base-layer security fixes reach the runtime image (#733). The chainguard base
-# pins every installed package exactly in /etc/apk/world, so `apk upgrade`
-# cannot move any of them -- it was measured to upgrade nothing and has been
-# removed. Fixes arrive three ways:
+# How base-layer security fixes reach the runtime image (#733, #1216). The
+# chainguard base pins every installed package exactly in /etc/apk/world
+# (glibc-2.44=2.44-r7), so a plain `apk upgrade` moves nothing and glibc stayed
+# on CVE-2026-136270 (fixed in 2.44-r34). The layer below therefore drops the
+# version constraints from world first (names such as glibc-2.44 and python-3.15
+# are kept, so no minor version changes), then upgrades. Fixes arrive three ways:
 #   1. base digest bumps (Dependabot; reviewed by a person, Factory#3880);
-#   2. the explicit floors below, which replace a package's base pin;
-#   3. this layer re-running weekly: SECURITY_REFRESH busts its cache, so the
-#      packages it installs (gh, curl, gnupg, ... have no base pin) and the
-#      floors resolve to the newest index versions, not to the day the layer
-#      was first cached. The base workflow passes the date.
+#   2. this layer re-running weekly: SECURITY_REFRESH busts its cache, so
+#      `apk upgrade` and `apk add` resolve to the newest index versions, not to
+#      the day the layer was first cached. The base workflow passes the date.
+#   3. the explicit floors below, which `apk add` writes back into world: the
+#      build fails if a fixed version is not available.
 ARG SECURITY_REFRESH=0
 RUN echo "security refresh: ${SECURITY_REFRESH}" \
+    && sed -i -E 's/[=<>~].*$//' /etc/apk/world \
+    && apk upgrade --no-cache \
     && apk add --no-cache \
         bash \
         "binutils>2.46-r1" \
@@ -95,10 +112,10 @@ RUN echo "security refresh: ${SECURITY_REFRESH}" \
         "libbrotlienc1>=1.2.0-r7" \
         "py3-pip-wheel>=26.2.2-r1" \
         "libexpat1>=2.10.0-r0" \
-        "python-3.14>=3.14.10_git20261111-r0" \
-        "python-3.14-base>=3.14.10_git20261111-r0" \
-        "python-3.14-base-dev>=3.14.10_git20261111-r0" \
-        "python-3.14-dev>=3.14.10_git20261111-r0" \
+        "python-3.15>=3.15.2_git20261204-r0" \
+        "python-3.15-base>=3.15.2_git20261204-r0" \
+        "python-3.15-base-dev>=3.15.2_git20261204-r0" \
+        "python-3.15-dev>=3.15.2_git20261204-r0" \
         git \
         gh \
         gnupg \
@@ -111,5 +128,8 @@ RUN if apk info 2>/dev/null | grep -q '^nodejs'; then \
     fi
 
 # Runtime pip is supplied to virtualenvs by py3-pip-wheel, then removed there.
-RUN apk del --no-cache py3.14-pip py3.14-pip-base \
- && ! apk info -e py3.14-pip && ! apk info -e py3.14-pip-base
+RUN apk del --no-cache py3.15-pip py3.15-pip-base \
+ && ! apk info | grep -E '^py3\.[0-9]+-pip'
+
+# Built in the ladybug-wheel stage; the main Dockerfile installs from here.
+COPY --from=ladybug-wheel /wheels /opt/wheels

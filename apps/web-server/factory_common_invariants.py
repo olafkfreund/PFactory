@@ -103,6 +103,13 @@ _MIN_VENDORED_MODULES = 2
 
 _SUCCESS_CASES = ((200, True), (299, True), (199, False), (300, False))
 
+# The org context pack's documented limits (hub plan, Factory#3866).
+_ORG_CONTEXT_LIMITS = (
+    ("MAX_FILE_BYTES", 16_000),
+    ("MAX_ADR_BYTES", 4_000),
+    ("MAX_TOTAL_BYTES", 64_000),
+)
+
 
 def _opener_refuses_redirects(opener: urllib.request.OpenerDirector, what: str) -> Iterator[str]:
     """The opener must carry a redirect handler that OVERRIDES urllib's follow.
@@ -229,6 +236,10 @@ def _the_vendored_surface_is_whole() -> Iterator[str]:
     "``__init__`` pulls this module in" without parsing anything.
     """
     import factory_common
+
+    # The hub's __init__ does not re-export org_context: its consumer imports the
+    # submodule (plan.recon.org_context) and its own check is registered below.
+    import factory_common.org_context
 
     pkg_dir = Path(factory_common.__file__).resolve().parent
     modules = sorted(p for p in pkg_dir.glob("*.py") if p.stem != "__init__")
@@ -413,12 +424,52 @@ def _the_caller_safe_error_stays_caller_safe() -> Iterator[str]:
         )
 
 
+def _the_org_context_pack_stays_bounded() -> Iterator[str]:
+    """The pack keeps its documented size limits, redacts, and says when it cuts.
+
+    THE FAILURE THIS WATCHES: the pack puts repository-written text into an agent
+    prompt. A raised cap lets one file crowd out the plan; a redaction that stopped
+    being applied sends a committed credential to a model; a silent cut makes a
+    truncated CLAUDE.md read as the whole file.
+    """
+    import tempfile
+
+    from factory_common import org_context
+
+    for name, documented in _ORG_CONTEXT_LIMITS:
+        actual = getattr(org_context, name, None)
+        if actual != documented:
+            yield (
+                f"{name} is {actual!r}, not the documented {documented}: the pack's bound on "
+                "repository text in a prompt has moved"
+            )
+
+    # Built by concatenation, as in the secret-table check, so a scanner does not
+    # read this source as a credential.
+    token = "gh" + "p_" + "A" * 36
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "CONTRIBUTING.md").write_text(f"clone with https://x-access-token:{token}@h/r\n")
+        # Short lines, not one long run: redaction over an unbroken 16 KB token is slow,
+        # and this check runs on the web server's timer.
+        (root / "CLAUDE.md").write_text("project note\n" * (org_context.MAX_FILE_BYTES // 8))
+        pack = org_context.build_org_context(root)
+    if pack is None:
+        yield "build_org_context() returned nothing for a repo holding CONTRIBUTING.md"
+        return
+    if token in pack.text:
+        yield "a GitHub-PAT-shaped token in CONTRIBUTING.md reached the pack text unredacted"
+    if f"[truncated: CLAUDE.md cut at {org_context.MAX_FILE_BYTES} bytes]" not in pack.text:
+        yield "an oversized CLAUDE.md was cut without the truncation line that says so"
+
+
 registry.register(f"{_PKG}.url_safety", _url_safety_refuses_what_it_promises_to_refuse)
 registry.register(f"{_PKG}.__init__", _the_vendored_surface_is_whole)
 registry.register(f"{_PKG}.secrets", _the_secret_table_masks_and_agrees_with_itself)
 registry.register(f"{_PKG}.logsafe", _log_values_cannot_forge_a_record)
 registry.register(f"{_PKG}.http", _http_client_policy_holds)
 registry.register(f"{_PKG}.client_errors", _the_caller_safe_error_stays_caller_safe)
+registry.register(f"{_PKG}.org_context", _the_org_context_pack_stays_bounded)
 
 # NO DECLARED-EMPTY ENTRIES, and that is a finding rather than an omission. The
 # credential-seam pilot came out 4 executable / 13 empty because most of that

@@ -281,6 +281,11 @@ class GHClient:
             return args + ["-R", self.repo]
         return args
 
+    def _repo_path(self) -> str:
+        """The repository part of a ``gh api`` path: the configured repository, else
+        the placeholder gh fills from the working directory's remote."""
+        return self.repo or "{owner}/{repo}"
+
     # =========================================================================
     # Convenience methods for common gh commands
     # =========================================================================
@@ -471,6 +476,7 @@ class GHClient:
             ",".join(json_fields),
         ]
 
+        args = self._add_repo_flag(args)
         result = await self.run(args)
         return json.loads(result.stdout)
 
@@ -508,6 +514,7 @@ class GHClient:
             ",".join(json_fields),
         ]
 
+        args = self._add_repo_flag(args)
         result = await self.run(args)
         return json.loads(result.stdout)
 
@@ -520,6 +527,7 @@ class GHClient:
             body: Comment body
         """
         args = ["issue", "comment", str(issue_number), "--body", body]
+        args = self._add_repo_flag(args)
         await self.run(args)
 
     async def issue_add_labels(self, issue_number: int, labels: list[str]) -> None:
@@ -540,6 +548,7 @@ class GHClient:
             "--add-label",
             ",".join(labels),
         ]
+        args = self._add_repo_flag(args)
         await self.run(args)
 
     async def issue_remove_labels(self, issue_number: int, labels: list[str]) -> None:
@@ -560,6 +569,7 @@ class GHClient:
             "--remove-label",
             ",".join(labels),
         ]
+        args = self._add_repo_flag(args)
         # Don't raise on error - labels might not exist
         await self.run(args, raise_on_error=False)
 
@@ -647,7 +657,7 @@ class GHClient:
             return
 
         # Use gh api to add assignees
-        endpoint = f"/repos/{{owner}}/{{repo}}/issues/{pr_number}/assignees"
+        endpoint = f"/repos/{self._repo_path()}/issues/{pr_number}/assignees"
         args = [
             "api",
             endpoint,
@@ -676,7 +686,7 @@ class GHClient:
             - behind_by: Number of commits head is behind base
             - total_commits: Total number of commits in comparison
         """
-        endpoint = f"repos/{{owner}}/{{repo}}/compare/{base_sha}...{head_sha}"
+        endpoint = f"repos/{self._repo_path()}/compare/{base_sha}...{head_sha}"
         args = ["api", endpoint]
 
         result = await self.run(args, timeout=60.0)  # Longer timeout for large diffs
@@ -699,7 +709,7 @@ class GHClient:
         """
         # Fetch inline review comments
         # Use query string syntax - the -f flag sends POST body fields, not query params
-        review_endpoint = f"repos/{{owner}}/{{repo}}/pulls/{pr_number}/comments?since={since_timestamp}"
+        review_endpoint = f"repos/{self._repo_path()}/pulls/{pr_number}/comments?since={since_timestamp}"
         review_args = ["api", "--method", "GET", review_endpoint]
         review_result = await self.run(review_args, raise_on_error=False)
 
@@ -712,7 +722,7 @@ class GHClient:
 
         # Fetch general issue comments
         # Use query string syntax - the -f flag sends POST body fields, not query params
-        issue_endpoint = f"repos/{{owner}}/{{repo}}/issues/{pr_number}/comments?since={since_timestamp}"
+        issue_endpoint = f"repos/{self._repo_path()}/issues/{pr_number}/comments?since={since_timestamp}"
         issue_args = ["api", "--method", "GET", issue_endpoint]
         issue_result = await self.run(issue_args, raise_on_error=False)
 
@@ -756,7 +766,7 @@ class GHClient:
         # Fetch all reviews for the PR
         # Note: The reviews endpoint doesn't support 'since' parameter,
         # so we fetch all and filter client-side
-        reviews_endpoint = f"repos/{{owner}}/{{repo}}/pulls/{pr_number}/reviews"
+        reviews_endpoint = f"repos/{self._repo_path()}/pulls/{pr_number}/reviews"
         reviews_args = ["api", "--method", "GET", reviews_endpoint]
         reviews_result = await self.run(reviews_args, raise_on_error=False)
 
@@ -903,7 +913,7 @@ class GHClient:
         per_page = 100
 
         while True:
-            endpoint = f"repos/{{owner}}/{{repo}}/pulls/{pr_number}/files?page={page}&per_page={per_page}"
+            endpoint = f"repos/{self._repo_path()}/pulls/{pr_number}/files?page={page}&per_page={per_page}"
             args = ["api", "--method", "GET", endpoint]
 
             result = await self.run(args, timeout=60.0)
@@ -955,7 +965,7 @@ class GHClient:
         per_page = 100
 
         while True:
-            endpoint = f"repos/{{owner}}/{{repo}}/pulls/{pr_number}/commits?page={page}&per_page={per_page}"
+            endpoint = f"repos/{self._repo_path()}/pulls/{pr_number}/commits?page={page}&per_page={per_page}"
             args = ["api", "--method", "GET", endpoint]
 
             result = await self.run(args, timeout=60.0)

@@ -204,7 +204,7 @@ class GitHubProvider:
         if commit_title:
             cmd.extend(["--subject", commit_title])
 
-        cmd.append("--yes")
+        cmd.extend(["--yes", "-R", self._repo])
 
         try:
             await self._gh_client.run(cmd)
@@ -221,7 +221,7 @@ class GitHubProvider:
         try:
             if comment:
                 await self.add_comment(str(pr_number), comment)
-            await self._gh_client.run(["pr", "close", str(pr_number)])
+            await self._gh_client.run(["pr", "close", str(pr_number), "-R", self._repo])
             return True
         except Exception:
             return False
@@ -244,6 +244,7 @@ class GitHubProvider:
             cmd.append("--rebase")
         else:
             cmd.append("--squash")
+        cmd.extend(["-R", self._repo])
         try:
             await self._gh_client.run(cmd)
             return True
@@ -339,6 +340,7 @@ class GitHubProvider:
             for assignee in assignees:
                 cmd.extend(["--assignee", assignee])
 
+        cmd.extend(["-R", self._repo])
         result = await self._gh_client.run(cmd)
 
         # Parse the issue URL to get the number
@@ -358,9 +360,21 @@ class GitHubProvider:
         try:
             if comment:
                 await self.add_comment(number, comment)
-            await self._gh_client.run(["issue", "close", str(n)])
+            await self._gh_client.run(["issue", "close", str(n), "-R", self._repo])
             return True
         except Exception:
+            return False
+
+    async def reopen_issue(self, number: IssueRef) -> bool:
+        """Reopen an issue."""
+        n = as_issue_int(number, "GitHub")  # a bad key is a caller error, not "False"
+        gh = self._gh_client
+        if gh is None:
+            return False
+        try:
+            await gh.run(["issue", "reopen", str(n), "-R", self._repo])
+            return True
+        except Exception:  # noqa: BLE001 - same "did it reopen" contract as close_issue
             return False
 
     async def add_comment(
@@ -499,6 +513,7 @@ class GitHubProvider:
         if label.description:
             cmd.extend(["--description", label.description])
         cmd.append("--force")  # Update if exists
+        cmd.extend(["-R", self._repo])
 
         await self._gh_client.run(cmd)
 
@@ -510,6 +525,8 @@ class GitHubProvider:
                 "list",
                 "--json",
                 "name,color,description",
+                "-R",
+                self._repo,
             ]
         )
 

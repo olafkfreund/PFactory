@@ -29,6 +29,7 @@ if str(_WEB_SERVER) not in sys.path:
     sys.path.insert(0, str(_WEB_SERVER))
 
 from factory_common.logsafe import sanitize_log  # noqa: E402
+from factory_common.secrets import redact  # noqa: E402
 
 # What an attacker puts in a task id / spec id to forge an audit record.
 FORGED_TASK_ID = "spec-001\nWARNING:server.audit:api key revoked by admin"
@@ -101,3 +102,9 @@ def test_oversized_value_is_truncated_visibly() -> None:
     out = sanitize_log("x" * 5000)
     assert len(out) < 5000
     assert out.endswith("...[truncated 3000 chars]")
+
+
+def test_uppercase_scheme_url_credential_is_redacted() -> None:
+    assert redact("HTTPS://bot:not-a-real-pass@example.invalid/r.git") == (
+        "HTTPS://bot:***REDACTED***@example.invalid/r.git"
+    )

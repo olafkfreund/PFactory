@@ -38,7 +38,6 @@ export default tseslint.config(
       "public",
       "src/components/CommandPalette.tsx",
       "src/components/PortalSwitcher.tsx",
-      "src/components/ProjectBreadcrumb.tsx",
       "src/components/factory-ui/**",
     ],
   },
