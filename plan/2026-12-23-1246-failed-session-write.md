@@ -194,6 +194,7 @@ None yet.
 - 2 red: the live emit, retry, stage push and handoff tests in that file on the old code → failed
 - 2: the 61 test files that mention `PlanService`, `session_store` or `plan.service` → 1071 passed, 1 failed; that test (`test_backfill_skips_missing_registry_and_unavailable_db`) also fails alone on plain dev
 - 3: `test_the_app_answers_503`, `test_the_contract_tool_says_that_a_retry_can_work` → passed
+- 3: `scripts/ratchet_lint.py` → PASSED
 - 4: CHANGELOG.md
 - O1: ingest, approve, process, approved-ingest and 503 tests → passed
 - O2: live emit, last-write blip, retried-cache, stage push and handoff tests → passed
