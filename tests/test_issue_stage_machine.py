@@ -621,11 +621,11 @@ async def test_bootstrap_retry_reuses_the_new_branch(monkeypatch, tmp_path):
     class FlakyProvider(StageProviderFake):
         failed = False
 
-        async def create_pr(self, **kwargs):
+        async def create_pr(self, *args, **kwargs):
             if not self.failed:
                 self.failed = True
                 raise RuntimeError("PR API down")
-            return await super().create_pr(**kwargs)
+            return await super().create_pr(*args, **kwargs)
 
         async def fetch_prs(self, _filters):
             return []
