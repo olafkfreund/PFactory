@@ -177,11 +177,33 @@ Revert the merge commit. No schema change; the extra JSON field is ignored.
 
 ## Deviations
 
-None yet.
+- Step 1: the failed-setup cleanup is a small context manager in the `with`
+  statement (`_ending_failed_setup`), not a `try` around the whole body. It runs
+  at the same point, under the row; the function stays readable and the lint
+  ratchet passes.
 
 ## Evidence
 
-None yet.
+Temporary HOME. `T` as above. Red runs use the new tests on `origin/dev`.
+
+- 1: `pytest $T` → 178 passed
+- 1 red: `pytest $T -k "superseded or nobody_replaced"` → 6 failed, 5 passed
+- 1 red: `pytest $T -k "setup_callbacks or failed_setup_cleanup or old_reject"` → 5 failed, 2 passed
+- 2: `pytest $T` → 178 passed
+- 3: `pytest $T` → 178 passed
+- 3 red: `pytest $T -k "rejected or pushed_branch"` → 5 failed, 2 passed (`test_pushed_branch_needs_deleting` passes today, as planned)
+- 4: `pytest tests/postgres/test_session_write_grant_pg.py -m postgres` → 3 passed, five times in a row, on a throwaway PostgreSQL 18; PG 15 and 16 run in CI
+- 4 red: the same test with no guard → 3 failed; with a plain read instead of a lock → 3 failed; with the check committed before the write → 2 failed
+- 5: `grep -c 1238 CHANGELOG.md` → 1
+- O1: `pytest $T` → 178 passed
+- O2: `pytest $T` → 178 passed
+- O3: `pytest $T` → 178 passed
+- O4: `pytest $T` → 178 passed
+- O5: `pytest $T` → 178 passed
+- the 15 other files under Tests → 283 passed
+- `ratchet_lint.py --base origin/dev` (ruff and mypy) → passed
+
+Not run: two real replicas, the full suite (CI).
 
 ## Review triage
 
