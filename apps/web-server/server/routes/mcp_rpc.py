@@ -242,7 +242,12 @@ def _tool_get_task_contract(args: dict[str, Any]) -> dict[str, Any]:
     # Build on demand (dry-run) if the plan has been processed.
     if sess.epic is None:
         raise _ToolError("plan not yet processed — cannot build a task contract")
-    from plan.service import SERVICE, EmitInProgressError, SessionStoreError, StaleSessionError
+    from plan.service import (
+        SERVICE,
+        EmitInProgressError,
+        SessionStoreError,
+        StaleSessionError,
+    )
 
     try:
         # The returned session carries the contract: with the shared store,
