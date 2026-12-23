@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1245
 tiers:
   1: "standard — local change to stage setup recovery, with regression checks"
@@ -148,3 +148,5 @@ which the old code reads as usual.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 0 findings
