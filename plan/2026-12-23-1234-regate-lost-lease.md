@@ -43,8 +43,8 @@ dependencies: []
 Re-gate takes the row hold. An outcome event is stored and merged, not refused
 (no sender of `/api/contract-events` was found). A job row is not reclaimed while
 its emit lease is live; a live emit renews that lease before each thing it sends
-and stops if it cannot, and each `gh` call has a hard timeout far below the
-lease. A first stage setup refused because something was busy is retried by the
+and stops if it cannot, and each `gh` call has a hard timeout of at most half
+the lease. A first stage setup refused because something was busy is retried by the
 poller; a rejected or discarded plan is not published. No database migration, no
 new dependency. Each step is implemented by the `claude` coder named above, in
 order; the manager reviews and commits.
@@ -56,7 +56,8 @@ GitHub's answer and the save, or a timeout after GitHub accepted the request,
 can create that one issue twice.
 
 Accepted cost: a crashed emit, bootstrap or poll keeps its row up to
-`PFACTORY_EMIT_LEASE_TTL_SECONDS` (30 minutes) instead of 10. Without a shared
+`PFACTORY_EMIT_LEASE_TTL_SECONDS` (30 minutes) instead of 10, and after that it
+is freed then as today (a lone emit retry still needs another admission). Without a shared
 session store the lost-lease case is unchanged. #1237 is out of scope.
 
 ## Done when
@@ -65,7 +66,7 @@ session store the lost-lease case is unchanged. #1237 is out of scope.
 |---|---|---|
 | O1 a re-gate during a run is refused with 409 and changes nothing | step 1 tests | pre-merge |
 | O2 an outcome event during a run does not fail the run and is stored | step 2 tests | pre-merge |
-| O3 an emit that lost its row leaves no unrecorded issue, and no run changes the plan while issues are created | step 3 and 4 tests | pre-merge |
+| O3 an emit that lost its row leaves no unrecorded issue, and no run changes the plan while issues are created (limits: spec section 3 and Risks) | step 3 and 4 tests | pre-merge |
 | O4 a setup refused because the row was held happens without redelivery | step 5 test | pre-merge |
 | O5 no draft PR for a plan rejected or discarded before setup reached it | step 5 test | pre-merge |
 
@@ -114,28 +115,47 @@ Write each step's test first and see it fail. New tests go in
    Run `tests/test_plan_emit_lease.py` (a copy with version None).
    Skills: none
 
-3. A live emit lease protects the row, and a dead one is recovered.
+3. A live emit lease protects the row.
    - `apps/web-server/server/jobstore/store.py` 573-600 (`_reclaim_on`): add
      `~exists(...)` for a `PlanSessionRow` (from `.plan_session_models`) with
      `session_id == JobState.job_id` and `emit_lease_until >= now`, where `now`
      is `func.now()` on PostgreSQL and `func.datetime("now")` on SQLite. Add it
      only when the table has `emit_lease_until`: inspect once through the
      connection (`run_sync`), cache a True result.
-   - `service.py` 2932-2944 (`_emit_lock`): when a live emit has a job store,
-     call `reclaim_expired()` before `acquire_emit_lease`, inside the same
-     `try` (fail closed).
+   - `try_start` 714 and `reclaim_expired` 551: add
+     `emit_owner: str | None = None`, passed to `_reclaim_on`. When set, leases
+     with that `emit_lease_owner` do not count
+     (`owner IS NULL OR owner != emit_owner`); when None, every live lease
+     counts.
+   - `service.py` 1940 (`_refuse_while_running`) and 2160 (`_durable_admit`):
+     pass the owner from `_EMIT_LEASE` (step 4 sets it; do steps 3 and 4
+     together), and only when there is one, so job-store fakes keep their
+     signatures. Add no new reclaim call.
+   - `service.py` 1649 and 2954: replace the two refusal texts with the ones in
+     spec section 3 ("Server crashed").
    - Red: `test_no_run_is_granted_while_a_live_emit_lost_its_row` (live emit
      parked in `gh`, `store.heartbeat(sid, ttl_seconds=-1)`, `process_async`
      raises `EmitInProgressError`; every child recorded, row ends `emitted`);
      `test_a_lease_expiring_this_second_is_live` (set `emit_lease_until` to
      `datetime('now')`, reclaim, repeat until the clock read the same second
      before and after: 0 reclaimed and renew succeeds);
-     `test_lone_emit_retry_recovers_a_crashed_one` (row `running` with expired
-     row and emit leases, only `svc.emit`);
+     `test_crashed_emit_is_recovered_by_another_admission` (row `running` with
+     expired row and emit leases: `svc.emit` alone is refused with the new text,
+     then processing another plan, then `svc.emit` succeeds);
+     `test_lone_poll_recovers_a_crashed_emit` and
+     `test_lone_first_setup_recovers` (same expired state, no other admission:
+     `_stage_pr_closed`, and a bootstrap with no `stage_state`);
+     `test_another_holders_live_lease_protects_the_row` (live lease, `try_start`
+     and `reclaim_expired` with no owner and with a different owner: still
+     `running`);
      in `tests/test_jobstore_state.py`, `try_start` and reclaim work on a
      schema with only `job_states`.
    Deps: none
-   Traps: an expired row with an expired emit lease is still reclaimed. Use the
+   Traps: the two lone recovery tests pass before this step; see them fail with
+   the protection added and no `emit_owner`. The context variable reaches
+   `runner.run` because `_emit_lock` is entered before `asyncio.Runner` (3003,
+   3085); keep that order. An expired row with an expired emit lease is still
+   reclaimed. Use the
    database clock. `JobState.metadata.create_all` now builds `plan_sessions`
    too, so the job-only test creates `JobState.__table__` alone.
    Skills: none
@@ -145,20 +165,30 @@ Write each step's test first and see it fail. New tests go in
      `GH_CALL_TIMEOUT_SECONDS = 60`; `_default_runner_fn` passes it to
      `subprocess.run` and turns `TimeoutExpired` into
      `GhRunnerError("gh timed out")` (no argv in the text).
-     `GhCliRunner(..., before_call=None)` runs it before every `self._run`.
+     `GhCliRunner(..., before_call=None, timeout=GH_CALL_TIMEOUT_SECONDS)` binds
+     the timeout into the default runner and calls `before_call` before every
+     `self._run`.
    - `service.py` 116-118: add a `_EMIT_LEASE` context variable
      `(session_id, owner)`. `_emit_lock` 2956-2962 sets it around `yield` when it
      took a lease, and resets it.
    - Add `_confirm_emit_lease(session_id)`: no value for this session, return;
      else `renew_emit_lease(sid, owner, _emit_lease_ttl())`; False or an
      exception raises `EmitInProgressError`.
-   - `_emit` 3490-3493: pass it as `before_call` to the `GhCliRunner` it builds.
+   - `_emit` 3490-3493: give the `GhCliRunner` it builds that `before_call` and
+     `timeout=min(GH_CALL_TIMEOUT_SECONDS, _emit_lease_ttl() / 2)`.
    - `_emit_contract` 3726-3746 (`on_signed`): confirm first. Wrap `http` for
-     `_emit_contract` (3748) so `post` confirms first and raises
-     `PostRefused` from the failure; `get` passes through.
-   - `apps/backend/plan/emit/contract_emit.py`: add `class PostRefused`; before
-     the `except Exception` at 469 and the one at 535, catch it and return
-     `ok: False`, `outcome: "unknown"`, with no further send.
+     the call at 3748: `post` confirms first, raising `PostRefused(sent=...)`
+     from the failure, and marks itself sent before the real call; `get` passes
+     through. Around the call, turn an escaping `PostRefused` (nothing sent) into
+     `EmitInProgressError`.
+   - `apps/backend/plan/emit/contract_emit.py`: add `class PostRefused` with
+     `sent: bool`; before the `except Exception` at 469 and the one at 535, catch
+     it, re-raise when not `sent`, else return `ok: False`, `outcome: "unknown"`,
+     with no further send.
+   - `service.py` 3427: `except (StaleSessionError, EmitInProgressError): raise`,
+     so an unsent handoff stays `handoff_pending`. 3440-3446 and 3455-3462: make
+     the label and comment calls only if `_confirm_emit_lease` passes; else log a
+     warning. The saves stay.
    - Red (lapse: `PFACTORY_EMIT_LEASE_TTL_SECONDS=1`, sleep over 2 s):
      `test_emit_stops_when_its_lease_lapsed` (patch
      `gh_runner._default_runner_fn` with a fake, lapse after the first child: no
@@ -166,10 +196,16 @@ Write each step's test first and see it fail. New tests go in
      `test_no_post_after_the_lease_lapses` (the fake `http` lapses the lease
      inside the first POST: with a read-back that asks for a retry, and with the
      first POST failing and `PFACTORY_EMIT_FALLBACK=1`, exactly one POST);
-     `test_gh_call_timeout_is_well_below_the_emit_lease`
-     (`GH_CALL_TIMEOUT_SECONDS * 2 <= _EMIT_LEASE_TTL_DEFAULT`, and a real
-     `_default_runner_fn` over a sleeping command with a patched short timeout
-     raises `GhRunnerError` that `_is_retryable` rejects).
+     `test_gh_create_in_flight_is_killed_before_the_lease_lapses` (lease TTL 2,
+     a fake `gh` script on `PATH` whose `issue create` sleeps 30 s, row lease
+     backdated while it is in flight: a run is refused, the emit returns within
+     the TTL with an error `_is_retryable` rejects, one create attempt);
+     `test_unsent_handoff_stays_pending` (lapse before the first POST: no POST,
+     stored stage `handoff_pending`, zero `sync_stage_label` and `add_comment`
+     calls, the next poll sends once);
+     `test_sent_handoff_without_the_lease_writes_nothing_outside` (lapse inside
+     the first POST, both with a retry asked for and with success: one POST, zero
+     provider calls, stored stage `needs_human` or `building`).
    Deps: 3
    Traps: the error text must not match `_is_retryable`, or a create that may
    have happened is retried. `_ensure_labels` swallows errors; the create call
@@ -187,17 +223,19 @@ Write each step's test first and see it fail. New tests go in
      `EmitInProgressError` and `StaleSessionError` untouched, and on any other
      exception, if `bootstrap_owed` and no `stage_state`, saves it False
      (suppressing `PlanServiceError`) and re-raises.
-   - In the body, return the session when `session.discard` or status is
-     `discarded` or `rejected`: after 3008, and again on a re-read after the
-     hold at 3019.
+   - `bootstrap_issue_stage(..., owed_only=False)`. "Dropped" means
+     `session.discard`, status `discarded` or `rejected`, or `owed_only` with no
+     `stage_state` and `bootstrap_owed` False. In the body, return the session
+     when dropped: after 3008, and again on a re-read after the hold at 3019.
    - Set a `_SETUP_RUN` context variable inside a small wrapper coroutine
      around `process_async` (3017), and reset it in `finally`:
      `asyncio.Runner` keeps the context it was entered with, so a `set` outside
-     `runner.run` is not seen. In
+     `runner.run` is not seen. Its value carries `owed_only`. In
      `process` 1858, when it is set and the session is dropped as above, call
      `self._mirror(session)` and return, before any status change.
    - `apps/web-server/server/background/stage_poller.py` 40-52: bootstrap also
-     when `session.bootstrap_owed and not session.stage_state` (check before the
+     with `owed_only=True` when
+     `session.bootstrap_owed and not session.stage_state` (check before the
      `isinstance(raw, dict)` skip), with the same exception handling.
    - Red: `test_setup_refused_by_a_holder_is_retried_by_the_poller` (hold the
      row, bootstrap raises, release, `poll_active_issue_stages(svc)` publishes);
@@ -207,7 +245,11 @@ Write each step's test first and see it fail. New tests go in
      reject: session already processed, bootstrap passes its entry check, reject,
      then the first grant: status stays `rejected`, `bootstrap_owed` False, no
      PR, row not `running`; also discard before the grant and either after the
-     run; a stored payload without `bootstrap_owed` is not swept.
+     run; a stored payload without `bootstrap_owed` is not swept;
+     `test_a_selected_sweep_respects_a_cleared_obligation` (the sweep has the
+     session, then reject, then an ordinary reprocess to `processed`, then the
+     sweep's `owed_only` setup runs: no PR; and the same with the reject and
+     reprocess between its entry check and grant).
    Deps: none
    Traps: the poller reads `ISSUE_STAGES_ENABLED`; set it in the test. Do not
    write anything on a busy refusal. A person re-processing a rejected plan is
@@ -268,4 +310,11 @@ None yet.
 - codex r1 F7 reclaim query breaks admission without plan_sessions => fixed (plan/2026-12-23-1234-regate-lost-lease.md)
 
 Claim refuted by codex, confirmed at `apps/backend/plan/service.py:1661-1664`: a
-lone emit retry never reached reclaim; fixed by step 3.
+lone emit retry never reaches reclaim. The claim is corrected in spec section 3
+(round 2 removed the early reclaim that had addressed it).
+
+- codex r2: 4 findings
+- codex r2 F1 [blocker] reclaim before the emit can take the row from a live run => fixed (spec/2026-12-23-1234-regate-lost-lease.md)
+- codex r2 F2 [blocker] gh timeout checked against the default lease, not the active one => fixed (plan/2026-12-23-1234-regate-lost-lease.md)
+- codex r2 F3 refused POST still writes to the provider and sets needs_human => fixed (plan/2026-12-23-1234-regate-lost-lease.md)
+- codex r2 F4 a selected sweep ignores a cleared setup obligation => fixed (plan/2026-12-23-1234-regate-lost-lease.md)

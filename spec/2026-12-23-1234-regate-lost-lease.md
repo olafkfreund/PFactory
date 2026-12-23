@@ -60,11 +60,16 @@ Two leases guard a live emit: the emit lease on the `plan_sessions` row
 (`_emit_lock`, 2912; 1800 s; never renewed) and the job row's grant (600 s,
 renewed by a thread). Losing the second lets any writer in.
 
-**a. A row is not reclaimed while its emit lease is live.** "Live" means
-`emit_lease_until >= now` on the database clock, the same boundary
+**a. A row is not reclaimed while someone else's emit lease on it is live.**
+"Live" means `emit_lease_until >= now` on the database clock, the same boundary
 `renew_emit_lease` accepts (acquire needs `< now`).
 `JobStateStore._reclaim_on` (`jobstore/store.py` 573) skips a `running` row
-with a live emit lease. Every reclaim goes through this statement, so no run,
+with such a lease. A lease the caller holds itself does not count: the caller
+could only acquire it because the previous emitter's had expired. `try_start`
+and `reclaim_expired` take an optional `emit_owner`, the caller's own lease
+owner from the context variable in (b); the owner string is unique per
+acquisition. With no `emit_owner`, every live lease protects: an unknown holder
+is never "own". Every reclaim goes through this statement, so no run,
 action or edit can get the row while the emit holds its lease. A late heartbeat
 still renews the row. The job and session stores are resolved separately
 (`service.py` 830-837), so the condition is added only when `plan_sessions` and
@@ -91,17 +96,16 @@ The check is the emit lease, not the row grant: a renewable lease never lapsed,
 so by (a) the row was never reclaimed.
 
 **Time bound.** `gh` has no timeout today (`gh_runner.py` 39-55). Each call gets
-a hard `GH_CALL_TIMEOUT_SECONDS = 60` (the process is killed, so retries inside
-`gh` are covered); a timeout is a `GhRunnerError` whose text carries no retry
-marker. 60 s is far below the 1800 s lease, and one test asserts
-`GH_CALL_TIMEOUT_SECONDS * 2 <= _EMIT_LEASE_TTL_DEFAULT`. The handoff POST
-already has a 15 s timeout (`http_transport.py` 33), which is per socket
-operation, not total.
+a hard timeout from the effective lease:
+`min(GH_CALL_TIMEOUT_SECONDS = 60, _emit_lease_ttl() / 2)`. The process is
+killed, so retries inside `gh` are covered; a timeout is a `GhRunnerError` whose
+text carries no retry marker. A short configured lease therefore shortens the
+calls, it does not outlive them. The handoff POST already has a 15 s timeout
+(`http_transport.py` 33), per socket operation and not derived from the lease.
 
-**Guaranteed:** while the emitting process is alive, keeps its database and the
-lease TTL is not configured below the call timeout, the row is not handed to
-another writer while a create request is in flight, and every number GitHub
-answers with is saved.
+**Guaranteed:** while the emitting process is alive and keeps its database, the
+row is not handed to another writer while a create request is in flight, and
+every number GitHub answers with is saved.
 
 **Not guaranteed:** a crash, or a failed database write, between GitHub's answer
 and the save leaves that one issue unrecorded, and the next emit creates it
@@ -119,17 +123,41 @@ saves the partial result; the status stays unemitted. The next emit reuses
 `emitted_issue_number` and `emit_result["child_numbers"]` (3502) and creates only
 what is missing (#119).
 
-**Server crashed:** while the dead emit lease is live, another emit answers 409
-as today, runs and actions on that plan are refused and its row counts against
-the run limit, at most `PFACTORY_EMIT_LEASE_TTL_SECONDS` (30 minutes) after the
-last renewal instead of 10 minutes.
+**Refused before or after a send (the handoff).** The transport wrapper knows
+whether it has sent anything.
 
-Afterwards a lone retry of the emit would still not recover today:
-`_holding_row` calls `mirror_unless_running` first (1661-1664), which refuses a
-`running` row, so `try_start` and its reclaim are never reached. So `_emit_lock`
-calls `reclaim_expired()` before it acquires a live lease (after acquiring, (a)
-would protect the dead row). An emit retry, a poll or a bootstrap sweep then
-recovers by itself.
+- Nothing sent (`on_signed` or the first POST refused): `EmitInProgressError`.
+  `_finish_stage_handoff` re-raises it instead of catching it, so the stored
+  stage stays `handoff_pending` and the next sweep retries. A route answers 409.
+- Something sent: `outcome: unknown`, as for any ambiguous send. A staged session
+  is saved as `needs_human`.
+
+`_finish_stage_handoff` writes to the provider (label, comment) only while
+`_confirm_emit_lease` succeeds, on the success path too. Without the lease the
+session's saved stage (`needs_human`, or `building`) is what a person sees in the
+portal; the GitHub issue keeps its old label and a warning is logged.
+
+**Server crashed.** The dead row is reclaimed once its leases have expired: by
+the next admission, or by a caller that now holds this session's emit lease,
+through its own reclaim. So a lone stage poll (3100) and a lone first setup
+(`process_async`, 3017) recover with nothing else running, as today. No new
+reclaim call is added: a reclaim can also fail a live run whose heartbeat is
+late.
+
+A lone emit retry, or a setup retry that already has a `stage_state`, does not
+recover, today or with this change: both stop at `mirror_unless_running`
+(1661-1664) before any reclaim. Another admission frees the row.
+
+While the dead emit lease is live, another emit answers 409, runs and actions on
+that plan are refused and its row counts against the run limit: at most
+`PFACTORY_EMIT_LEASE_TTL_SECONDS` (30 minutes) after the last renewal, instead
+of 10 minutes. So both refusals say what to do:
+
+- row busy (1649): "session X is held by a run; retry when it ends. If that run's
+  server stopped, the hold is released after its lease expires, the next time
+  any plan is processed";
+- emit busy (2954): "... already running on another replica; if that replica
+  stopped, retry after its lease expires (30 minutes by default)".
 
 ### 4. A refused first setup is retried, a dropped plan is not published (O4, O5)
 
@@ -145,6 +173,9 @@ save has no repository or issue number, and a sweep there would clear it.
   the two are told apart, and why a setup that always fails cannot loop.
 - `reject` and `discard` set it False, so a later ordinary run does not bring the
   setup back.
+- The poller's first setup passes `owed_only=True`. It may have selected the
+  session before a reject cleared the flag, so "still owed" is checked at entry,
+  under the first grant and after the hold.
 - `stage_poller.py` runs the bootstrap for a session with `bootstrap_owed` and no
   `stage_state`. It already skips `discarded`, `rejected` and `failed`, and
   already retries `bootstrap_pending`.
@@ -156,7 +187,8 @@ O5: a reject can land after the entry check and before the first run is granted,
 and `process()` would then save `processed` over it. So the bootstrap marks its
 run with a context variable, and `process()`, right after reading the session
 under the grant and before it changes the status, returns a `discarded` or
-`rejected` session untouched (freeing the row with `_mirror`). The bootstrap
+`rejected` session untouched (freeing the row with `_mirror`); so does an `owed_only` run
+whose flag is now False. The bootstrap
 checks the same at entry and again after it takes the hold (3019), and returns
 without publishing. Reject and discard during a run stay refused.
 
@@ -204,6 +236,8 @@ job store there is no row at all.
 - **Keep feedback in its own column or table.** Schema change.
 - **Refuse runs and actions while an emit lease is live, in the service.** Needs
   the check in every entry point; the reclaim statement is one place.
+- **Reclaim before the emit takes its lease**, so a lone retry recovers. It can
+  also fail a live run whose heartbeat is late, and that run keeps writing.
 - **Longer row TTL or faster renewal.** Narrows the window, does not close it,
   and slows recovery of every dead run.
 - **Retry inside the bootstrap until the row is free.** A run can hold it for
@@ -215,7 +249,24 @@ job store there is no row at all.
 
 - A crashed emit, bootstrap or poll keeps its row and a run slot up to 30 minutes
   instead of 10.
-- A `gh` call that needs more than 60 s now fails; its outcome is unknown.
+- A live run whose heartbeat is more than 10 minutes late can still be reclaimed
+  by any admission and keeps writing, so an emit started then can lose what it
+  records. So today; worth its own issue.
+- A handoff POST is not bounded by the lease: with
+  `PFACTORY_EMIT_LEASE_TTL_SECONDS` under about 30, or a server that trickles its
+  answer, a run can be admitted while a POST is in flight.
+- If the `needs_human` save after a lost lease conflicts, the stage stays
+  `handoff_pending` and the next sweep sends again.
+- Existing today, not fixed here (one follow-up issue): a plan whose stage is
+  `bootstrap_pending` (its draft PR failed), rejected and then processed again,
+  is retried by the poller and published (`stage_poller.py` 44, no check in the
+  bootstrap).
+- Existing today, same issue: the setup spawned by intake, delayed past a reject
+  and a reprocess, publishes (`plan_pipeline.py` 475). Today it publishes even
+  without the reprocess; this design stops that case.
+- Three outcome events landing during one save make that save conflict.
+- A `gh` call that needs more than 60 s (or half a short lease) now fails; its
+  outcome is unknown.
 - On PostgreSQL a reclaim and a renewal that meet exactly at expiry can both
   succeed; it takes 30 minutes without a renewal to get there.
 - If the database is down, a progress save is swallowed; the next check then
@@ -233,9 +284,13 @@ job store there is no row at all.
   event; an unmatched event answers `recorded: false`.
 - O3: with the row lease backdated during a live emit, a second run is refused,
   also at the exact expiry second; with the emit lease lapsed, nothing more is
-  created or POSTed and the next emit creates only the rest; a lone emit retry
-  recovers a crashed one; the call timeout is well below the lease; admission
-  works on a schema without `plan_sessions`.
+  created or POSTed and the next emit creates only the rest; with a short lease
+  a create in flight is killed before the lease can lapse; a handoff that sent
+  nothing stays pending and one that sent makes no provider call; a crashed emit
+  is recovered after another plan's admission; after a crash a lone stage poll
+  and a lone first setup recover, and another holder's live lease still protects
+  the row; admission works on a schema
+  without `plan_sessions`.
 - O4: with the row held, the setup is refused, then the poller sets it up; a
   setup failing for another reason is not retried.
 - O5: a plan rejected or discarded before the first grant, or before the hold,
