@@ -22,7 +22,7 @@ import socket
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager, nullcontext, suppress
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any, Protocol, cast
 from uuid import uuid4
 
-from pydantic import BaseModel, Field, PrivateAttr
+from pydantic import BaseModel, Field, PrivateAttr, model_validator
 
 from agents.run_guard import TokenCeilingError, check_ceiling
 from plan.annotate import AnnotationResult, annotate_plan
@@ -131,11 +131,19 @@ def _own_lease() -> dict[str, str]:
     return {"emit_owner": held[1]} if held else {}
 
 
+def _authored(plan: NormalizedPlan) -> str:
+    """The text a person writes: what ``update_plan`` can change."""
+    return _canonical(
+        [plan.title.strip(), plan.description.strip(), [c.text.strip() for c in plan.criteria]]
+    )
+
+
 def _dropped(session: PlanSession, owed_only: bool) -> bool:
     """True when a stage setup must not go on for ``session`` (#1234)."""
     return bool(
         session.discard
         or session.status in {"discarded", "rejected"}
+        or session.rejected_text is not None
         or (owed_only and not session.stage_state and not session.bootstrap_owed)
     )
 
@@ -232,6 +240,8 @@ class PlanSession(BaseModel):
     issue_stage_requested: bool = False
     # The first stage setup is still to be done: the poller retries it (#1234).
     bootstrap_owed: bool = False
+    # The authored text a reject refused; blocks a draft PR until it differs (#1238).
+    rejected_text: str | None = None
     # The repo the epic was emitted to (#1775). Kept apart from `repo`, the
     # analysed target, because the two can differ and the emitted-epic key must
     # name the repo the epic issue actually lives in.
@@ -393,6 +403,13 @@ class PlanSession(BaseModel):
             "injection_scan": self.injection_scan,
             "downstream": self._downstream_summary(),
         }
+
+    @model_validator(mode="after")
+    def _mark_old_reject(self) -> PlanSession:
+        """A session rejected before #1238 gets its mark when it is loaded."""
+        if self.status == "rejected" and self.rejected_text is None:
+            self.rejected_text = _authored(self.plan)
+        return self
 
 
 class PlanServiceError(RuntimeError):
@@ -587,7 +604,7 @@ class SessionStore(Protocol):
 
     def list_payloads(self, *, tenant_id: str | None = ...) -> list[str]: ...
 
-    def upsert(
+    def upsert(  # noqa: PLR0913 - the columns a row write takes
         self,
         session_id: str,
         *,
@@ -595,6 +612,7 @@ class SessionStore(Protocol):
         seq: int,
         tenant_id: str | None,
         expected_version: int,
+        holder: str | None = ...,
     ) -> int | None:
         """Compare-and-set write (#758); the new version, or None on conflict.
 
@@ -1015,6 +1033,7 @@ class PlanService:
                     tenant_id=session.tenant_id,
                     # No version (a listed copy) only ever inserts (#1234).
                     expected_version=session._store_version or 0,
+                    **({"holder": h} if (h := _holder(sid)) else {}),
                 )
                 if version is not None or not attempt or not self._adopt_feedback(store, session):
                     break
@@ -1583,7 +1602,9 @@ class PlanService:
                 and session.provider == provider
                 and session.repo == repo
                 and session.origin_issue_number == issue_number
-                and session.status not in {"discarded", "rejected", "failed"}
+                and session.status not in {"discarded", "rejected"}
+                # A failed reprocess does not lift a reject (#1238).
+                and (session.status != "failed" or session.rejected_text is not None)
             ):
                 return self.get(session.session_id)
         return None
@@ -2018,6 +2039,10 @@ class PlanService:
                 save=False,
             )
             session.artifacts = artifacts
+            if session.rejected_text not in (None, _authored(session.plan)):
+                session.rejected_text = None
+                if session.issue_stage_requested and not session.stage_state:
+                    session.bootstrap_owed = True  # the poller sets it up now
             self._save(session)
         except StaleSessionError:
             raise  # another replica changed it (#758): a conflict, not a failed run
@@ -2876,6 +2901,7 @@ class PlanService:
             reject_review(session.review, session.plan, approver=approver, feedback=feedback)
             session.status = "rejected"
             session.bootstrap_owed = False
+            session.rejected_text = _authored(session.plan)
             # Terminal too: emit the completion event with a synthetic key (no issue#).
             session.correlation_key = correlation_key_for(session)
             self._save(session)
@@ -3184,12 +3210,20 @@ class PlanService:
         before ``stage_state`` clears it, so a broken setup cannot loop (#1234).
         ``owed_only`` (the poller's first setup) goes on only while it is owed.
         """
+        return self._bootstrap_issue_stage(session_id, provider=provider, owed_only=owed_only)
+
+    @contextmanager
+    def _ending_failed_setup(self, session_id: str) -> Iterator[None]:
+        """A setup that fails before ``stage_state`` is not owed any more (#1234)."""
         try:
-            return self._bootstrap_issue_stage(session_id, provider=provider, owed_only=owed_only)
+            yield
         except (EmitInProgressError, StaleSessionError):
             raise
         except Exception:
-            with suppress(PlanServiceError):
+            # Under the row: this attempt's grant if it still has one (a superseded
+            # one is refused), else a new one (refused while a run holds it, so the
+            # obligation stays).
+            with suppress(PlanServiceError), self._holding_row(self.get(session_id)):
                 session = self.get(session_id)
                 if session.bootstrap_owed and not session.stage_state:
                     session.bootstrap_owed = False
@@ -3206,6 +3240,7 @@ class PlanService:
             self._emit_lock(session_id, live=True),
             asyncio.Runner() as runner,
             ExitStack() as held,
+            self._ending_failed_setup(session_id),
         ):
             session = self.get(session_id)
             if not session.issue_stage_requested and not session.stage_state:
@@ -3279,7 +3314,8 @@ class PlanService:
                     session,
                     before_push=record_pending_head,
                     after_push=record_publication,
-                )
+                ),
+                context=copy_context(),  # the callbacks save under this grant (#1238)
             )
             session = self.get(session_id)
             session.stage_state = asdict(state)
@@ -3401,7 +3437,8 @@ class PlanService:
                                 verify_lanes=policy.verify_lanes,
                                 before_push=record_pending_head,
                                 after_push=record_recovery_publication,
-                            )
+                            ),
+                            context=copy_context(),
                         )
                     except ValueError:
                         return needs_human("Stage artifact changed; human review is required.")
@@ -3577,7 +3614,8 @@ class PlanService:
                             verify_lanes=policy.verify_lanes,
                             before_push=record_stage_head,
                             after_push=record_stage_publication,
-                        )
+                        ),
+                        context=copy_context(),
                     )
                 except Exception as exc:  # git/PR failures need a durable handoff
                     logger.warning(

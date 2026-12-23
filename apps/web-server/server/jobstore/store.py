@@ -395,6 +395,8 @@ class JobStateStore:
             "tenant_id": tenant_id,
         }
         values |= {k: v for k, v in optional.items() if v is not None}
+        if holder and lifecycle != "failed":
+            values.setdefault("error", None)  # a reclaim's text is stale (#1238)
         return bool(
             self._run(
                 self._mirror_unless_running_async(job_id, values, only_over, holder, emit_owner)

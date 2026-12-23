@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async
 
 from server.db_pool import pool_kwargs
 
+from .models import JobState
 from .plan_session_models import (
     PLAN_SESSION_SCHEMA_VERSION,
     PlanSessionCounter,
@@ -108,7 +109,7 @@ class PlanSessionStore:
 
     # ── writes ──────────────────────────────────────────────────────────
 
-    def upsert(
+    def upsert(  # noqa: PLR0913 - the columns a row write takes
         self,
         session_id: str,
         *,
@@ -116,6 +117,7 @@ class PlanSessionStore:
         seq: int,
         tenant_id: str | None,
         expected_version: int,
+        holder: str | None = None,
     ) -> int | None:
         """Compare-and-set one session's payload (#758).
 
@@ -125,14 +127,33 @@ class PlanSessionStore:
         or vanished (update) — the caller holds a stale copy.
         """
         new: int | None = self._run(
-            self._upsert_coro(session_id, payload, seq, tenant_id or "default", expected_version)
+            self._upsert_coro(
+                session_id, payload, seq, tenant_id or "default", expected_version, holder
+            )
         )
         return new
 
-    async def _upsert_coro(
-        self, session_id: str, payload: str, seq: int, tenant: str, expected: int
+    async def _upsert_coro(  # noqa: PLR0913 - the columns a row write takes
+        self,
+        session_id: str,
+        payload: str,
+        seq: int,
+        tenant: str,
+        expected: int,
+        holder: str | None,
     ) -> int | None:
         async with self._sessionmaker() as session, session.begin():
+            if holder:  # lock the job row until commit: no new grant slips in (#1238)
+                mine = await session.execute(
+                    update(JobState)
+                    .where(
+                        JobState.job_id == session_id,
+                        JobState.admission["started_at"].as_string() == holder,
+                    )
+                    .values(job_id=JobState.job_id)
+                )
+                if not _rowcount(mine):
+                    return None
             if expected == 0:
                 stmt: Any = (
                     self._insert(PlanSessionRow)
