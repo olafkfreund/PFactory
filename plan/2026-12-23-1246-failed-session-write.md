@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1246
 spec: spec/2026-12-23-1246-failed-session-write.md
 tiers:
@@ -190,3 +190,9 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 4 findings
+- agy-plan r1 F1 the cached session is indexed and can raise KeyError => fixed (a32d524ef3)
+- agy-plan r1 F2 the job row is not undone when a disk copy was dropped => fixed (a32d524ef3)
+- agy-plan r1 F3 the contract tool hides that a retry can work => fixed (a32d524ef3)
+- agy-plan r1 F4 the new error is missing from __all__ => fixed (a32d524ef3)
