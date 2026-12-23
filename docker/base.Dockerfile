@@ -3,7 +3,7 @@
 # no cp315 wheel, so this stage builds one and the main Dockerfile installs it
 # from /opt/wheels (Factory#4000). CXXFLAGS: its vendored thrift headers miss
 # <cstdint> under GCC 16; drop the flag once upstream fixes the include.
-FROM cgr.dev/chainguard/python:latest-dev@sha256:4ce2a816a359b0fd231a23361edaa15284143d2209bfc3e85ea4fca8a4dfc8d5 AS ladybug-wheel
+FROM cgr.dev/chainguard/python:latest-dev@sha256:35930f6f77fed6f8510ebfd0634f50843368e65d4ee4695aff3330b29ef01bb9 AS ladybug-wheel
 USER root
 RUN apk add --no-cache cmake
 # The source archive is pinned by hash; to take a newer release, change the
@@ -14,7 +14,7 @@ RUN python3 -m venv /tmp/venv \
         --no-binary real-ladybug --require-hashes -w /wheels -r /tmp/ladybug.txt \
  && [ "$(ls /wheels/real_ladybug-*.whl | wc -l)" = 1 ]
 
-FROM cgr.dev/chainguard/python:latest-dev@sha256:4ce2a816a359b0fd231a23361edaa15284143d2209bfc3e85ea4fca8a4dfc8d5 AS runtime
+FROM cgr.dev/chainguard/python:latest-dev@sha256:35930f6f77fed6f8510ebfd0634f50843368e65d4ee4695aff3330b29ef01bb9 AS runtime
 LABEL org.opencontainers.image.source="https://github.com/olafkfreund/PFactory"
 
 USER root
