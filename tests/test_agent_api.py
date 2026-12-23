@@ -1,11 +1,12 @@
 """Tests for the agent-facing plan API (#2, Phase F).
 
-Exercises the service-backed callables in plan.agent_api that the MCP tools
-(mcp__pfactory__plan_*) and the HTTP routes both wrap.
+Exercises the service-backed callables in plan.agent_api. A run goes through
+PlanService.process here: the agent API has no call that runs one (#1244).
 """
 
 from __future__ import annotations
 
+import inspect
 import sys
 from pathlib import Path
 
@@ -34,7 +35,8 @@ def test_ingest_then_process_flow():
     sid = summary["session_id"]
     assert summary["board_state"] == "backlog"
 
-    processed = agent_api.plan_process(sid)
+    agent_api.SERVICE.process(sid)
+    processed = agent_api.plan_get(sid)
     assert "review" in processed
     assert processed["review"]["gates_passed"] in (True, False)
     # RFC-0014: the effort-free scoring verdict replaces the dev-day estimate.
@@ -70,11 +72,19 @@ def test_ingest_requires_exactly_one_source():
         agent_api.plan_ingest(text="x", path="/tmp/y.md")
 
 
+def test_no_ungranted_run():
+    """#1244: the agent API has no call that runs a plan without the row's grant."""
+    assert not hasattr(agent_api, "plan_process")
+    # The same run under another name. A text check: an alias of SERVICE passes it.
+    assert "SERVICE.process" not in inspect.getsource(agent_api)
+
+
 def test_approve_requires_passing_gates():
     # A plan that passes gates can be approved; the status reflects the approver.
     summary = agent_api.plan_ingest(text=_PLAN, title="Refund API 2", channel="agent")
     sid = summary["session_id"]
-    processed = agent_api.plan_process(sid)
+    agent_api.SERVICE.process(sid)
+    processed = agent_api.plan_get(sid)
     if processed["review"]["gates_passed"]:
         result = agent_api.plan_approve(sid, approver="olaf")
         assert result["approved_by"] == "olaf"
