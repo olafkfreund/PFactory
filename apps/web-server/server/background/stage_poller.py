@@ -43,6 +43,8 @@ def poll_active_issue_stages(
         if not isinstance(raw, dict):
             continue
         if owed or raw.get("stage_status") == "bootstrap_pending":
+            if session.rejected_text is not None:  # held back until its text changes (#1238)
+                continue
             try:
                 svc.bootstrap_issue_stage(session.session_id, owed_only=owed)
                 polled.append(session.session_id)

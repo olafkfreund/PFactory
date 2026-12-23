@@ -181,8 +181,10 @@ def _later(days: float) -> datetime:
     return datetime.now(UTC) + timedelta(days=days)
 
 
-def test_a_stale_ingested_session_is_discarded_and_leaves_queued():
+def test_a_stale_ingested_session_is_discarded_and_leaves_queued(monkeypatch):
     """MUTATION GUARD (#808): an abandoned ingested row stayed `queued` forever."""
+    # A real plan store has no job rows to match the fake one's (#1238).
+    monkeypatch.setattr("plan.service._resolve_session_store", lambda: None)
     store = _RecordingJobStore()
     svc = PlanService(job_store=store)
     sid = svc.ingest_text(_PROBE, title="loopback probe").session_id

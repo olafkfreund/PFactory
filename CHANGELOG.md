@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.9.12 — a replaced run writes nothing (2026-12-23)
+
+- **A run that another run replaced no longer writes the plan (#1238).** Its save is refused, and its setup opens no pull request.
+- **A rejected plan gets no draft pull request (#1238)** until its text changes and it is processed again. If that processing fails, it stays held back.
+- **Base image:** Chainguard Python refreshed (#1151).
+
 ## 0.9.11 — a plan cannot change under a run (2026-12-23)
 
 - **A plan no longer changes while a run or a live emit is working on it (#1234, #1230, #1223, #1209, #1205).** Re-gate, waive, access approval, approve, reject, discard and emit answer 409 during a run; outcome events are merged and the response says `recorded`; an emit that loses its lease stops; a refused stage setup is retried. A crashed emit, setup or poll can keep its job row for up to 30 minutes.
