@@ -272,11 +272,24 @@ def _post_with_readback(
         # required") → silent create-and-run fallback. (#517 PARR)
         _title = str(contract.get("feature") or spec_id or "task")[:120]
         _desc = "; ".join(contract.get("final_acceptance") or [])[:500] or _title
-        resp = http.post(
-            url,
-            params={"project_id": project_id, "title": _title, "description": _desc},
-            json={"plan": contract},
-        )
+        try:
+            resp = http.post(
+                url,
+                params={"project_id": project_id, "title": _title, "description": _desc},
+                json={"plan": contract},
+            )
+        except PostRefused:
+            if not correlation["task_id"]:
+                raise
+            # An earlier send made a task: report its id, outcome still unknown.
+            return {
+                **base_result,
+                "ok": False,
+                "outcome": "unknown",
+                "verified": False,
+                "correlation": dict(correlation),
+                "errors": ["Task creation outcome unknown; check the task before retrying"],
+            }
         body = _response_body(resp)
         task_id = _extract_task_id(body)
         correlation["task_id"] = task_id

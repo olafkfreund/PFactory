@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
 import os
 import re
@@ -155,6 +156,26 @@ class _LeasedHttp:
 
     def __getattr__(self, name: str) -> Any:  # ``get`` passes through, if there is one
         return getattr(self._http, name)
+
+
+class _LeasedProvider:
+    """A git provider whose issue writes each confirm the emit lease first (#1234)."""
+
+    _WRITES = frozenset({"remove_labels", "apply_labels", "add_comment"})
+
+    def __init__(self, provider: Any, confirm: Callable[[], None]) -> None:
+        self._provider, self._confirm = provider, confirm
+
+    def __getattr__(self, name: str) -> Any:
+        attr = getattr(self._provider, name)
+        if name not in self._WRITES:
+            return attr
+
+        async def write(*args: Any, **kwargs: Any) -> Any:
+            await asyncio.to_thread(self._confirm)
+            return await attr(*args, **kwargs)
+
+        return write
 
 
 class PlanSession(BaseModel):
@@ -1004,15 +1025,17 @@ class PlanService:
             row = store.get(session.session_id)
             if row is None:
                 return False
+            # Raw JSON: parsing would hide a field only a newer replica knows.
+            base_raw, stored_raw = json.loads(session._store_raw), json.loads(row[0])
             base = PlanSession.model_validate_json(session._store_raw)
             stored = PlanSession.model_validate_json(row[0])
         except Exception:  # noqa: BLE001 - report the conflict instead
             logger.warning("could not merge %s", session.session_id, exc_info=True)
             return False
-        rest = {"downstream"}
-        if session.downstream != base.downstream or stored.model_dump(
-            exclude=rest
-        ) != base.model_dump(exclude=rest):
+        base_raw.pop("downstream", None)
+        feedback = stored_raw.pop("downstream", None)
+        read = stored.downstream.model_dump(mode="json") if stored.downstream else None
+        if session.downstream != base.downstream or stored_raw != base_raw or feedback != read:
             return False
         session.downstream = stored.downstream
         session._store_raw, session._store_version = row
@@ -1935,8 +1958,13 @@ class PlanService:
         if session.source_artifacts is not None:
             raise ArtifactSessionError("artifact session: re-submit instead")
         setup = _SETUP_RUN.get()
-        if setup and setup[0] == session_id and _dropped(session, setup[1]):
-            self._mirror(session)  # dropped before the grant: free the row, change nothing
+        if (
+            setup
+            and setup[0] == session_id
+            # Dropped, or set up by another, before the grant: free the row, change nothing.
+            and (_dropped(session, setup[1]) or session.stage_state)
+        ):
+            self._mirror(session)
             return session
         session._run_base_tokens = session.usage.total_tokens  # ceiling is per run
         session.usage.route = ""  # a run names its own route; totals stay cumulative
@@ -2262,6 +2290,8 @@ class PlanService:
                 await asyncio.shield(release)
                 raise
             except SlotDenied:
+                if _SETUP_RUN.get() == (session_id, True):  # the poller's sweep must not wait
+                    raise EmitInProgressError(f"no free slot to set up {session_id!r}") from None
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, 1.0)  # bounded exponential backoff
         # The grant's stamp names this run; only it may move the row (#1223).
@@ -3075,14 +3105,13 @@ class PlanService:
                 "emit it again"
             )
 
-    def _still_leased(self, session_id: str) -> bool:
-        """False, and logged, when a handoff may no longer write to the provider."""
+    @contextmanager
+    def _leased_writes(self, session_id: str, provider: Any) -> Iterator[Any]:
+        """``provider`` for the handoff's issue writes: each needs the live lease (#1234)."""
         try:
-            self._confirm_emit_lease(session_id)
+            yield _LeasedProvider(provider, partial(self._confirm_emit_lease, session_id))
         except EmitInProgressError:
             logger.warning("emit lease lost: issue of %s left as it was", session_id)
-            return False
-        return True
 
     def emit(self, session_id: str, **kwargs: Any) -> PlanSession:
         """Emit the epic + children to GitHub; see :meth:`_emit`."""
@@ -3172,7 +3201,8 @@ class PlanService:
                 session = self.get(session_id)  # process() saved a newer CAS version
             held.enter_context(self._holding_row(session))  # no other run from here (#1223)
             session = self.get(session_id)
-            if _dropped(session, owed_only):  # rejected or discarded before the hold
+            # Rejected, discarded or published by another before the hold.
+            if _dropped(session, owed_only) or (session.stage_state or {}).get("pr_number"):
                 return session
             trusted_base = runner.run(provider.get_default_branch())
             if session.base_ref and session.base_ref != trusted_base:
@@ -3594,31 +3624,31 @@ class PlanService:
             result.status = "needs_human"
             result.stage_state = asdict(state)
             self._save(result)
-            if not self._still_leased(session_id):
-                return result
-            runner.run(sync_stage_label(provider, state.issue_number, "needs_human"))
-            if hasattr(provider, "add_comment"):
-                runner.run(
-                    provider.add_comment(
-                        str(state.issue_number),
-                        "Task creation outcome unknown; check AIFactory before retrying.",
+            with self._leased_writes(session_id, provider) as leased:
+                runner.run(sync_stage_label(leased, state.issue_number, "needs_human"))
+                if hasattr(leased, "add_comment"):
+                    runner.run(
+                        leased.add_comment(
+                            str(state.issue_number),
+                            "Task creation outcome unknown; check AIFactory before retrying.",
+                        )
                     )
-                )
             return result
         state.current_stage = "building" if contract_result.get("ok") else "approved"
         if state.current_stage == "building":
             state.stage_status = "approved"
         result.stage_state = asdict(state)
         self._save(result)
-        if state.current_stage == "building" and self._still_leased(session_id):
-            runner.run(sync_stage_label(provider, state.issue_number, "building"))
-            if hasattr(provider, "add_comment"):
-                runner.run(
-                    provider.add_comment(
-                        str(state.issue_number),
-                        f"Signed contract handed off as task {result.aifactory_task_id}.",
+        if state.current_stage == "building":
+            with self._leased_writes(session_id, provider) as leased:
+                runner.run(sync_stage_label(leased, state.issue_number, "building"))
+                if hasattr(leased, "add_comment"):
+                    runner.run(
+                        leased.add_comment(
+                            str(state.issue_number),
+                            f"Signed contract handed off as task {result.aifactory_task_id}.",
+                        )
                     )
-                )
         return result
 
     def _emit(

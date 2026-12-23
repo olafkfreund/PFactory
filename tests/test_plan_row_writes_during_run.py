@@ -1141,6 +1141,8 @@ def test_no_post_after_the_lease_lapses(shared, url, monkeypatch, mode):
 
     assert http.posts == 1
     assert out.contract_result["outcome"] == "unknown"
+    if mode == "readback":  # the id the first POST returned is not lost
+        assert out.contract_result["correlation"]["task_id"] == "t-1"
 
 
 def test_gh_create_in_flight_is_killed_before_the_lease_lapses(
@@ -1396,3 +1398,110 @@ def test_a_selected_sweep_respects_a_cleared_obligation(shared, published, monke
 
     assert published == []
     assert shared.get(sid).status == "processed"
+
+
+# ── #1234, first diff review ────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("when", ["before_grant", "after_run"])
+def test_a_setup_finished_by_another_is_not_published_again(
+    shared, store, published, monkeypatch, when
+):
+    sid = _staged(shared)
+    real = type(shared).process_async
+    runs: list[int] = []
+
+    def other_finishes():
+        _setup(shared, sid, stage_state=_stage_state())
+
+    async def around(session_id, **_kw):
+        if when == "before_grant":
+            await asyncio.to_thread(other_finishes)
+        result = await real(shared, session_id, external_runner=lambda _p, _e: runs.append(1) or [])
+        if when == "after_run":
+            await asyncio.to_thread(other_finishes)
+        return result
+
+    monkeypatch.setattr(shared, "process_async", around)
+
+    _boot(shared, sid)
+
+    assert published == []
+    assert shared.get(sid).stage_state == _stage_state()
+    assert store.get(sid)["lifecycle_state"] != "running"
+    if when == "before_grant":
+        assert runs == []
+
+
+@pytest.mark.parametrize("path", ["building", "needs_human"])
+@pytest.mark.parametrize("lapses_in", ["remove_labels", "apply_labels"])
+def test_every_handoff_write_needs_the_lease(shared, url, monkeypatch, path, lapses_in):
+    monkeypatch.setenv("AIFACTORY_TRUSTED_PLAN_KEY_PFACTORY", "test-key")
+    sid = _handoff_pending(shared)
+
+    def post(*_a, **_kw):
+        if path == "needs_human":
+            raise URLError("connection reset")
+        return {"taskId": "t-1"}
+
+    monkeypatch.setattr("plan.emit.http_transport._UrllibHttp", lambda: SimpleNamespace(post=post))
+    provider = _stage_provider()
+
+    async def lapse(*_a):
+        await asyncio.to_thread(_lapse, url, sid)
+
+    getattr(provider, lapses_in).side_effect = lapse
+
+    shared.poll_issue_stage(sid, provider=provider)
+
+    assert shared.get(sid).stage_state["current_stage"] == path
+    assert (
+        provider.remove_labels.await_count,
+        provider.apply_labels.await_count,
+        provider.add_comment.await_count,
+    ) == (1, int(lapses_in == "apply_labels"), 0)
+
+
+def test_a_poller_setup_does_not_wait_for_a_slot(shared, store, published, stages_on):
+    sid = _staged(shared)
+    busy = [f"busy-{n}" for n in range(4)]
+    for job in busy:
+        store.upsert(job, service_status="ingested")
+        assert store.try_start(job)["granted"]
+
+    def free() -> None:
+        for job in busy:
+            store.heartbeat(job, ttl_seconds=-1)
+        store.reclaim_expired()
+
+    sweep = threading.Thread(target=lambda: stages_on(shared), daemon=True)
+    sweep.start()
+    sweep.join(10)
+    waited = sweep.is_alive()
+    owed = shared.get(sid).bootstrap_owed
+    free()
+    sweep.join(20)
+
+    assert (waited, owed, published) == (False, True, [])
+    stages_on(shared)
+    assert published == ["processed"]
+
+
+@pytest.mark.parametrize("where", ["payload", "downstream"])
+def test_a_newer_replicas_field_is_not_merged_away(shared, where):
+    sid = _rejected(shared)
+    stale = shared.get(sid)
+    if where == "downstream":
+        assert shared.record_downstream(_event(shared, sid))
+    raw, version = shared._session_store.get(sid)
+    payload = json.loads(raw)
+    target = payload if where == "payload" else payload["downstream"]
+    target["from_a_newer_replica"] = 1
+    shared._session_store.upsert(
+        sid, payload=json.dumps(payload), seq=1, tenant_id="default", expected_version=version
+    )
+
+    with pytest.raises(StaleSessionError):
+        shared._save(stale)
+
+    assert "from_a_newer_replica" in shared._session_store.get(sid)[0]
