@@ -60,7 +60,7 @@ RUN mkdir -p apps/web-server/static \
 # digest as frontend-build, so both move together in one Dependabot bump.
 FROM docker.io/node:26-bookworm-slim@sha256:c8fedd782bcd1b68d8a7d1ed2577b5f820eba820871323f605292651ff11e3c6 AS node-runtime
 
-FROM ghcr.io/olafkfreund/pfactory-base:runtime-20261222-81974a1@sha256:b13e992337a7c3aec6c339bfabcf88c961a99c2b645998b4ea73649ffd7cdf7f AS runtime
+FROM ghcr.io/olafkfreund/pfactory-base:runtime-20261223-cbfbf24@sha256:99260bd9c60ccb0a376f9a2a15b41588a5bd54f8f2493df3a3ec84dc7d1bb809 AS runtime
 
 USER root
 
