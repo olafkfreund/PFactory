@@ -255,8 +255,9 @@ def _tool_get_task_contract(args: dict[str, Any]) -> dict[str, Any]:
         sess = SERVICE.emit_contract(sess.session_id, dry_run=True)
     except (EmitInProgressError, SessionStoreError, StaleSessionError) as exc:
         # A dry run takes no emit lease, but it holds the plan's row (#1230) and
-        # saves the session: a run may hold it, or another replica may have
-        # changed it first (#758), or the store took no write (#1246). Say so, so the caller knows a retry will work.
+        # saves the session: a run may hold it, another replica may have changed it
+        # first (#758), or the store took no write (#1246). Say so, so the caller
+        # knows a retry will work.
         raise _ToolError(str(exc)) from exc
     except Exception as exc:
         logger.exception(
