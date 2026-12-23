@@ -358,3 +358,9 @@ lone emit retry never reaches reclaim. The claim is corrected in spec section 3
 - codex r3 F4 the task id is lost when a read-back retry is refused => fixed (972fafc2)
 - codex r3 F5 the poller blocks its sweep while waiting for a slot => fixed (972fafc2)
 - codex r3 F6 a newer replica's unknown fields can be dropped => fixed (972fafc2)
+- codex r4: 5 findings
+- codex r4 F1 [blocker] the handoff lease is checked per call, not per gh attempt => rejected: each check renews the lease to its full 1800 s, and one call takes at most about 123 s (30 s rate-limit wait, 3 tries of 30 s, 3 s backoff; apps/backend/runners/github/gh_client.py:85, 142 and 176)
+- codex r4 F2 [blocker] a merge is refused when the stored row only gained known defaults => fixed (8b093bd4)
+- codex r4 F3 [blocker] a newer replica's field that was there at the read is deleted => fixed (8b093bd4)
+- codex r4 F4 labels or a comment stay undone after the lease lapses => rejected: the approved spec accepts it (spec/2026-12-23-1234-regate-lost-lease.md:135)
+- codex r4 F5 label removal swallows the lease refusal => fixed (8b093bd4)
