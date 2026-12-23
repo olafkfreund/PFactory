@@ -72,6 +72,7 @@ def svc(db) -> PlanService:
 
 
 def test_the_error_is_not_one_a_route_maps_to_4xx():
+    assert _Lost.__module__ == "plan.service"
     assert not issubclass(_Lost, (PlanServiceError, RuntimeError, ValueError))
 
 
@@ -228,6 +229,27 @@ def test_a_refused_edit_of_a_disk_copy_leaves_the_job_row(shared, store, monkeyp
     assert store.get(sid)["lifecycle_state"] == before
 
 
+@pytest.mark.parametrize(
+    "action",
+    [
+        lambda s, sid: s.discard(sid, actor="a", reason="r"),
+        lambda s, sid: s.reject(sid, approver="a", feedback="f"),
+        lambda s, sid: s.approve(sid, approver="a"),
+    ],
+    ids=["discard", "reject", "approve"],
+)
+def test_a_refused_decision_on_a_disk_copy_leaves_the_job_row(shared, store, monkeypatch, action):
+    sid = _processed(shared)
+    before = store.get(sid)["lifecycle_state"]
+    copy = shared._sessions[sid]
+    copy._store_version, copy._store_raw = None, None  # as loaded from the disk mirror
+    monkeypatch.setattr(shared._session_store, "get", _unreadable)
+    monkeypatch.setattr(shared._session_store, "upsert", _unreadable)
+    with pytest.raises(_Lost):
+        action(shared, sid)
+    assert store.get(sid)["lifecycle_state"] == before
+
+
 def test_a_handoff_that_cannot_be_stored_still_comments_and_names_the_task(shared, monkeypatch):
     monkeypatch.setattr(service, "_SAVE_RETRY_DELAYS", (0, 0), raising=False)
     monkeypatch.setenv("AIFACTORY_TRUSTED_PLAN_KEY_PFACTORY", "test-key")
@@ -344,7 +366,7 @@ def test_the_stale_sweep_goes_on_past_a_lost_discard(svc, db):
 
 def test_the_app_answers_503(monkeypatch):
     monkeypatch.delenv("DATABASE_URL", raising=False)
-    from server.main import create_app
+    from server.main import create_app  # noqa: PLC0415
 
     handler = create_app().exception_handlers[_Lost]
     response = asyncio.run(handler(None, _Lost("the plan could not be saved; retry")))
@@ -352,7 +374,7 @@ def test_the_app_answers_503(monkeypatch):
 
 
 def test_the_contract_tool_says_that_a_retry_can_work(monkeypatch):
-    from server.routes import mcp_rpc
+    from server.routes import mcp_rpc  # noqa: PLC0415
 
     def emit_contract(*_a, **_kw):
         raise _Lost("the plan could not be saved; retry")
@@ -363,3 +385,12 @@ def test_the_contract_tool_says_that_a_retry_can_work(monkeypatch):
     monkeypatch.setattr(service, "SERVICE", fake, raising=False)
     with pytest.raises(mcp_rpc._ToolError, match="retry"):
         mcp_rpc._tool_get_task_contract({})
+
+
+def test_an_intake_waits_between_tries_for_a_claim(svc, db, monkeypatch):
+    waits: list[float] = []
+    monkeypatch.setattr(service.time, "sleep", waits.append)
+    monkeypatch.setattr(db, "acquire_emit_lease", lambda *_a, **_kw: False)
+    with pytest.raises(service.EmitInProgressError):
+        svc.ingest_from_issue(_PLAN, title="Refund API", repo="o/r", issue_number=1)
+    assert len(waits) == 39 and min(waits) > 0

@@ -1434,7 +1434,7 @@ class PlanService:
                         raise EmitInProgressError(
                             f"an issue intake for {repo}#{issue_number} is already running"
                         )
-                        time.sleep(0.025)
+                    time.sleep(0.025)
             try:
                 existing = self.find_active_issue_session(tenant, prov, repo, issue_number)
                 if existing is not None:
@@ -1872,8 +1872,12 @@ class PlanService:
         stop = _start_row_renewal(store, sid, stamp, lease_heartbeat_interval())
         token = _RUN_GRANT.set((sid, stamp))
         held = _HELD_ROW.set(sid)
+        before, lost = session.status, False
         try:
             yield
+        except SessionStoreError:
+            lost = True
+            raise
         finally:
             stop.set()
             _HELD_ROW.reset(held)
@@ -1881,7 +1885,8 @@ class PlanService:
                 try:
                     shown = self.get(sid)
                 except PlanServiceError:  # deleted elsewhere: end the row anyway
-                    shown = session
+                    # or a disk copy whose change was refused: show what it was before
+                    shown = session.model_copy(update={"status": before}) if lost else session
                 if shown.status in _TRANSIENT:  # writing it would keep the row running
                     shown = shown.model_copy(update={"status": "failed"})
                 self._mirror(shown)
