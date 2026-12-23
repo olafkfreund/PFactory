@@ -1,10 +1,9 @@
 """Agent-facing plan API — the MCP/tool surface other hosts drive (#2, Phase F).
 
 These are thin, framework-agnostic callables over the shared
-:data:`plan.service.SERVICE` singleton, returning JSON-serialisable dicts. They
-are what the MCP tools (``mcp__pfactory__plan_*``) wrap and what the HTTP routes
-(`/api/plan/sessions/*`) mirror — so Claude Code, Antigravity, and Codex/Copilot
-can hand a plan to PFactory and track it, over MCP or plain HTTP.
+:data:`plan.service.SERVICE` singleton, returning JSON-serialisable dicts. The
+MCP tools (``mcp__pfactory__plan_*``) do not call them: they use the HTTP routes
+(`/api/plan/sessions/*`) since #694, so that a run is admitted before it starts.
 
 Handoff arrives on the ``agent`` source channel. Everything here is read/compute
 only — no GitHub/AIFactory side-effects (those stay behind the human-approved
@@ -55,12 +54,6 @@ def plan_ingest(
             template=template,
         )
     return session.summary()
-
-
-def plan_process(session_id: str) -> dict:
-    """Run the full pipeline for a session; return the summary + review gist."""
-    session = SERVICE.process(session_id)
-    return _with_review(session)
 
 
 def plan_status(session_id: str) -> dict:
@@ -212,6 +205,5 @@ __all__ = [
     "plan_get",
     "plan_ingest",
     "plan_list",
-    "plan_process",
     "plan_status",
 ]
