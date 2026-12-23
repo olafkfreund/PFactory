@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1234
 intent: intent/2026-12-23-1234-regate-lost-lease.md
 ---
