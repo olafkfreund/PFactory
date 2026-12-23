@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1244
 tiers:
   1: "light — removes one unused function and updates its two test calls"
@@ -101,3 +101,6 @@ Revert the merge commit. No data or schema change.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 1 finding
+- agy-plan r1 F1 the caller search misses a direct import of the function => fixed (ca0b6522)
