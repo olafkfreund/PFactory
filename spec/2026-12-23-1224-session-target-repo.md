@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1224
 intent: intent/2026-12-23-1224-session-target-repo.md
 ---
