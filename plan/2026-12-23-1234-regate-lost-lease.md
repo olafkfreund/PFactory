@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1234
 spec: spec/2026-12-23-1234-regate-lost-lease.md
 tiers:
