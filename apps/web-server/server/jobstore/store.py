@@ -45,7 +45,10 @@ from sqlalchemy import (
     bindparam,
     case,
     delete as sa_delete,
+    exists,
     func,
+    inspect,
+    or_,
     select,
     text,
     update,
@@ -67,6 +70,7 @@ from .lifecycle import (
     lifecycle_state_for,
 )
 from .models import JOB_STATE_SCHEMA_VERSION, JobState
+from .plan_session_models import PlanSessionRow
 
 logger = logging.getLogger(__name__)
 
@@ -194,6 +198,7 @@ class JobStateStore:
             # stale connection after an idle period.
             self._engine = self._run(self._make_engine_coro(self._url))
         self._sessionmaker = async_sessionmaker(self._engine, expire_on_commit=False)
+        self._emit_leases_exist = False  # learned at the first reclaim that sees them
 
     @staticmethod
     async def _make_engine_coro(url: str) -> AsyncEngine:
@@ -358,6 +363,7 @@ class JobStateStore:
         result: dict[str, Any] | None = None,
         error: str | None = None,
         holder: str | None = None,
+        emit_owner: str | None = None,
     ) -> bool:
         """Write (or create) a job's row unless someone else's grant holds it (#1209, #1223).
 
@@ -389,10 +395,19 @@ class JobStateStore:
             "tenant_id": tenant_id,
         }
         values |= {k: v for k, v in optional.items() if v is not None}
-        return bool(self._run(self._mirror_unless_running_async(job_id, values, only_over, holder)))
+        return bool(
+            self._run(
+                self._mirror_unless_running_async(job_id, values, only_over, holder, emit_owner)
+            )
+        )
 
     async def _mirror_unless_running_async(
-        self, job_id: str, values: dict[str, Any], only_over: str | None, holder: str | None
+        self,
+        job_id: str,
+        values: dict[str, Any],
+        only_over: str | None,
+        holder: str | None,
+        emit_owner: str | None,
     ) -> bool:
         free = JobState.lifecycle_state != "running"
         owned = and_(
@@ -413,7 +428,7 @@ class JobStateStore:
         for _ in range(3):
             try:
                 async with self._sessionmaker() as session, session.begin():
-                    await self._reclaim_on(session)
+                    await self._reclaim_on(session, emit_owner)
                     res = await session.execute(
                         update(JobState)
                         .where(*where)
@@ -548,7 +563,7 @@ class JobStateStore:
             )
             return _rowcount(res) > 0
 
-    def reclaim_expired(self) -> int:
+    def reclaim_expired(self, *, emit_owner: str | None = None) -> int:
         """Reclaim every ``running`` row whose lease has expired; return the count.
 
         This is the crash-safety path: a SIGKILL/OOM/eviction runs no cleanup
@@ -563,14 +578,51 @@ class JobStateStore:
         — no read-then-write. Two replicas reclaiming the same row serialise on
         the row lock, and the loser's predicate no longer matches (the state is
         already ``failed``), so it reclaims 0 rows. Idempotent by the same rule.
+
+        A row whose plan session has a live emit lease is left alone, unless that
+        lease is the caller's ``emit_owner`` (#1234).
         """
-        return self._run(self._reclaim_expired_async())
+        return self._run(self._reclaim_expired_async(emit_owner))
 
-    async def _reclaim_expired_async(self) -> int:
+    async def _reclaim_expired_async(self, emit_owner: str | None) -> int:
         async with self._sessionmaker() as session, session.begin():
-            return await self._reclaim_on(session)
+            return await self._reclaim_on(session, emit_owner)
 
-    async def _reclaim_on(self, session: AsyncSession) -> int:
+    async def _no_live_emit(self, session: AsyncSession, emit_owner: str | None) -> list[Any]:
+        """The reclaim condition that spares a live emit's row (#1234).
+
+        Empty where ``plan_sessions`` has no lease columns: reclaim as before.
+        "Live" is ``>= now``, the boundary ``renew_emit_lease`` accepts. With no
+        ``emit_owner`` every live lease counts: an unknown holder is never own.
+        """
+        if not self._emit_leases_exist:
+
+            def _look(conn: Any) -> bool:
+                found = inspect(conn)
+                table = PlanSessionRow.__tablename__
+                return found.has_table(table) and any(
+                    c["name"] == "emit_lease_until" for c in found.get_columns(table)
+                )
+
+            conn = await session.connection()
+            self._emit_leases_exist = await conn.run_sync(_look)
+            if not self._emit_leases_exist:
+                return []
+        now = func.now() if self._engine.dialect.name == "postgresql" else func.datetime("now")
+        live = [
+            PlanSessionRow.session_id == JobState.job_id,
+            PlanSessionRow.emit_lease_until >= now,
+        ]
+        if emit_owner:
+            live.append(
+                or_(
+                    PlanSessionRow.emit_lease_owner.is_(None),
+                    PlanSessionRow.emit_lease_owner != emit_owner,
+                )
+            )
+        return [~exists().where(*live)]
+
+    async def _reclaim_on(self, session: AsyncSession, emit_owner: str | None = None) -> int:
         """The reclaim UPDATE on an existing session/transaction.
 
         Shared by the public :meth:`reclaim_expired` and :meth:`try_start` (which
@@ -583,6 +635,7 @@ class JobStateStore:
                 JobState.lifecycle_state == "running",
                 JobState.lease_expires_at.is_not(None),
                 JobState.lease_expires_at < now,
+                *await self._no_live_emit(session, emit_owner),
             )
             .values(
                 lifecycle_state="failed",
@@ -711,7 +764,9 @@ class JobStateStore:
 
     # ── admission: grant a concurrency slot under a row lock ─────────────
 
-    def try_start(self, job_id: str, *, capped: bool = True) -> dict[str, Any]:
+    def try_start(
+        self, job_id: str, *, capped: bool = True, emit_owner: str | None = None
+    ) -> dict[str, Any]:
         """Atomically grant a concurrency slot for ``job_id`` -> ``running``.
 
         In ONE transaction, serialised against every other replica granting a
@@ -735,7 +790,7 @@ class JobStateStore:
         when this call acquired the slot. ``capped=False`` skips the cap count:
         for holding a row while a person's action is applied (#1223).
         """
-        return self._run(self._try_start_async(job_id, capped))
+        return self._run(self._try_start_async(job_id, capped, emit_owner))
 
     async def _acquire_admission_lock(self, session: AsyncSession) -> None:
         """Serialise the admission critical section across replicas.
@@ -753,7 +808,9 @@ class JobStateStore:
                 )
             )
 
-    async def _try_start_async(self, job_id: str, capped: bool) -> dict[str, Any]:
+    async def _try_start_async(
+        self, job_id: str, capped: bool, emit_owner: str | None
+    ) -> dict[str, Any]:
         async with self._sessionmaker() as session, session.begin():
             # Enter the admission critical section (deadlock-free gate).
             await self._acquire_admission_lock(session)
@@ -767,7 +824,7 @@ class JobStateStore:
             # a periodic sweeper only if a stale `running` row ever needs to
             # be cleared for something other than admission (e.g. a portal
             # view), which nothing needs today.
-            await self._reclaim_on(session)
+            await self._reclaim_on(session, emit_owner)
 
             # Lock just THIS job's row so two grants of the same job_id
             # serialise (idempotency) — a single row, so no ordering issue.

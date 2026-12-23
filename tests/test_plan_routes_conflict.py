@@ -69,6 +69,7 @@ def _call(route: str):
         "emit_contract": lambda: pp.emit_contract(
             sid, pp.EmitContractBody(dry_run=False), _Request(), None
         ),
+        "re_gate": lambda: pp.re_gate(sid, _Request(), None),
         "approve": lambda: pp.approve(sid, pp.ApproveBody(approver="a"), _Request(), None),
         "discard": lambda: pp.discard(sid, pp.DiscardBody(actor="a", reason="r"), _Request(), None),
         "reject": lambda: pp.reject(
@@ -363,7 +364,9 @@ def test_grant_after_the_edit_is_saved_says_so(monkeypatch, route):
     assert not runs
 
 
-@pytest.mark.parametrize("route", ["approve", "reject", "discard", "waive", "approve_access"])
+@pytest.mark.parametrize(
+    "route", ["approve", "reject", "discard", "waive", "approve_access", "re_gate"]
+)
 def test_an_action_during_a_run_is_409(monkeypatch, route):
     exc = pp.EmitInProgressError("a run holds the row")
     assert _status(monkeypatch, route, exc) == 409

@@ -577,9 +577,7 @@ def _set_service_status(sqlite_url: str, job_id: str, service_status: str) -> No
     asyncio.run(_go())
 
 
-def test_leaseless_running_row_with_terminal_status_is_reclaimed(
-    make_store, sqlite_url
-):
+def test_leaseless_running_row_with_terminal_status_is_reclaimed(make_store, sqlite_url):
     """The 43-slot leak: terminal work still holding `running`, with no lease."""
     store = make_store()
     store.upsert("leaked", service_status="ingested")
@@ -594,9 +592,7 @@ def test_leaseless_running_row_with_terminal_status_is_reclaimed(
     assert store.running_count() == 0  # slot returned
 
 
-def test_leaseless_running_row_with_live_status_is_left_alone(
-    make_store, sqlite_url
-):
+def test_leaseless_running_row_with_live_status_is_left_alone(make_store, sqlite_url):
     """Fail-closed. `processing` is not terminal, so the missing lease alone
     must not reclaim -- this is the row that is mid-try_start, and killing it
     would end a running plan."""
@@ -609,9 +605,7 @@ def test_leaseless_running_row_with_live_status_is_left_alone(
     assert store.running_count() == 1
 
 
-def test_leaseless_running_row_with_unknown_status_is_left_alone(
-    make_store, sqlite_url
-):
+def test_leaseless_running_row_with_unknown_status_is_left_alone(make_store, sqlite_url):
     """Fail-closed on a status we cannot classify.
 
     An unknown status maps to `running` by the taxonomy fallback, so it is
@@ -884,3 +878,25 @@ def test_stale_edit_rollback_leaves_a_newer_status_alone(make_store, monkeypatch
     with pytest.raises(StaleSessionError):
         svc.update_plan(sid, title="After")
     assert store.get(sid)["service_status"] == "failed"
+
+
+def test_admission_and_reclaim_work_without_plan_sessions(sqlite_url):
+    """#1234: the lease condition is added only where the lease columns exist."""
+
+    async def _jobs_only() -> None:
+        from sqlalchemy.ext.asyncio import create_async_engine
+
+        eng = create_async_engine(sqlite_url)
+        async with eng.begin() as conn:
+            await conn.run_sync(JobState.__table__.create)
+        await eng.dispose()
+
+    asyncio.run(_jobs_only())
+    store = JobStateStore(database_url=sqlite_url)
+    try:
+        store.upsert("plan-1", service_status="ingested")
+        assert store.try_start("plan-1")["granted"]
+        store.heartbeat("plan-1", ttl_seconds=-1)
+        assert store.reclaim_expired() == 1
+    finally:
+        store.close()

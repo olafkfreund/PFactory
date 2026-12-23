@@ -86,17 +86,18 @@ def test_successive_writes_of_one_copy_advance_the_version():
     assert store.rows[sid][1] == before + 2
 
 
-def test_a_session_listed_without_a_version_learns_it_before_writing():
+def test_a_session_listed_without_a_version_never_overwrites():
     store = FakeSessionStore()
     a = PlanService(session_store=store)
     sid = a.ingest_text(_PLAN, title="Refund API").session_id
     b = PlanService(session_store=store)
     listed = b._all_sessions()[0]
-    before = store.rows[sid][1]
+    before = store.rows[sid]
 
-    b._save(listed)
+    with pytest.raises(StaleSessionError):
+        b._save(listed)
 
-    assert store.rows[sid][1] == before + 1
+    assert store.rows[sid] == before
 
 
 def test_other_store_errors_are_still_swallowed(caplog):

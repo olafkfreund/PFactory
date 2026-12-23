@@ -356,6 +356,24 @@ def _attach_pubkey_signature(contract: dict[str, Any]) -> None:
         logger.warning("Ed25519 contract signing skipped: %s", type(exc).__name__)
 
 
+class PostRefused(RuntimeError):  # noqa: N818 - a refusal, caught only by emit
+    """The caller refused a send; ``sent`` says whether an earlier one had left."""
+
+    def __init__(self, *, sent: bool) -> None:
+        super().__init__("send refused")
+        self.sent = sent
+
+
+def _refused_after_send(url: str) -> dict[str, Any]:
+    return {
+        "ok": False,
+        "dry_run": False,
+        "endpoint": url,
+        "outcome": "unknown",
+        "errors": ["Task creation outcome unknown; check AIFactory for the task before retrying"],
+    }
+
+
 def emit_contract(  # noqa: PLR0911, PLR0912 - validation, dry-run, and fallback exit independently
     plan: NormalizedPlan,
     epic: EpicPlan,
@@ -466,6 +484,10 @@ def emit_contract(  # noqa: PLR0911, PLR0912 - validation, dry-run, and fallback
             signed=signed,
             max_retries=max_retries,
         )
+    except PostRefused as exc:
+        if not exc.sent:
+            raise
+        return _refused_after_send(url)
     except Exception as exc:
         # Fast-path unavailable; the legacy fallback is explicitly opt-in.
         # Factory#718: `exc` is whatever `_post_with_readback`'s transport call
@@ -532,6 +554,10 @@ def emit_contract(  # noqa: PLR0911, PLR0912 - validation, dry-run, and fallback
                 http=http,
                 dry_run=False,
             )
+        except PostRefused as refused:
+            if not refused.sent:
+                raise
+            return _refused_after_send(url)
         except Exception as fb_exc:  # noqa: BLE001 - the handoff must never 500
             logger.warning(
                 "emit_contract create-and-run fallback also failed for spec_id=%s: %s",

@@ -24,6 +24,7 @@ from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from contextvars import ContextVar
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any, Protocol, cast
 from uuid import uuid4
@@ -46,6 +47,7 @@ from plan.decompose.planner import decompose
 from plan.detect.migration_classifier import classify_migration
 from plan.detect.source_inspector import inspect_source
 from plan.detect.target_classifier import apply as detect_apply, classify_plan
+from plan.emit.contract_emit import PostRefused
 from plan.emit.contract_sync import ContractSyncState, SyncError, fold_event
 from plan.emit.signing import _canonical
 from plan.enrich.sources import deployment_sources, register_builtin_sources
@@ -116,6 +118,43 @@ __all__ = [
 _RUN_GRANT: ContextVar[tuple[str, str] | None] = ContextVar("plan_run_grant", default=None)
 # While an action or a stage step holds a row, saves skip it: leaving the hold writes it once.
 _HELD_ROW: ContextVar[str | None] = ContextVar("plan_held_row", default=None)
+# The emit lease this context holds, as (session_id, owner) (#1234).
+_EMIT_LEASE: ContextVar[tuple[str, str] | None] = ContextVar("plan_emit_lease", default=None)
+# Set around a stage setup's first run, as (session_id, owed_only) (#1234).
+_SETUP_RUN: ContextVar[tuple[str, bool] | None] = ContextVar("plan_setup_run", default=None)
+
+
+def _own_lease() -> dict[str, str]:
+    """``emit_owner`` for a job-store call; empty when this context leases nothing."""
+    held = _EMIT_LEASE.get()
+    return {"emit_owner": held[1]} if held else {}
+
+
+def _dropped(session: PlanSession, owed_only: bool) -> bool:
+    """True when a stage setup must not go on for ``session`` (#1234)."""
+    return bool(
+        session.discard
+        or session.status in {"discarded", "rejected"}
+        or (owed_only and not session.stage_state and not session.bootstrap_owed)
+    )
+
+
+class _LeasedHttp:
+    """The handoff transport: every POST confirms the emit lease first (#1234)."""
+
+    def __init__(self, http: Any, confirm: Callable[[], None]) -> None:
+        self._http, self._confirm, self._sent = http, confirm, False
+
+    def post(self, *args: Any, **kwargs: Any) -> Any:
+        try:
+            self._confirm()
+        except EmitInProgressError as exc:
+            raise PostRefused(sent=self._sent) from exc
+        self._sent = True
+        return self._http.post(*args, **kwargs)
+
+    def __getattr__(self, name: str) -> Any:  # ``get`` passes through, if there is one
+        return getattr(self._http, name)
 
 
 class PlanSession(BaseModel):
@@ -144,6 +183,8 @@ class PlanSession(BaseModel):
     project_id: str | None = None
     stage_state: dict[str, Any] | None = None
     issue_stage_requested: bool = False
+    # The first stage setup is still to be done: the poller retries it (#1234).
+    bootstrap_owed: bool = False
     # The repo the epic was emitted to (#1775). Kept apart from `repo`, the
     # analysed target, because the two can differ and the emitted-epic key must
     # name the repo the epic issue actually lives in.
@@ -218,6 +259,8 @@ class PlanSession(BaseModel):
     # of one session in the same process (a long process() and a human's
     # approve) must not be able to overwrite each other either.
     _store_version: int | None = PrivateAttr(default=None)
+    # The payload that version was read or written as: the base of a merge (#1234).
+    _store_raw: str | None = PrivateAttr(default=None)
     # ``usage`` is cumulative across re-runs (cost reporting); the ceiling bounds
     # one ``process()`` run, so it counts from the total seen when that run began.
     _run_base_tokens: int = PrivateAttr(default=0)
@@ -916,20 +959,18 @@ class PlanService:
             return
         sid = session.session_id
         try:
-            expected = session._store_version
-            if expected is None:
-                # ponytail: a listed copy has no version, so learn it now. A
-                # write landing between this read and the upsert is lost; only
-                # the store-down fallback in get() writes such a copy.
-                row = store.get(sid)
-                expected = row[1] if row is not None else 0
-            version = store.upsert(
-                sid,
-                payload=session.model_dump_json(),
-                seq=_seq_of(sid),
-                tenant_id=session.tenant_id,
-                expected_version=expected,
-            )
+            for attempt in reversed(range(4)):  # one write, then up to three merges
+                payload = session.model_dump_json()
+                version = store.upsert(
+                    sid,
+                    payload=payload,
+                    seq=_seq_of(sid),
+                    tenant_id=session.tenant_id,
+                    # No version (a listed copy) only ever inserts (#1234).
+                    expected_version=session._store_version or 0,
+                )
+                if version is not None or not attempt or not self._adopt_feedback(store, session):
+                    break
         except Exception as exc:  # noqa: BLE001 — a DB hiccup must not fail the request
             logger.warning("shared plan-session write failed for %s: %s", sid, exc)
             return
@@ -948,6 +989,34 @@ class PlanService:
                 f"session {sid!r} was changed by another replica; reload and retry"
             )
         session._store_version = version
+        session._store_raw = payload
+
+    @staticmethod
+    def _adopt_feedback(store: SessionStore, session: PlanSession) -> bool:
+        """Take the stored ``downstream`` when only a callback moved the row (#1234).
+
+        True when ``session`` may be written again. Never for a copy that changed
+        ``downstream`` itself, or when anything else differs from what it read.
+        """
+        if session._store_raw is None:
+            return False
+        try:
+            row = store.get(session.session_id)
+            if row is None:
+                return False
+            base = PlanSession.model_validate_json(session._store_raw)
+            stored = PlanSession.model_validate_json(row[0])
+        except Exception:  # noqa: BLE001 - report the conflict instead
+            logger.warning("could not merge %s", session.session_id, exc_info=True)
+            return False
+        rest = {"downstream"}
+        if session.downstream != base.downstream or stored.model_dump(
+            exclude=rest
+        ) != base.model_dump(exclude=rest):
+            return False
+        session.downstream = stored.downstream
+        session._store_raw, session._store_version = row
+        return True
 
     @staticmethod
     def _insert_new(store: SessionStore, session: PlanSession) -> None:
@@ -965,6 +1034,7 @@ class PlanService:
         )
         if version is not None:
             session._store_version = version
+            session._store_raw = session.model_dump_json()
 
     def _import_sessions_into_store(self) -> None:
         """One-shot: copy sessions already on disk into the shared store (#755).
@@ -1099,6 +1169,7 @@ class PlanService:
         session.origin_issue_number = origin_issue_number
         if origin_issue_number is not None:
             session.correlation_key = correlation_key_for(session)
+        session.bootstrap_owed = issue_stage_requested  # only with the whole intake (#1234)
         self._save(session)
         return session
 
@@ -1594,6 +1665,7 @@ class PlanService:
             logger.warning("unreadable stored plan session %s: %s", session_id, exc)
             return None
         session._store_version = version
+        session._store_raw = raw
         with self._store_lock:
             self._sessions[session.session_id] = session
         return session
@@ -1646,7 +1718,11 @@ class PlanService:
         if _HELD_ROW.get() == sid:  # already held further up
             yield
             return
-        busy = f"session {sid!r} is being processed; retry when the run ends"
+        busy = (
+            f"session {sid!r} is held by a run; retry when it ends. If that run's server "
+            "stopped, the hold is released after its lease expires, the next time any "
+            "plan is processed"
+        )
         store = cast(Any, self._job_store)
         if store is None:
             self.refuse_unseen(f"session {sid!r}")
@@ -1659,9 +1735,9 @@ class PlanService:
             # over from a crashed run is not one a holderless write may carry.
             status = "ingested" if session.status in _TRANSIENT else session.status
             free = store.mirror_unless_running(
-                sid, service_status=status, tenant_id=session.tenant_id
+                sid, service_status=status, tenant_id=session.tenant_id, **_own_lease()
             )
-            grant = store.try_start(sid, capped=False) if free else None
+            grant = store.try_start(sid, capped=False, **_own_lease()) if free else None
         except Exception as exc:  # noqa: BLE001 - fail closed
             logger.warning("could not hold the row of %s: %s", sid, exc)
             raise EmitInProgressError(
@@ -1858,6 +1934,10 @@ class PlanService:
         session = self.get(session_id)
         if session.source_artifacts is not None:
             raise ArtifactSessionError("artifact session: re-submit instead")
+        setup = _SETUP_RUN.get()
+        if setup and setup[0] == session_id and _dropped(session, setup[1]):
+            self._mirror(session)  # dropped before the grant: free the row, change nothing
+            return session
         session._run_base_tokens = session.usage.total_tokens  # ceiling is per run
         session.usage.route = ""  # a run names its own route; totals stay cumulative
         # Transient sub-states so a background-run session animates on the board:
@@ -1937,7 +2017,7 @@ class PlanService:
             return
         try:
             store = cast(Any, self._job_store)
-            store.reclaim_expired()
+            store.reclaim_expired(**_own_lease())
             row = store.get(session_id)
         except Exception as exc:  # noqa: BLE001 - best effort, the writes stay conditional
             logger.warning("could not read the durable row of %s: %s", session_id, exc)
@@ -2157,7 +2237,9 @@ class PlanService:
         store = cast(Any, self._job_store)
         delay = 0.05
         while True:
-            grant = asyncio.ensure_future(asyncio.to_thread(store.try_start, session_id))
+            grant = asyncio.ensure_future(
+                asyncio.to_thread(store.try_start, session_id, **_own_lease())
+            )
             try:
                 # Grant happens in a worker thread (the store's sync API drives
                 # its own loop via asyncio.run; calling it on the event loop
@@ -2641,9 +2723,11 @@ class PlanService:
         review state, no waiver on the audit trail.
         """
         session = self.get(session_id)
-        if session.review is None or session.epic is None:
-            raise PlanServiceError("process the plan before re-running the readiness gate")
-        return self._refresh_readiness(session)
+        self._refuse_before_bootstrap(session)
+        with self._holding_row(session):
+            if session.review is None or session.epic is None:
+                raise PlanServiceError("process the plan before re-running the readiness gate")
+            return self._refresh_readiness(session)
 
     def approve(  # noqa: PLR0913 - provider review provenance travels with approval
         self,
@@ -2731,6 +2815,7 @@ class PlanService:
                 raise PlanServiceError("process the plan before rejecting")
             reject_review(session.review, session.plan, approver=approver, feedback=feedback)
             session.status = "rejected"
+            session.bootstrap_owed = False
             # Terminal too: emit the completion event with a synthetic key (no issue#).
             session.correlation_key = correlation_key_for(session)
             self._save(session)
@@ -2777,6 +2862,7 @@ class PlanService:
             # and lose the only interesting part of the record.
             from_status = session.status
             session.status = "discarded"
+            session.bootstrap_owed = False
             session.discard = {
                 "actor": actor,
                 "reason": reason,
@@ -2951,17 +3037,52 @@ class PlanService:
                 raise PlanServiceError(f"unknown session '{session_id}'")
             if not acquired:
                 raise EmitInProgressError(
-                    f"an emit of session {session_id!r} is already running on another replica"
+                    f"an emit of session {session_id!r} is already running on another replica; "
+                    "if that replica stopped, retry after its lease expires (30 minutes by "
+                    "default)"
                 )
+            token = _EMIT_LEASE.set((session_id, owner))
             try:
                 yield
             finally:
+                _EMIT_LEASE.reset(token)
                 try:
                     store.release_emit_lease(session_id, owner)
                 except Exception as exc:  # noqa: BLE001 — the TTL frees it
                     logger.warning("emit lease for %s was not released: %s", session_id, exc)
         finally:
             lock.release()
+
+    def _confirm_emit_lease(self, session_id: str) -> None:
+        """Renew the live emit's lease before sending; refuse once it is gone (#1234).
+
+        No lease here (dry run, no shared store): nothing to check.
+        """
+        held = _EMIT_LEASE.get()
+        if held is None or held[0] != session_id:
+            return
+        try:
+            kept = cast(Any, self._session_store).renew_emit_lease(
+                session_id, held[1], _emit_lease_ttl()
+            )
+        except Exception:  # noqa: BLE001 - fail closed
+            logger.warning("could not renew the emit lease of %s", session_id, exc_info=True)
+            kept = False
+        if not kept:
+            # No retry marker of the emitter in this text: the create must not be retried.
+            raise EmitInProgressError(
+                f"lost the emit lease of session {session_id!r}; nothing more was sent, "
+                "emit it again"
+            )
+
+    def _still_leased(self, session_id: str) -> bool:
+        """False, and logged, when a handoff may no longer write to the provider."""
+        try:
+            self._confirm_emit_lease(session_id)
+        except EmitInProgressError:
+            logger.warning("emit lease lost: issue of %s left as it was", session_id)
+            return False
+        return True
 
     def emit(self, session_id: str, **kwargs: Any) -> PlanSession:
         """Emit the epic + children to GitHub; see :meth:`_emit`."""
@@ -2995,8 +3116,30 @@ class PlanService:
             with self._holding_row(first):
                 return self._emit_contract(session_id, **kwargs)
 
-    def bootstrap_issue_stage(self, session_id: str, *, provider: Any = None) -> PlanSession:
-        """Process an issue and open its intent draft PR once."""
+    def bootstrap_issue_stage(
+        self, session_id: str, *, provider: Any = None, owed_only: bool = False
+    ) -> PlanSession:
+        """Process an issue and open its intent draft PR once.
+
+        A busy refusal leaves ``bootstrap_owed`` for the poller; any other failure
+        before ``stage_state`` clears it, so a broken setup cannot loop (#1234).
+        ``owed_only`` (the poller's first setup) goes on only while it is owed.
+        """
+        try:
+            return self._bootstrap_issue_stage(session_id, provider=provider, owed_only=owed_only)
+        except (EmitInProgressError, StaleSessionError):
+            raise
+        except Exception:
+            with suppress(PlanServiceError):
+                session = self.get(session_id)
+                if session.bootstrap_owed and not session.stage_state:
+                    session.bootstrap_owed = False
+                    self._save(session)
+            raise
+
+    def _bootstrap_issue_stage(
+        self, session_id: str, *, provider: Any, owed_only: bool
+    ) -> PlanSession:
         from plan.stage_machine import bootstrap_intent_pr, load_stage_policy  # noqa: PLC0415
         from runners.github.providers.factory import get_provider  # noqa: PLC0415
 
@@ -3008,15 +3151,29 @@ class PlanService:
             session = self.get(session_id)
             if not session.issue_stage_requested and not session.stage_state:
                 raise PlanServiceError("issue staging was not selected at intake")
+            if _dropped(session, owed_only):
+                return session
             if session.stage_state and session.stage_state.get("pr_number"):
                 return session
             if not session.repo or session.origin_issue_number is None:
                 raise PlanServiceError("issue stage requires a repository and issue number")
             provider = provider or get_provider(session.provider, session.repo)
+
+            async def first_run() -> None:
+                # Set inside the coroutine: the runner keeps the context it was entered with.
+                token = _SETUP_RUN.set((session_id, owed_only))
+                try:
+                    await self.process_async(session_id)
+                finally:
+                    _SETUP_RUN.reset(token)
+
             if not session.stage_state:
-                runner.run(self.process_async(session_id))
+                runner.run(first_run())
                 session = self.get(session_id)  # process() saved a newer CAS version
             held.enter_context(self._holding_row(session))  # no other run from here (#1223)
+            session = self.get(session_id)
+            if _dropped(session, owed_only):  # rejected or discarded before the hold
+                return session
             trusted_base = runner.run(provider.get_default_branch())
             if session.base_ref and session.base_ref != trusted_base:
                 raise PlanServiceError("repository default branch changed since issue intake")
@@ -3424,8 +3581,8 @@ class PlanService:
                 save_result=False,
                 stage_handoff=True,
             )
-        except StaleSessionError:
-            raise
+        except (StaleSessionError, EmitInProgressError):
+            raise  # nothing was sent: the stored stage stays as it was (#1234)
         except Exception as exc:  # noqa: BLE001 - leave an approved handoff retryable
             logger.warning("stage handoff pending for %s (%s)", session_id, type(exc).__name__)
             self._save(session)
@@ -3437,6 +3594,8 @@ class PlanService:
             result.status = "needs_human"
             result.stage_state = asdict(state)
             self._save(result)
+            if not self._still_leased(session_id):
+                return result
             runner.run(sync_stage_label(provider, state.issue_number, "needs_human"))
             if hasattr(provider, "add_comment"):
                 runner.run(
@@ -3451,7 +3610,7 @@ class PlanService:
             state.stage_status = "approved"
         result.stage_state = asdict(state)
         self._save(result)
-        if state.current_stage == "building":
+        if state.current_stage == "building" and self._still_leased(session_id):
             runner.run(sync_stage_label(provider, state.issue_number, "building"))
             if hasattr(provider, "add_comment"):
                 runner.run(
@@ -3488,9 +3647,14 @@ class PlanService:
         # runner when none is injected; tests/callers may pass a fake. Dry-run
         # needs no runner — nothing is created.
         if gh is None and not dry_run:
-            from plan.emit.gh_runner import GhCliRunner
+            from plan.emit.gh_runner import GH_CALL_TIMEOUT_SECONDS, GhCliRunner
 
-            gh = GhCliRunner(repo)
+            # Renewed before every call, and no call outlasts the lease (#1234).
+            gh = GhCliRunner(
+                repo,
+                before_call=partial(self._confirm_emit_lease, session_id),
+                timeout=min(GH_CALL_TIMEOUT_SECONDS, _emit_lease_ttl() / 2),
+            )
         # Apply the taxonomy (#H): pfactory + type/plan-type/priority/sev labels and
         # the machine-readable pfactory:meta block AIFactory/TFactory parse.
         labels = taxonomy_labels(session.plan, session.epic, session.review)
@@ -3725,6 +3889,7 @@ class PlanService:
 
         def on_signed(contract: dict[str, Any]) -> dict[str, Any] | None:
             nonlocal digest
+            self._confirm_emit_lease(session_id)
             digest = hashlib.sha256(
                 _canonical(
                     {"contract": contract, "base_url": base.rstrip("/"), "project_id": pid}
@@ -3745,50 +3910,58 @@ class PlanService:
                 self._save(session)
             return None
 
-        result = _emit_contract(
-            signed_session.plan,
-            cast(EpicPlan, signed_session.epic),
-            signed_session.review,
-            http=http,
-            dry_run=dry_run,
-            on_signed=on_signed if not dry_run else None,
-            base_url=base,
-            project_id=pid,
-            key=key,
-            repo=repo,
-            correlation_key=corr,
-            config=access_config,
-            spec_text=access_spec_text,
-            approvals=signed_session.access_approvals or None,
-            tenant_id=signed_session.tenant_id,
-            source_artifacts=signed_session.source_artifacts,
-            submission_id=signed_session.submission_id,
-            allow_fallback=not artifact_session,
-            require_signed=artifact_session,
-            max_retries=0 if artifact_session else 2,
-            handoff=(
-                {
-                    key: signed_session.stage_state[key]
-                    for key in (
-                        "project_id",
-                        "provider",
-                        "repo",
-                        "base_ref",
-                        "source_branch",
-                        "approved_head_sha",
-                        "pr_number",
-                    )
-                }
-                if signed_session.stage_state
-                and signed_session.stage_state.get("approved_head_sha")
-                else None
-            ),
-            approval_timestamp=(
-                signed_session.review.human_approval.approved_at
-                if signed_session.review and signed_session.review.human_approval.approved_at
-                else signed_session.created_at
-            ),
+        sender = (
+            None
+            if http is None
+            else _LeasedHttp(http, partial(self._confirm_emit_lease, session_id))
         )
+        try:
+            result = _emit_contract(
+                signed_session.plan,
+                cast(EpicPlan, signed_session.epic),
+                signed_session.review,
+                http=sender,
+                dry_run=dry_run,
+                on_signed=on_signed if not dry_run else None,
+                base_url=base,
+                project_id=pid,
+                key=key,
+                repo=repo,
+                correlation_key=corr,
+                config=access_config,
+                spec_text=access_spec_text,
+                approvals=signed_session.access_approvals or None,
+                tenant_id=signed_session.tenant_id,
+                source_artifacts=signed_session.source_artifacts,
+                submission_id=signed_session.submission_id,
+                allow_fallback=not artifact_session,
+                require_signed=artifact_session,
+                max_retries=0 if artifact_session else 2,
+                handoff=(
+                    {
+                        key: signed_session.stage_state[key]
+                        for key in (
+                            "project_id",
+                            "provider",
+                            "repo",
+                            "base_ref",
+                            "source_branch",
+                            "approved_head_sha",
+                            "pr_number",
+                        )
+                    }
+                    if signed_session.stage_state
+                    and signed_session.stage_state.get("approved_head_sha")
+                    else None
+                ),
+                approval_timestamp=(
+                    signed_session.review.human_approval.approved_at
+                    if signed_session.review and signed_session.review.human_approval.approved_at
+                    else signed_session.created_at
+                ),
+            )
+        except PostRefused as exc:  # nothing left this process
+            raise EmitInProgressError(str(exc.__cause__)) from exc
         if result.get("duplicate"):
             response = result.get("response")
             task_id = (

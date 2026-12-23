@@ -38,6 +38,17 @@ def test_event_is_recorded_on_the_session(monkeypatch):
     assert r.status_code == 200 and calls[0]["correlation_key"] == "fb-1"
 
 
+@pytest.mark.parametrize("stored", [True, False])
+def test_the_answer_says_whether_the_event_was_recorded(monkeypatch, stored):
+    """#1234: an unmatched or unverifiable event is not reported as recorded."""
+    monkeypatch.setattr(SERVICE, "record_downstream", lambda _p, **_: stored)
+    r = _client().post(
+        "/api/contract-events",
+        json={"correlation_key": "fb-rec", "service": "aifactory", "status": "failed"},
+    )
+    assert r.status_code == 200 and r.json()["recorded"] is stored
+
+
 def test_persistent_stale_session_is_503_so_the_emitter_retries(monkeypatch):
     def stale(_, **__):
         raise StaleSessionError("moved on")

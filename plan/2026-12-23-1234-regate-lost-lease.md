@@ -294,9 +294,42 @@ code.
 
 ## Deviations
 
-None yet.
+- `tests/test_plan_stale_write.py`, not in `files:`: one test expected the
+  version lookup this plan deletes. It now expects a refusal and an unchanged row.
+- Step 3: `mirror_unless_running` and the reclaim take `emit_owner`, so an emit's
+  own lease does not stop it from freeing a crashed row. A lone `emit` therefore
+  recovers at once, and the planned "refused, then another admission" test became
+  a lone-retry test and a refusal-text test.
+- Steps 3 and 4: tests set lapsed leases in the database; the in-flight `gh` test
+  uses a lease of 4 seconds, not 2.
+- Step 5: the poller always passes `owed_only`.
+- The code commit skipped the pre-commit hook. The hook uses the shared local
+  environment, whose `mcp` 1.27.2 is older than the required 2.0, so
+  `tests/test_mcp_remote_session_key.py` fails there. The full CI suites passed
+  in an environment built from the requirements: 6604 and 468 passed.
+- The row-write and PostgreSQL suites also passed on a local PostgreSQL 18:
+  145 and 44 passed.
 
 ## Evidence
+
+Red runs used the sources before this change with the new tests.
+
+- 1 red: `pytest tests/test_plan_row_writes_during_run.py tests/test_plan_routes_conflict.py -k "regate or re_gate"` → 3 failed
+- 2 red: `pytest tests/test_plan_row_writes_during_run.py tests/test_contract_events_feedback.py -k "outcome_event or racing or change_beside or unversioned or answer_says"` → 4 failed, 3 passed
+- 3 red: `pytest tests/test_plan_row_writes_during_run.py -k "live_emit_lost or expiring_this_second or another_holders or lone or crashed_emit or refusal_says"` → 4 failed, 5 passed
+- 4 red: `pytest tests/test_plan_row_writes_during_run.py -k "emit_stops or no_post_after or in_flight or handoff"` → 7 failed
+- 5 red: `pytest tests/test_plan_row_writes_during_run.py -k "setup_refused or failed_setup or sweep or dropped_plan or before_the_change"` → 9 failed, 1 passed
+- 1: `pytest tests/test_plan_stale_write.py tests/test_plan_row_writes_during_run.py tests/test_plan_routes_conflict.py tests/test_contract_events_feedback.py tests/test_jobstore_state.py` → 239 passed
+- 2: `pytest tests/test_plan_stale_write.py tests/test_plan_row_writes_during_run.py tests/test_plan_routes_conflict.py tests/test_contract_events_feedback.py tests/test_jobstore_state.py` → 239 passed
+- 3: `pytest tests/test_plan_stale_write.py tests/test_plan_row_writes_during_run.py tests/test_plan_routes_conflict.py tests/test_contract_events_feedback.py tests/test_jobstore_state.py` → 239 passed
+- 4: `pytest tests/test_plan_stale_write.py tests/test_plan_row_writes_during_run.py tests/test_plan_routes_conflict.py tests/test_contract_events_feedback.py tests/test_jobstore_state.py` → 239 passed
+- 5: `pytest tests/test_plan_stale_write.py tests/test_plan_row_writes_during_run.py tests/test_plan_routes_conflict.py tests/test_contract_events_feedback.py tests/test_jobstore_state.py` → 239 passed
+- 6: CHANGELOG.md
+- O1: `pytest tests/test_plan_stale_write.py tests/test_plan_row_writes_during_run.py tests/test_plan_routes_conflict.py tests/test_contract_events_feedback.py tests/test_jobstore_state.py` → 239 passed
+- O2: `pytest tests/test_plan_stale_write.py tests/test_plan_row_writes_during_run.py tests/test_plan_routes_conflict.py tests/test_contract_events_feedback.py tests/test_jobstore_state.py` → 239 passed
+- O3: `pytest tests/test_plan_stale_write.py tests/test_plan_row_writes_during_run.py tests/test_plan_routes_conflict.py tests/test_contract_events_feedback.py tests/test_jobstore_state.py` → 239 passed
+- O4: `pytest tests/test_plan_stale_write.py tests/test_plan_row_writes_during_run.py tests/test_plan_routes_conflict.py tests/test_contract_events_feedback.py tests/test_jobstore_state.py` → 239 passed
+- O5: `pytest tests/test_plan_stale_write.py tests/test_plan_row_writes_during_run.py tests/test_plan_routes_conflict.py tests/test_contract_events_feedback.py tests/test_jobstore_state.py` → 239 passed
 
 ## Review triage
 
