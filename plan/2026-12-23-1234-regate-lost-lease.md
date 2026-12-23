@@ -351,3 +351,10 @@ lone emit retry never reaches reclaim. The claim is corrected in spec section 3
 - codex r2 F2 [blocker] gh timeout checked against the default lease, not the active one => fixed (plan/2026-12-23-1234-regate-lost-lease.md)
 - codex r2 F3 refused POST still writes to the provider and sets needs_human => fixed (plan/2026-12-23-1234-regate-lost-lease.md)
 - codex r2 F4 a selected sweep ignores a cleared setup obligation => fixed (plan/2026-12-23-1234-regate-lost-lease.md)
+- codex r3: 6 findings
+- codex r3 F1 [blocker] diff review: a run with a late heartbeat can be reclaimed and still save => rejected: dev already reclaims any expired row at every admission and poll, and the missing fence is tracked in #1238; the poller's setup retry adds one more caller of the same reclaim
+- codex r3 F2 [blocker] setup is not rechecked after waiting for admission => fixed (972fafc2)
+- codex r3 F3 one lease check covers several handoff writes => fixed (972fafc2)
+- codex r3 F4 the task id is lost when a read-back retry is refused => fixed (972fafc2)
+- codex r3 F5 the poller blocks its sweep while waiting for a slot => fixed (972fafc2)
+- codex r3 F6 a newer replica's unknown fields can be dropped => fixed (972fafc2)
