@@ -100,6 +100,12 @@ Revert the merge commit. No data or schema change.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_agent_api.py` with the old agent_api.py → 1 failed (test_no_ungranted_run), 4 passed
+- 1: `pytest tests/test_agent_api.py tests/test_plan_docs_run_signature.py tests/test_plan_completion.py tests/test_skills.py` → 122 passed
+- 2: CHANGELOG.md
+- O1: `grep -rnE "agent_api" apps scripts tests` → no use or import of plan_process
+- O2: `pytest`, the four files above → 122 passed
+
 ## Review triage
 
 - agy-plan r1: 1 finding
