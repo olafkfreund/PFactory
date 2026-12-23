@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1238
 spec: spec/2026-12-23-1238-late-run-publish.md
 tiers:
