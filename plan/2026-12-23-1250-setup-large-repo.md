@@ -161,6 +161,22 @@ None yet.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_stage_large_repo.py` on the old code, with `StageSetupError` aliased → 15 failed, 3 passed
+- 1: `pytest tests/test_stage_large_repo.py` → 18 passed
+- 1: `scripts/ratchet_lint.py` → PASSED
+- 2 red: `pytest tests/test_stage_large_repo.py -k policy` on the old code → failed
+- 2: `pytest` on the 12 test files that touch stage setup, clone or policy → 299 passed, 1 skipped
+- 3 red: `pytest tests/test_stage_large_repo.py -k "retry or foreign"` on the old code → failed
+- 3: `pytest tests/test_stage_large_repo.py -k "retry or foreign"` → passed
+- 4: `pytest tests/test_stage_large_repo.py -k poller` → passed
+- 5: `pytest tests/test_stage_large_repo.py -k spec_approval` → passed
+- 6: CHANGELOG.md
+- O1: `pytest -k test_policy_of_a_repository_over_the_limits_is_read` → passed
+- O2: `pytest -k test_retry_finds_its_pushed_branch_over_the_limits` → passed
+- O3: `pytest -k test_foreign_commit_is_refused_over_the_limits` → passed
+- O4: `pytest -k test_poller_logs` → passed
+- O5: `pytest -k test_spec_approval_reads_its_branch_over_the_limits` → passed
+
 Trial copy, 2026-12-23: the files under Tests gave 260 passed (run without `-n 4`). After a
 later import-order fix in the new file, that file alone gave 18 passed.
 
