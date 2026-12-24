@@ -161,6 +161,14 @@ Revert the commit. Old code ignores the stored `repo_configured` field.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_plan_session_org_scope.py` on the old code → 37 failed, 17 passed
+- 1: `pytest` on that file, completion, tenant scoping, route roles and the MCP proxy → 173 passed
+- 1: approved ingest, agent API and issue stage tests → 66 passed; 22 more files that touch these routes → 567 passed
+- 1: `scripts/ratchet_lint.py` → PASSED
+- 2: docs/architecture.md
+- O1: `pytest tests/test_plan_session_org_scope.py` → passed
+- O2: the null cases in that file → passed
+
 ## Review triage
 
 - agy-plan r1: 3 findings
