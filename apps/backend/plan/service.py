@@ -1950,7 +1950,7 @@ class PlanService:
                     self._sessions.pop(session_id, None)
             # None: deleted elsewhere, or a disk copy dropped by the lost write.
             if cached is not None or isinstance(exc, SessionStoreError):
-                status = prior_status if cached in (None, session) else cached.status
+                status = prior_status if cached is None or cached is session else cached.status
                 # Undo only this edit's write: a newer outcome stays.
                 self._mirror_unless_running(session, status, only_over="ingested")
             raise
