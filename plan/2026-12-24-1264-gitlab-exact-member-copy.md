@@ -99,3 +99,6 @@ None yet.
 - agy-plan r1 F1 medium plan/2026-12-24-1264-gitlab-exact-member-copy.md:49,68-70: O2's verification step ("the tests that name GitLab or the providers") does not name an executable pytes => fixed (99df4e4993)
 - agy-plan r1 F2 low plan/2026-12-24-1264-gitlab-exact-member-copy.md:14,59-61: Step 2 edits CHANGELOG.md (and files: lists CHANGELOG.md), while issue #1264 explicitly specifies "Wanted:  => fixed (99df4e4993)
 - agy-plan r1 F3 low plan/2026-12-24-1264-gitlab-exact-member-copy.md:11-15,53-58: .github/workflows/factory-github-drift.yml:36 currently pins HUB_SHA to a1a7707a3ea397d5602a682bb7bbe782 => fixed (99df4e4993)
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 low [tests/test_git_provider_base_url_guard.py], [tests/test_issue_stage_machine.py], [apps/web-server/tests/test_github_token_kwarg_365.py]: All three test files named i => rejected: O2 is a regression check by design; the behaviour is tested in the hub
+- agy-diff r1 F2 info [apps/backend/plan/stage_policy.py:234-256]: For GitLab, `verify_bound_approval` does not call `GitLabProvider.check_permissions`; it queries `/api/v4/projects/{proj => deferred: #1265
