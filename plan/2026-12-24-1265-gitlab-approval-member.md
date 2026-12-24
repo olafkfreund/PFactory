@@ -82,3 +82,9 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 4 findings
+- agy-plan r1 F1 [blocker] high [plan/2026-12-24-1265-gitlab-approval-member.md:18]: Frontmatter sets `dependencies: []` (and Step 1 sets `Deps: none` at line 45), contradicting both [intent/2026-1 => fixed (d5b1ca28ec)
+- agy-plan r1 F2 medium [plan/2026-12-24-1265-gitlab-approval-member.md:34]: O4 ("GitHub as before", which [spec/2026-12-24-1265-gitlab-approval-member.md:20] defines as "Named approvers  => fixed (d5b1ca28ec)
+- agy-plan r1 F3 medium [plan/2026-12-24-1265-gitlab-approval-member.md:40-44]: Step 1 specifies two test names and "nine cases" ("on the old code 5 of the 9 cases fail") without listing  => fixed (d5b1ca28ec)
+- agy-plan r1 F4 low [plan/2026-12-24-1265-gitlab-approval-member.md:23] and [spec/2026-12-24-1265-gitlab-approval-member.md:19]: Specifying "any role but `none`" invites a denylist check => fixed (d5b1ca28ec)
