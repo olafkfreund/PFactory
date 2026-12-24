@@ -120,4 +120,10 @@ Revert the merge commit. Test-only change.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_project_org_stamp.py::<name>`, the three log tests each alone, on the old code → 3 of 3 failed
+- 1: `pytest tests/test_project_org_stamp.py::test_backfill_*`, the three log tests each alone → 3 of 3 passed
+- 1: `ruff format --check tests/test_project_org_stamp.py` → clean
+- O1: the three single-test runs, `pytest tests/test_project_org_stamp.py::<name>` → 3 of 3 passed
+- O2: `pytest tests/test_project_org_stamp.py tests/test_plan_source_filter.py -n 4` → 17 passed
+
 ## Review triage
