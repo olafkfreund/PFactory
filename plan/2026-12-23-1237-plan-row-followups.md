@@ -174,3 +174,6 @@ None yet.
 - agy-plan r2: 2 findings
 - agy-plan r2 F1 [blocker] the second half of the text is still false in four states => fixed (f7940457c3)
 - agy-plan r2 F2 an old replica granting in the same microsecond leaves a run uncounted => rejected: only during a rolling upgrade, in one microsecond, and it costs one extra slot
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 a risk note in the spec still describes the earlier neutral sentence => rejected: true, but only wording; the plan and the code agree on "has not finished"
+- agy-diff r1 F2 one test calls the helper and not waive => rejected: the review confirms that branch is covered through waive in another test
