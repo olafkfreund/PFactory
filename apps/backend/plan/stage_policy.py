@@ -15,7 +15,6 @@ from plan.recon.clone import clone_for_recon
 STAGES = ("intent", "spec", "plan")
 _APPROVE = re.compile(r"^\s*/approve\s+(intent|spec|plan)(?:\s|$)")
 _CODEOWNERS_PATHS = ("CODEOWNERS", ".github/CODEOWNERS", "docs/CODEOWNERS", ".gitlab/CODEOWNERS")
-_GITLAB_WRITE_ACCESS = 30
 
 
 @dataclass(frozen=True)
@@ -245,15 +244,19 @@ async def verify_bound_approval(  # noqa: PLR0913, PLR0911, PLR0912 - explicit s
     if str(user.get("login", user.get("username", ""))).lower() != comment.author.lower():
         return None
     owners, source = policy.owners_for(stage, state.artifact_slug)
-    if source != "repository permission":
-        allowed = f"@{comment.author}".lower() in {owner.lower() for owner in owners}
-    elif state.provider == "gitlab":
-        allowed = user.get("access_level", 0) >= _GITLAB_WRITE_ACCESS
-    else:
+    listed = source != "repository permission"
+    role = "read"
+    # GitLab still lists an expired or inactive member; the role is then "none".
+    if not listed or state.provider == "gitlab":
         try:
-            allowed = await provider.check_permissions(comment.author) in {"write", "admin"}
+            role = await provider.check_permissions(comment.author)
         except Exception:  # noqa: BLE001 - permission API failure consumes the comment
             return None
+    if listed:
+        named = f"@{comment.author}".lower() in {owner.lower() for owner in owners}
+        allowed = named and role in {"read", "write", "admin"}
+    else:
+        allowed = role in {"write", "admin"}
     if not allowed:
         return None
     approval = BoundApproval(
