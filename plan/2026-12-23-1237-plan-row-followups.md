@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1237
 spec: spec/2026-12-23-1237-plan-row-followups.md
 tiers:
@@ -155,3 +155,11 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 3 findings
+- agy-plan r1 F1 [blocker] the refusal text is not true in every state => fixed (f7940457c3)
+- agy-plan r1 F2 two cases undercount a running plan => fixed (917e30ae57)
+- agy-plan r1 F3 a database session is kept across the thread => fixed (917e30ae57)
+- agy-plan r2: 2 findings
+- agy-plan r2 F1 [blocker] the second half of the text is still false in four states => fixed (f7940457c3)
+- agy-plan r2 F2 an old replica granting in the same microsecond leaves a run uncounted => rejected: only during a rolling upgrade, in one microsecond, and it costs one extra slot
