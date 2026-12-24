@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1258
 spec: spec/2026-12-23-1258-plan-actions-off-loop.md
 tiers:
@@ -50,7 +50,7 @@ The tried diff is the reference for every step. It applies to `origin/dev` with 
 
 | Outcome | Proven by | When |
 |---|---|---|
-| O1 The replica answers while the store is slow during the four actions | `test_a_slow_store_does_not_stop_the_loop`, `test_the_guard_read_does_not_stop_the_loop` | pre-merge |
+| O1 The replica answers while the store is slow during the four actions | `test_a_slow_store_does_not_stop_the_loop`, `test_the_guard_read_does_not_stop_the_loop`, `test_the_read_before_a_run_is_off_the_loop`; the first also checks that the database session was closed before each action | pre-merge |
 | O2 Two actions on one plan give the same result and answers; approve still audits | `test_actions_on_one_plan_run_one_at_a_time`, `test_two_applied_suggestions_both_survive`, `test_the_other_locked_actions_take_turns`, `test_a_callback_does_not_bring_back_a_deleted_plan`, `test_approve_audits_through_the_session_it_closed` | pre-merge |
 | O3 The other one-line store calls run off the loop | `test_no_route_calls_the_service_on_the_loop` | pre-merge |
 
@@ -58,12 +58,12 @@ The tried diff is the reference for every step. It applies to `origin/dev` with 
 
 1. `apps/backend/plan/service.py`: add `_one_action_at_a_time` above `class PlanService`
    (import `wraps`, `Concatenate`, `ParamSpec`, `TypeVar`). Add
-   `self._action_locks: dict[str, threading.RLock]` beside `_emit_locks`. The lock is taken from
+   `self._action_locks: WeakValueDictionary[str, threading.RLock]` (an unused lock goes) beside `_emit_locks`. The lock is taken from
    that dict under `_store_lock`. Decorate the nine methods above. The
    lock lookup is `_action_lock(session_id)`, which `record_downstream` also uses from its reload
    to its save, returning False if the plan is gone. In
    `apps/web-server/server/routes/contract_events.py`, call `record_downstream` with
-   `await asyncio.to_thread(...)`. Add
+   `await asyncio.to_thread(...)`. `process_async` reads the session with `to_thread` too. Add
    `tests/test_plan_actions_off_loop.py`. → verify: its `test_actions_on_one_plan…`,
    `test_two_applied…`, `test_the_other_locked…`, `test_a_callback…` and
    `test_across_replicas…` tests pass; all but the last fail before.
@@ -118,3 +118,9 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 4 findings
+- agy-plan r1 F1 No test notices a missing db.close => rejected: test_a_slow_store_does_not_stop_the_loop asserts closed for each of the four actions; now named in the plan
+- agy-plan r1 F2 The lock table keeps one lock per plan for ever => fixed (b51d9d8d61)
+- agy-plan r1 F3 process_async still reads the session on the loop => fixed (b51d9d8d61)
+- agy-plan r1 F4 Two statements in the spec are not right => fixed (b51d9d8d61)
