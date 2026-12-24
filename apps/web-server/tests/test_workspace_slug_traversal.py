@@ -150,7 +150,8 @@ def client(tmp_path, monkeypatch):
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
         async with AsyncSession(engine) as db:
-            await db.merge(User(id="default", email="default@example.test", password_hash="x"))
+            user = User(id="default", email="default@example.test", password_hash="x")  # noqa: S106
+            await db.merge(user)
             await db.flush()
             await db.merge(
                 Organization(id="default", name="Default", slug="default", owner_id="default")
