@@ -154,6 +154,17 @@ None yet.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_plan_row_followups.py` on the old code → 12 failed, 6 passed
+- 1: `pytest tests/test_plan_row_followups.py` → 18 passed
+- 1: 34 test files that touch the job store, stages or plan routes → 678 passed in 1163.71s (0:19:23)
+- 1: `scripts/ratchet_lint.py` → PASSED
+- 2: `pytest tests/test_plan_row_followups.py -k refusal` → passed
+- 3: `pytest tests/test_access_approve_route.py tests/test_plan_routes_conflict.py` → passed
+- 4: CHANGELOG.md
+- O1: `pytest tests/test_plan_row_followups.py -k "hold or slot"` → passed
+- O2: `pytest tests/test_plan_row_followups.py -k refusal` → passed
+- O3: `pytest -k test_route_calls_the_service_off_the_event_loop` → passed
+
 ## Review triage
 
 - agy-plan r1: 3 findings
