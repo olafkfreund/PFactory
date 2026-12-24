@@ -61,12 +61,13 @@ Revert the commit.
 
 ## Deviations
 
-None yet.
+- The fixture also turns sign-in off itself. The code review showed that the tests
+  relied on `APP_DISABLE_AUTH` from outside.
 
 ## Evidence
 
 - 1 red: `pytest tests/test_workspace_slug_traversal.py` in apps/web-server with the code of dev → 2 failed, 11 passed
 - 1: 85db60cd
-- O1: `pytest tests/test_workspace_slug_traversal.py` in apps/web-server, new HOME → 13 passed
+- O1: `pytest tests/test_workspace_slug_traversal.py` in apps/web-server, new HOME, without `APP_DISABLE_AUTH` → 13 passed
 
 ## Review triage

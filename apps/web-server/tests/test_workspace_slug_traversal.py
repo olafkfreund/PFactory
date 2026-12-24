@@ -41,6 +41,7 @@ for _p in (str(_WEB_SERVER), str(_BACKEND)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+from server.config import get_settings  # noqa: E402
 from server.database.engine import get_db  # noqa: E402
 from server.database.models import Base, Organization, OrgMember, User  # noqa: E402
 from server.routes import projects as projects_route  # noqa: E402
@@ -141,6 +142,7 @@ def client(tmp_path, monkeypatch):
 
     monkeypatch.setattr("asyncio.create_subprocess_exec", fake_create_subprocess_exec)
 
+    monkeypatch.setattr(get_settings(), "DISABLE_AUTH", True)
     app = FastAPI()
     app.include_router(projects_route.router, prefix="/api/projects")
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'roles.db'}")
@@ -159,8 +161,10 @@ def client(tmp_path, monkeypatch):
             await db.flush()
             await db.merge(OrgMember(id="m1", org_id="default", user_id="default", role="owner"))
             await db.commit()
-            yield db
-        await engine.dispose()
+            try:
+                yield db
+            finally:
+                await engine.dispose()
 
     app.dependency_overrides[get_db] = own_db
     with TestClient(app) as c:
