@@ -98,3 +98,5 @@ None yet.
 - agy-plan r1 F2 medium [plan/2026-12-24-1265-gitlab-approval-member.md:34]: O4 ("GitHub as before", which [spec/2026-12-24-1265-gitlab-approval-member.md:20] defines as "Named approvers  => fixed (d5b1ca28ec)
 - agy-plan r1 F3 medium [plan/2026-12-24-1265-gitlab-approval-member.md:40-44]: Step 1 specifies two test names and "nine cases" ("on the old code 5 of the 9 cases fail") without listing  => fixed (d5b1ca28ec)
 - agy-plan r1 F4 low [plan/2026-12-24-1265-gitlab-approval-member.md:23] and [spec/2026-12-24-1265-gitlab-approval-member.md:19]: Specifying "any role but `none`" invites a denylist check => fixed (d5b1ca28ec)
+- agy-diff r1: 1 finding
+- agy-diff r1 F1 low [plan/2026-12-24-1265-gitlab-approval-member.md:18]: Frontmatter still declares `dependencies: []` even though Step 1 ([plan/2026-12-24-1265-gitlab-approval-member.md => rejected: that field lists lockfiles and the like; step 1 names #1264
