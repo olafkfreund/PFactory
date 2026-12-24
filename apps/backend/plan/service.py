@@ -26,10 +26,11 @@ from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from contextvars import ContextVar, copy_context
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
-from functools import partial
+from functools import partial, wraps
 from pathlib import Path
-from typing import Any, Protocol, cast
+from typing import Any, Concatenate, ParamSpec, Protocol, TypeVar, cast
 from uuid import uuid4
+from weakref import WeakValueDictionary
 
 from pydantic import BaseModel, Field, PrivateAttr, model_validator
 
@@ -935,6 +936,28 @@ def _parse_criteria(criteria: list[dict[str, str]]) -> list[Criterion]:
     return [Criterion(id=str(c["id"]), text=str(c["text"])) for c in criteria]
 
 
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _one_action_at_a_time(
+    action: Callable[Concatenate[PlanService, str, _P], _R],
+) -> Callable[Concatenate[PlanService, str, _P], _R]:
+    """One person's action per session at a time in this process (#1258).
+
+    The routes run these in threads. The lock spans read, change and save, so a
+    second action reads what the first one saved. Other replicas are still kept
+    out by the row hold and the store version.
+    """
+
+    @wraps(action)
+    def locked(self: PlanService, session_id: str, /, *args: _P.args, **kwargs: _P.kwargs) -> _R:
+        with self._action_lock(session_id):
+            return action(self, session_id, *args, **kwargs)
+
+    return locked
+
+
 class PlanService:
     """Orchestrator for plan sessions, with durable + disk-backed persistence.
 
@@ -974,6 +997,8 @@ class PlanService:
         # both see "no epic yet" and both create one. Per-process is enough:
         # replicaCount is pinned to 1.
         self._emit_locks: dict[str, threading.Lock] = {}
+        # Weak: a lock goes when no action holds or waits for it.
+        self._action_locks: WeakValueDictionary[str, threading.RLock] = WeakValueDictionary()
         # shortcut: does not survive a restart, single-process dev only (#968).
         self._org_stamps: dict[str, str] = {}
         # Strong references to shielded durable-admit tasks so a cancelled
@@ -1035,6 +1060,10 @@ class PlanService:
                 logger.warning("skipping unreadable plan session %s: %s", path.name, exc)
         if self._sessions:
             logger.info("loaded %d persisted plan session(s)", len(self._sessions))
+
+    def _action_lock(self, session_id: str) -> threading.RLock:
+        with self._store_lock:
+            return self._action_locks.setdefault(session_id, threading.RLock())
 
     def _save(self, session: PlanSession, *, mirror: bool = True, strict: bool = True) -> None:
         """Persist one session: shared store, then job-state row, then disk mirror.
@@ -1956,6 +1985,7 @@ class PlanService:
             finally:
                 _RUN_GRANT.reset(token)
 
+    @_one_action_at_a_time
     def update_plan(
         self,
         session_id: str,
@@ -2019,6 +2049,7 @@ class PlanService:
             raise
         return session
 
+    @_one_action_at_a_time
     def apply_suggestions(
         self, session_id: str, accepted: list[dict[str, Any]]
     ) -> tuple[PlanSession, list[dict[str, Any]]]:
@@ -2346,7 +2377,8 @@ class PlanService:
             (single-pod dev only).
         """
         self.refuse_unseen(f"session {session_id!r}")  # never plan unguarded (#1223)
-        if self.get(session_id).source_artifacts is not None:
+        session = await asyncio.to_thread(self.get, session_id)  # may wait on the store (#1258)
+        if session.source_artifacts is not None:
             raise ArtifactSessionError("artifact session: re-submit instead")
         if self._job_store is not None:
             return await self._durable_admit(session_id, external_runner=external_runner, llm=llm)
@@ -2615,13 +2647,17 @@ class PlanService:
             match = [s for s in sessions if s.correlation_key == key]
         if len(match) != 1 or not (sid or complete):
             return False
-        session = self.get(match[0].session_id)  # reload with its store version
-        state = session.downstream or ContractSyncState(correlation_key=key)
-        try:
-            session.downstream = fold_event(state, payload)
-        except SyncError:
-            return False
-        self._save(session)
+        with self._action_lock(match[0].session_id):  # not across a delete (#1258)
+            try:
+                session = self.get(match[0].session_id)  # reload with its store version
+            except PlanServiceError:
+                return False  # deleted since the list
+            state = session.downstream or ContractSyncState(correlation_key=key)
+            try:
+                session.downstream = fold_event(state, payload)
+            except SyncError:
+                return False
+            self._save(session)
         return True
 
     def outcome_history(self, session: PlanSession) -> str:
@@ -2915,6 +2951,7 @@ class PlanService:
             self._save(session)
         return session
 
+    @_one_action_at_a_time
     def re_gate(self, session_id: str) -> PlanSession:
         """Recompute readiness alone, without re-running planning (#450).
 
@@ -2928,6 +2965,7 @@ class PlanService:
                 raise PlanServiceError("process the plan before re-running the readiness gate")
             return self._refresh_readiness(session)
 
+    @_one_action_at_a_time
     def approve(  # noqa: PLR0913 - provider review provenance travels with approval
         self,
         session_id: str,
@@ -2976,6 +3014,7 @@ class PlanService:
                 self._save(session)
         return session
 
+    @_one_action_at_a_time
     def waive(
         self, session_id: str, *, check_ids: list[str], reason: str, waived_by: str
     ) -> PlanSession:
@@ -3007,6 +3046,7 @@ class PlanService:
             self._save(session)
             return session
 
+    @_one_action_at_a_time
     def reject(self, session_id: str, *, approver: str, feedback: str) -> PlanSession:
         session = self.get(session_id)
         with self._holding_row(session):
@@ -3022,6 +3062,7 @@ class PlanService:
         notify_completion(session)  # after the save: a lost write publishes nothing
         return session
 
+    @_one_action_at_a_time
     def discard(self, session_id: str, *, actor: str, reason: str) -> PlanSession:
         """Abandon a session outright — "this should not exist" (#360).
 
@@ -3128,6 +3169,7 @@ class PlanService:
                 logger.warning("failed to end orphaned queued job_states rows: %s", exc)
         return discarded
 
+    @_one_action_at_a_time
     def delete_session(
         self,
         session_id: str,
@@ -4263,6 +4305,7 @@ class PlanService:
                 self._save(session)
         return session
 
+    @_one_action_at_a_time
     def approve_access(
         self,
         session_id: str,

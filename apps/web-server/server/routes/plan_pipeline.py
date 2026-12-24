@@ -281,7 +281,7 @@ async def list_sessions(
     if allow is not None:
         projects = _projects_for(user)
         visible = await visible_project_ids(user, db)
-        stamps = cast(PlanService, SERVICE).org_stamps()
+        stamps = await asyncio.to_thread(cast(PlanService, SERVICE).org_stamps)
 
         def keep(s: PlanSession) -> bool:
             return (not s.project_id or s.project_id in visible) and allow(
@@ -289,8 +289,11 @@ async def list_sessions(
             )
 
     return {
-        "sessions": SERVICE.list_sessions(
-            tenant_id=tenant, include_discarded=include_discarded, keep=keep
+        "sessions": await asyncio.to_thread(
+            SERVICE.list_sessions,
+            tenant_id=tenant,
+            include_discarded=include_discarded,
+            keep=keep,
         )
     }
 
@@ -312,7 +315,8 @@ async def ingest_text(
 ) -> dict:
     org_id = await _ingest_org(request, body.repo, db)
     try:
-        session = SERVICE.ingest_text(
+        session = await asyncio.to_thread(
+            SERVICE.ingest_text,
             body.text,
             title=body.title,
             channel=body.channel,
@@ -383,7 +387,8 @@ async def ingest_from_issue(  # noqa: PLR0912, PLR0915 - existing staged intake 
     if not get_settings().ISSUE_STAGES_ENABLED:
         attribution = _attribution(_user(request), authored_elsewhere=True)
         try:
-            session = service.ingest_text(
+            session = await asyncio.to_thread(
+                service.ingest_text,
                 body.body or "",
                 title=body.title,
                 channel="github_issue",
@@ -406,7 +411,9 @@ async def ingest_from_issue(  # noqa: PLR0912, PLR0915 - existing staged intake 
     try:
         find_existing = getattr(service, "find_active_issue_session", None)
         existing = (
-            find_existing(tenant, body.provider, repo_name, body.issue_number)
+            await asyncio.to_thread(
+                find_existing, tenant, body.provider, repo_name, body.issue_number
+            )
             if find_existing is not None
             else None
         )
@@ -444,7 +451,8 @@ async def ingest_from_issue(  # noqa: PLR0912, PLR0915 - existing staged intake 
             session, created = existing, False
         else:
             attribution = _attribution(_user(request), authored_elsewhere=True)
-            session = service.ingest_text(
+            session = await asyncio.to_thread(
+                service.ingest_text,
                 body.body or "",
                 title=body.title,
                 channel="github_issue",
@@ -503,7 +511,8 @@ async def ingest_upload(
     data = await file.read()
     org_id = await _ingest_org(request, repo, db)
     try:
-        session = SERVICE.ingest_bytes(
+        session = await asyncio.to_thread(
+            SERVICE.ingest_bytes,
             data,
             filename=file.filename or "plan.md",
             title=title,
@@ -533,7 +542,7 @@ async def get_session(
     db: AsyncSession = Depends(get_db),  # noqa: B008
 ) -> dict:
     try:
-        session = SERVICE.get(session_id)
+        session = await asyncio.to_thread(SERVICE.get, session_id)
     except PlanServiceError:
         raise HTTPException(status_code=404, detail="Plan session not found") from None
     # Multi-tenancy (#308): another tenant's session is indistinguishable from a
@@ -568,7 +577,7 @@ async def audit_pack(
     from plan.emit.audit_pack import build_audit_pack, render_markdown
 
     try:
-        session = SERVICE.get(session_id)
+        session = await asyncio.to_thread(SERVICE.get, session_id)
     except PlanServiceError:
         raise HTTPException(status_code=404, detail="Plan session not found") from None
     user = _user(request)
@@ -606,7 +615,7 @@ async def _guard_session(session_id: str, request: Request, db: AsyncSession) ->
     a session id exists. Runs before the write, so a denial changes nothing.
     """
     try:
-        session = cast(PlanService, SERVICE).get(session_id)
+        session = await asyncio.to_thread(cast(PlanService, SERVICE).get, session_id)
     except PlanServiceError:
         raise HTTPException(status_code=404, detail="Plan session not found") from None
     if multi_tenant_enabled() and session.tenant_id != resolve_tenant(request):
@@ -654,7 +663,8 @@ async def process(
             # Cast HERE, not once at module level: a module-level handle binds the
             # singleton at import and silently defeats the
             # `monkeypatch.setattr(pp, "SERVICE", ...)` seam every test uses.
-            cast(PlanService, SERVICE).update_plan(
+            await asyncio.to_thread(
+                cast(PlanService, SERVICE).update_plan,
                 session_id,
                 title=updates.title,
                 description=updates.description,
@@ -707,7 +717,8 @@ async def apply_suggestions(
     saved = ""
     try:
         service = cast(PlanService, SERVICE)
-        _, applied = service.apply_suggestions(
+        _, applied = await asyncio.to_thread(
+            service.apply_suggestions,
             session_id,
             [{"id": a.id, "replacement": a.replacement} for a in body.accepted],
         )
@@ -715,7 +726,7 @@ async def apply_suggestions(
         if body.reprocess:
             session = await service.process_async(session_id)
         else:
-            session = service.get(session_id)
+            session = await asyncio.to_thread(service.get, session_id)
     # Stale: another replica changed the session (#758). In progress: it is already running (#1209).
     except EmitInProgressError as exc:
         raise HTTPException(status_code=409, detail=saved + client_error(exc)) from exc
@@ -744,8 +755,9 @@ async def re_gate(
     inspecting or clearing a stale verdict on its own.
     """
     await _guard_session(session_id, request, db)
+    await db.close()  # free the main-pool connection for the thread
     try:
-        return _session_dict(SERVICE.re_gate(session_id))
+        return _session_dict(await asyncio.to_thread(SERVICE.re_gate, session_id))
     except (
         EmitInProgressError,
         StaleSessionError,
@@ -771,8 +783,10 @@ async def approve(
         if user_id and getattr(guarded_session, "source_artifacts", None) is not None:
             account = await db.get(User, user_id)
             approver_display = account.name or account.email or user_id if account else user_id
+        await db.close()  # free the main-pool connection for the thread
         result = _session_dict(
-            SERVICE.approve(
+            await asyncio.to_thread(
+                SERVICE.approve,
                 session_id,
                 approver=body.approver,
                 feedback=body.feedback,
@@ -873,9 +887,12 @@ async def reject(
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
     await _guard_session(session_id, request, db)
+    await db.close()  # free the main-pool connection for the thread
     try:
         return _session_dict(
-            SERVICE.reject(session_id, approver=body.approver, feedback=body.feedback)
+            await asyncio.to_thread(
+                SERVICE.reject, session_id, approver=body.approver, feedback=body.feedback
+            )
         )
     except EmitInProgressError as exc:  # a run holds the row (#1223)
         raise HTTPException(status_code=409, detail=client_error(exc)) from exc
@@ -901,8 +918,13 @@ async def discard(
     accumulating cards no action could clear.
     """
     await _guard_session(session_id, request, db)
+    await db.close()  # free the main-pool connection for the thread
     try:
-        return _session_dict(SERVICE.discard(session_id, actor=body.actor, reason=body.reason))
+        return _session_dict(
+            await asyncio.to_thread(
+                SERVICE.discard, session_id, actor=body.actor, reason=body.reason
+            )
+        )
     except EmitInProgressError as exc:  # a run holds the row (#1223)
         raise HTTPException(status_code=409, detail=client_error(exc)) from exc
     except StaleSessionError as exc:  # another replica changed the session (#758)
@@ -935,8 +957,11 @@ async def delete_session(
     try:
         # Annotated: SERVICE is untyped here, so an unannotated result makes the
         # return Any and costs the ratchet a net-new no-any-return (#798).
-        result: dict[str, str] = cast(PlanService, SERVICE).delete_session(
-            session_id, actor=body.actor, tenant_id=tenant
+        result: dict[str, str] = await asyncio.to_thread(
+            cast(PlanService, SERVICE).delete_session,
+            session_id,
+            actor=body.actor,
+            tenant_id=tenant,
         )
     except SessionNotDeletableError as exc:
         # Exists, but not in a deletable state.
@@ -1021,7 +1046,7 @@ async def emit(
     repo_access = await require_repo_project_role(
         _user(request), body.repo, "member", db, for_intake=True
     )
-    session = cast(PlanService, SERVICE).get(session_id)
+    session = await asyncio.to_thread(cast(PlanService, SERVICE).get, session_id)
     if (session.project_id and session.project_id != repo_access.project_id) or (
         session.repo and canonical_repo_ref(session.repo) != canonical_repo_ref(body.repo)
     ):
@@ -1075,7 +1100,7 @@ async def emit_contract(
     (#758).
     """
     await _guard_session(session_id, request, db)
-    session = cast(PlanService, SERVICE).get(session_id)
+    session = await asyncio.to_thread(cast(PlanService, SERVICE).get, session_id)
     repo_access = None
     artifact_session = getattr(session, "source_artifacts", None) is not None
     if body.repo and not artifact_session:
