@@ -86,7 +86,7 @@ def test_policy_reads_base_clone_only(monkeypatch, tmp_path: Path):
     (base / "CODEOWNERS").write_text("/intent/ @old\n/intent/*.md @bob\n")
 
     @contextmanager
-    def fake_clone(repo, ref):
+    def fake_clone(repo, ref, **_):
         assert (repo, ref) == ("org/repo", "dev")
         yield CloneResult(ok=True, path=base, commit="a" * 40)
 
@@ -116,7 +116,7 @@ def test_policy_rejects_symlinked_codeowners_and_nonstring_lanes(monkeypatch, tm
     (base / "CODEOWNERS").symlink_to(tmp_path / "other")
 
     @contextmanager
-    def fake_clone(_repo, _ref):
+    def fake_clone(_repo, _ref, **_):
         yield CloneResult(ok=True, path=base, commit="a" * 40)
 
     monkeypatch.setattr("plan.stage_policy.clone_for_recon", fake_clone)
@@ -522,7 +522,7 @@ async def test_bootstrap_reconciles_existing_exact_branch_and_pr(monkeypatch, tm
     )
 
     @contextmanager
-    def fake_clone(_repo, ref):
+    def fake_clone(_repo, ref, **_):
         assert ref == "factory/1096-fix"
         yield CloneResult(ok=True, path=tmp_path, commit="expected-sha")
 
@@ -559,7 +559,7 @@ def _stale_intent(monkeypatch, tmp_path, *, commit="abcdef1234567890", branch="f
     remote = {branch: CloneResult(ok=True, path=tmp_path, commit=commit)}
 
     @contextmanager
-    def fake_clone(_repo, ref):
+    def fake_clone(_repo, ref, **_):
         yield remote.get(ref, CloneResult(ok=False, path=None, commit=None))
 
     monkeypatch.setattr("plan.stage_machine.clone_for_recon", fake_clone)
@@ -1038,7 +1038,7 @@ def test_spec_approval_reprocesses_exact_reviewed_spec(monkeypatch, tmp_path):
     )
 
     @contextmanager
-    def fake_clone(_repo, ref):
+    def fake_clone(_repo, ref, **_):
         assert ref == "factory/1096-fix"
         yield CloneResult(ok=True, path=tmp_path, commit="spec-sha")
 
