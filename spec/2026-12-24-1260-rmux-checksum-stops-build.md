@@ -17,8 +17,9 @@ The rmux `RUN` (`Dockerfile:159`) starts with `set -eu;`, and its `curl` gets
   `ARG`s with defaults. `arch`, `target` and `sha` are assigned before use.
 - `curl`, `sha256sum -c -` (last in its pipe), `mkdir` and `tar`: a failure now
   stops the step.
-- `find ... -exec install`: returns 0 when nothing matched. The last command,
-  `rmux -V`, catches that, with the old code too.
+- `find ... -exec install`: returns 0 when nothing matched, and also when `install`
+  failed. The last command, `rmux -V`, catches both, because the image has no other
+  `rmux`; the old code did so too.
 - `curl --retry` covers timeouts, 408, 429, 500, 502, 503 and 504. A 404 fails at once.
 - The pinned SHA-256 is the one CI already checks with a stop
   (`.github/workflows/ci.yml:543`), so the new strictness rests on a tested value.

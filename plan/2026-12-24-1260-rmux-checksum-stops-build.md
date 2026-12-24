@@ -41,6 +41,7 @@ olafkfreund/AIFactory#2428 and olafkfreund/AIFactory#2429.
    - `tests/test_rmux_install_step.py` (new): takes the step's text from the
      `Dockerfile`, points `/usr/local/bin` and `/tmp/rmux` into a temporary folder and
      runs it with fake `curl`, `uname` and `tar`. Six cases, and one test of the flags.
+     In "failed unpack" the fake `tar` writes the binary and then fails, so the old step passes.
    - `CHANGELOG.md`, `## Unreleased`, `### Bug Fixes`: one line.
 
    → verify by `pytest tests/test_rmux_install_step.py`
