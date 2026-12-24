@@ -24,8 +24,7 @@ Decided by the manager on the owner's pre-approval of 2026-12-23.
    - "session '<id>' awaits its first stage setup of <repo>#<issue>; retry
      after it". Only when the poller will run the setup.
    - Otherwise: "session '<id>': the plan's first stage setup[ of
-     <repo>#<issue>] has not finished. The server log says why, and submitting
-     the issue again may continue it or make a new plan".
+     <repo>#<issue>] has not finished".
    The poller will run the setup when all of these hold: the repository and
    issue number are known; `ISSUE_STAGES_ENABLED` and `STAGE_POLLER_ENABLED`
    are on; `status` is not `failed`; and `_dropped(session, True)` is false (the

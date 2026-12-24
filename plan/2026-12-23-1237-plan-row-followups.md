@@ -100,8 +100,7 @@ change the code.
      missing. If `ref and _poller_sets_up(session)`: raise
      `EmitInProgressError` "session '<id>' awaits its first stage setup<ref>;
      retry after it". Else raise `EmitInProgressError` "session '<id>': the
-     plan's first stage setup<ref> has not finished. The server log says why,
-     and submitting the issue again may continue it or make a new plan".
+     plan's first stage setup<ref> has not finished".
    Tests: call `waive` on `PlanService(persist=False)` with `DATABASE_URL`
    removed. Retry case: both settings on, setup owed. Neutral cases, one change
    each: not owed, status `failed`, `rejected_text` set, either setting off,
