@@ -127,3 +127,4 @@ Revert the merge commit. Test-only change.
 - O2: `pytest tests/test_project_org_stamp.py tests/test_plan_source_filter.py -n 4` → 17 passed
 
 ## Review triage
+- agy-diff r1: 0 findings
