@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1256
 tiers:
   1: "light — one test file, a few lines, checked by existing tests that fail today"
