@@ -65,4 +65,8 @@ None yet.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_workspace_slug_traversal.py` in apps/web-server with the code of dev → 2 failed, 11 passed
+- 1: 85db60cd
+- O1: `pytest tests/test_workspace_slug_traversal.py` in apps/web-server, new HOME → 13 passed
+
 ## Review triage
