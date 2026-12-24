@@ -156,7 +156,8 @@ ARG RMUX_VERSION=0.3.1
 # SHA-256 of rmux-v0.3.1-x86_64-unknown-linux-gnu.tar.gz from upstream
 # SHA256SUMS file.  Bump together with RMUX_VERSION on upgrades.
 ARG RMUX_SHA256_AMD64=511d3caceea4fcbc1458877a192efffcde5ceb1455f040f1a79c63ab00804cf8
-RUN if [ "$WITH_RMUX" = "true" ]; then \
+RUN set -eu; \
+    if [ "$WITH_RMUX" = "true" ]; then \
       arch="$(uname -m)"; \
       case "$arch" in \
         x86_64) \
@@ -168,7 +169,7 @@ RUN if [ "$WITH_RMUX" = "true" ]; then \
           exit 1 \
           ;; \
       esac; \
-      curl -fsSL "https://github.com/Helvesec/rmux/releases/download/v${RMUX_VERSION}/rmux-v${RMUX_VERSION}-${target}.tar.gz" \
+      curl -fsSL --retry 5 --retry-max-time 300 "https://github.com/Helvesec/rmux/releases/download/v${RMUX_VERSION}/rmux-v${RMUX_VERSION}-${target}.tar.gz" \
            -o /tmp/rmux.tar.gz; \
       echo "${sha}  /tmp/rmux.tar.gz" | sha256sum -c -; \
       mkdir -p /tmp/rmux-extract; \
