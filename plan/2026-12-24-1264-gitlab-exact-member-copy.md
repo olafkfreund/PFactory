@@ -87,3 +87,8 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 3 findings
+- agy-plan r1 F1 medium plan/2026-12-24-1264-gitlab-exact-member-copy.md:49,68-70: O2's verification step ("the tests that name GitLab or the providers") does not name an executable pytes => fixed (99df4e4993)
+- agy-plan r1 F2 low plan/2026-12-24-1264-gitlab-exact-member-copy.md:14,59-61: Step 2 edits CHANGELOG.md (and files: lists CHANGELOG.md), while issue #1264 explicitly specifies "Wanted:  => fixed (99df4e4993)
+- agy-plan r1 F3 low plan/2026-12-24-1264-gitlab-exact-member-copy.md:11-15,53-58: .github/workflows/factory-github-drift.yml:36 currently pins HUB_SHA to a1a7707a3ea397d5602a682bb7bbe782 => fixed (99df4e4993)
