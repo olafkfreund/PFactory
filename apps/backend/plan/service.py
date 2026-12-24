@@ -148,6 +148,21 @@ def _dropped(session: PlanSession, owed_only: bool) -> bool:
     )
 
 
+def _poller_sets_up(session: PlanSession) -> bool:
+    """True only when the stage poller will run this first stage setup (#1237)."""
+    try:
+        from server.config import get_settings  # noqa: PLC0415
+    except ImportError:  # no web server, so no poller
+        return False
+    settings = get_settings()
+    return bool(
+        settings.ISSUE_STAGES_ENABLED
+        and settings.STAGE_POLLER_ENABLED
+        and session.status != "failed"
+        and not _dropped(session, True)  # not owed, rejected or discarded
+    )
+
+
 class _LeasedHttp:
     """The handoff transport: every POST confirms the emit lease first (#1234)."""
 
@@ -1774,10 +1789,18 @@ class PlanService:
 
     def _refuse_before_bootstrap(self, session: PlanSession) -> None:
         """Keep the row for a first stage bootstrap: take no hold before it (#1230)."""
-        if session.issue_stage_requested and not session.stage_state:
+        if not session.issue_stage_requested or session.stage_state:
+            return
+        sid = session.session_id
+        number = session.origin_issue_number
+        ref = f" of {session.repo}#{number}" if session.repo and number is not None else ""
+        if ref and _poller_sets_up(session):
             raise EmitInProgressError(
-                f"session {session.session_id!r} awaits its stage bootstrap; retry after it"
+                f"session {sid!r} awaits its first stage setup{ref}; retry after it"
             )
+        raise EmitInProgressError(  # claim no cause the code does not know (#1237)
+            f"session {sid!r}: the plan's first stage setup{ref} has not finished"
+        )
 
     @contextmanager
     def _holding_row(self, session: PlanSession) -> Iterator[None]:
