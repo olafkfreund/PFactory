@@ -164,8 +164,11 @@ Revert the commit. Old code ignores the stored `repo_configured` field.
 - 1 red: `pytest tests/test_plan_session_org_scope.py` on the old code → 37 failed, 17 passed
 - 1: `pytest` on that file, completion, tenant scoping, route roles and the MCP proxy → 173 passed
 - 1: approved ingest, agent API and issue stage tests → 66 passed; 22 more files that touch these routes → 567 passed
-- 1: `scripts/ratchet_lint.py` → PASSED
+- 1: `scripts/ratchet_lint.py` (ruff and `mypy --strict`) → PASSED, no new violation
+- 2: `python3 scripts/validate-catalog.py` → 5 entities, openapi.yaml and mkdocs.yml valid, exit 0
 - 2: docs/architecture.md
+- 2: openapi.yaml
+- 2: CHANGELOG.md
 - O1: `pytest tests/test_plan_session_org_scope.py` → passed
 - O2: the null cases in that file → passed
 
@@ -175,3 +178,6 @@ Revert the commit. Old code ignores the stored `repo_configured` field.
 - agy-plan r1 F1 [blocker] a viewer in another organisation makes a repository configured => fixed (9c6eb6ac05)
 - agy-plan r1 F2 a qualified repository from ingest-approved is qualified twice => fixed (9c6eb6ac05)
 - agy-plan r1 F3 the flag is hidden state and is not always set => fixed (9c6eb6ac05)
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 the catalogue check has no recorded run => fixed (docs/architecture.md)
+- agy-diff r1 F2 no recorded run of strict mypy => fixed (scripts/ratchet_lint.py)
