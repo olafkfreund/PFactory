@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1250
 spec: spec/2026-12-23-1250-setup-large-repo.md
 tiers:
@@ -191,3 +191,8 @@ before. The new test file has lint findings of the usual test kind (unused fake 
 imports, `git` run by name); the manager's strict gates run later.
 
 ## Review triage
+
+- agy-plan r1: 3 findings
+- agy-plan r1 F1 step 4 changes two handlers but is tiered light => fixed (3a6f8517f7)
+- agy-plan r1 F2 a symlinked ancestor of a deeper path is missed => fixed (3a6f8517f7)
+- agy-plan r1 F3 no real-git test covers a repository without the asked files => fixed (3a6f8517f7)
