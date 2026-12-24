@@ -148,8 +148,9 @@ Revert the commit. No data, setting or schema changes.
 
 ## Evidence
 
-- 1 red: `pytest tests/test_git_no_askpass.py` with the old source and the new tests → 2 failed (the recon test without a token and the workspace test)
+- 1 red: `pytest tests/test_git_no_askpass.py tests/test_workspace_git_no_askpass.py` with the old source and the new tests → 2 failed (the recon test without a token and the workspace test)
 - 1: `pytest tests/test_git_no_askpass.py tests/test_workspace_git_no_askpass.py tests/test_recon_clone_argv_never_carries_the_token.py` → 11 passed
+- 1: `pytest -n 4 apps/web-server/tests` → 466 passed, 2 failed (test_workspace_slug_traversal.py, no such table org_members; the same two fail on dev)
 - 2: `pytest -n 4 tests --ignore=tests/docker` with a logging git first in PATH → 6789 passed, 1 failed (test_never_returns_slash_tmp, which needs a HOME outside /tmp and fails on dev too); 1746 git calls, none to a remote host
 - 3: CHANGELOG.md
 - O1: tests/test_git_no_askpass.py
@@ -162,3 +163,6 @@ Revert the commit. No data, setting or schema changes.
 - agy-plan r1 F1 [blocker] high tests/missing_deps.py:97-129 (plan/2026-12-23-1259-no-askpass-on-clone.md:88-93): Putting the `project_workspace_service._run_git` test in `tests/test_git_no_askpass => fixed (8afb145d92)
 - agy-plan r1 F2 medium plan/2026-12-23-1259-no-askpass-on-clone.md:42-43,88-93 (apps/web-server/server/services/project_workspace_service.py:210-226,451): Outcome O2 requires that a proj => fixed (8afb145d92)
 - agy-plan r1 F3 medium plan/2026-12-23-1259-no-askpass-on-clone.md:57-61,83,96-101 (apps/backend/plan/repo_ref.py:48-52): Outcome O3 is "No test under `tests/` clones from a remote host" => fixed (8afb145d92)
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 low plan/2026-12-23-1259-no-askpass-on-clone.md:139,144-152: The plan's `## Tests` section requires running `pytest -n 4 apps/web-server/tests` ("same result as before th => fixed (PLACEHOLD)
+- agy-diff r1 F2 low plan/2026-12-23-1259-no-askpass-on-clone.md:146: The red-phase evidence line cites `pytest tests/test_git_no_askpass.py` as producing "2 failed (the recon test withou => fixed (PLACEHOLD)
