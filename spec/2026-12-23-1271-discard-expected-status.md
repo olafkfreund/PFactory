@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1271
 intent: intent/2026-12-23-1271-discard-expected-status.md
 ---
