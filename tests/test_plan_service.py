@@ -19,7 +19,7 @@ from plan.service import (  # noqa: E402
     PlanService,
     PlanServiceError,
     PlanSession,
-    StaleSessionError,
+    SessionStoreError,
 )
 from tests.fake_session_store import FakeSessionStore  # noqa: E402
 
@@ -367,7 +367,7 @@ def test_record_downstream_reports_a_store_that_did_not_take_the_write():
     svc = PlanService(session_store=store)
     svc._save(_keyed(svc, "42"))
     store.upsert_error = RuntimeError("db down")
-    with pytest.raises(StaleSessionError):
+    with pytest.raises(SessionStoreError):
         svc.record_downstream(_evt("aifactory", "failed", "42"))
 
 

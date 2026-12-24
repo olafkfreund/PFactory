@@ -29,6 +29,7 @@ from plan.stage_policy import (
     BoundApproval,
     StageJobState,
     StagePolicy,
+    StageSetupError,
     load_stage_policy,
     parse_approval,
     provider_user_id,
@@ -484,10 +485,15 @@ async def bootstrap_intent_pr(  # noqa: PLR0912, PLR0913, PLR0915 - staged git a
     )
     run_git = git_runner or _run_git
     if state.stage_status == "bootstrap_pending":
-        with clone_for_recon(state.repo, source_branch) as existing:
+        # Only our own file: the lookup must not depend on the repository's size (#1250).
+        intent_file = f"intent/{artifact_slug}.md"
+        with clone_for_recon(state.repo, source_branch, only=(intent_file,)) as existing:
             if existing.ok and existing.path is not None and existing.commit:
                 if existing.commit != state.pending_head_sha:
-                    raise ValueError("existing stage branch is not the pending commit")
+                    raise StageSetupError(
+                        f"existing stage branch is not the pending commit: check what "
+                        f"{source_branch} holds, then delete or rename it"
+                    )
                 if _read_stage_file(existing.path, "intent", artifact_slug) != markdown:
                     # The text changed after our push: publish on a new branch and leave
                     # the old one (#1245). Named from the old commit, so it never grows.
@@ -544,11 +550,16 @@ async def bootstrap_intent_pr(  # noqa: PLR0912, PLR0913, PLR0915 - staged git a
     url = _git_url(state.repo)
     env = _hardened_env(home=tmp, token=_recon_token() if url.startswith(_CRED_PREFIX) else "")
     try:
-        run_git(
-            ["clone", "--depth", "1", "--single-branch", "--branch", base_ref, url, str(work)],
-            cwd=tmp,
-            env=env,
-        )
+        try:
+            run_git(
+                ["clone", "--depth", "1", "--single-branch", "--branch", base_ref, url, str(work)],
+                cwd=tmp,
+                env=env,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise StageSetupError(
+                "base branch clone timed out; the repository may be too large for staged setup"
+            ) from exc
         base_sha = (
             run_git(["rev-parse", "HEAD"], cwd=str(work), env=env).stdout.strip() or state.base_sha
         )
@@ -571,7 +582,15 @@ async def bootstrap_intent_pr(  # noqa: PLR0912, PLR0913, PLR0915 - staged git a
         head_sha = run_git(["rev-parse", "HEAD"], cwd=str(work), env=env).stdout.strip()
         if before_push is not None:
             before_push(head_sha)
-        run_git(["push", "-u", "origin", source_branch], cwd=str(work), env=env)
+        try:
+            run_git(["push", "-u", "origin", source_branch], cwd=str(work), env=env)
+        except subprocess.CalledProcessError as exc:
+            # Never forced. Git's own text is remote-controlled, so it is not repeated.
+            raise StageSetupError(
+                f"push of {source_branch} was refused and will be retried; if it keeps failing, "
+                "check the token may push, and check what the branch holds before you "
+                "delete or rename it"
+            ) from exc
         published_at = datetime.now(UTC).isoformat()
         if after_push is not None:
             after_push(published_at)

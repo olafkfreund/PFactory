@@ -21,6 +21,7 @@ _BACKEND_DIR = Path(__file__).parent.parent / "apps" / "backend"
 if str(_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(_BACKEND_DIR))
 
+from plan.completion import build_completion_event  # noqa: E402
 from plan.service import PlanService  # noqa: E402
 from server.jobstore import PlanSessionStore  # noqa: E402
 from server.jobstore.plan_session_models import (  # noqa: E402
@@ -419,3 +420,242 @@ def test_mcp_ingest_registry_error_with_org_key_returns_503(env, monkeypatch):
 
 async def _noop_audit(**_kw: Any) -> None:
     return None
+
+
+# -- #1224: the target repo on list rows and completion events --
+
+
+def _ingest(client, service, repo: str):
+    resp = client.post(
+        "/api/plan/sessions/ingest-text",
+        json={"text": _PLAN, "title": "Target", "repo": repo},
+        headers={"X-U": "writer-a"},
+    )
+    assert resp.status_code == 200, resp.text
+    session = service.get(resp.json()["session_id"])
+    listed = client.get("/api/plan/sessions", headers={"X-U": "writer-a"}).json()
+    row = next(r for r in listed["sessions"] if r["session_id"] == session.session_id)
+    return row["repo"], build_completion_event(session)["repo"]
+
+
+def test_configured_repo_is_on_the_row_and_the_event(env):
+    client, _, _, service, _, _, _ = env
+    assert _ingest(client, service, "acme/a") == ("acme/a", "acme/a")
+
+
+def test_file_upload_of_a_configured_repo_is_reported(env):
+    client, _, _, service, _, _, _ = env
+    resp = client.post(
+        "/api/plan/sessions/ingest",
+        files={"file": ("plan.md", _PLAN)},
+        data={"repo": "acme/a"},
+        headers={"X-U": "writer-a"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert service.get(resp.json()["session_id"]).summary()["repo"] == "acme/a"
+
+
+@pytest.mark.parametrize("source", ["free", "plan-session"])
+def test_unconfigured_repo_is_not_reported(env, monkeypatch, source):
+    client, _, _, service, registry, _, _ = env
+    if source == "plan-session":
+        # what ensure_tracked_project leaves behind after a free-text ingest
+        projects = registry.load_projects()
+        projects["acme-typed"] = {"repo": "acme/typed", "org_id": "A", "source": source}
+        monkeypatch.setattr(registry, "load_projects", lambda: projects)
+    assert _ingest(client, service, "acme/typed") == (None, None)
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "expected"),
+    [
+        ({"repo": "acme/x"}, None),
+        # an issue number alone proves nothing: the from-issue caller types the repo
+        ({"repo": "acme/x", "origin_issue_number": 7}, None),
+        ({"repo": "g/s/p", "provider": "gitlab", "repo_configured": True}, "gitlab:g/s/p"),
+        ({"repo": "gitlab:g/p", "repo_configured": True}, "gitlab:g/p"),
+        ({"repo": "gitlab:g/p", "provider": "gitlab", "repo_configured": True}, "gitlab:g/p"),
+        ({"repo": "GitLab:g/p", "provider": "gitlab", "repo_configured": True}, "gitlab:g/p"),
+        ({"repo": "gitlab:gitlab:g/p", "provider": "gitlab", "repo_configured": True}, None),
+        ({"repo": "gitlab:gitlab:g/p", "repo_configured": True}, None),
+        ({"repo": "github:github:acme/x", "repo_configured": True}, None),
+        ({"repo": "github:g/p", "provider": "gitlab", "repo_configured": True}, None),
+        ({"repo": "acme/x.git", "repo_configured": True}, "acme/x"),
+        ({"repo": "acme/x/", "repo_configured": True}, "acme/x"),
+        ({"repo": "/acme/x.git/", "repo_configured": True}, "acme/x"),
+        ({"repo": "acme//x", "repo_configured": True}, None),
+        ({"repo": "https://github.com/acme/x", "repo_configured": True}, None),
+        ({"repo": "git@github.com:acme/x", "repo_configured": True}, None),
+        ({"repo": "acme", "repo_configured": True}, None),
+        ({"repo": "acme/x@main", "repo_configured": True}, None),
+        ({"repo_configured": True}, None),
+    ],
+)
+def test_target_repo_shapes(env, kwargs, expected):
+    service = env[3]
+    session = service.ingest_text(_PLAN, title="T", **kwargs)
+    assert session.summary()["repo"] == expected
+    assert build_completion_event(session)["repo"] == expected
+
+
+def test_a_plan_session_record_does_not_hide_the_configured_one(env, monkeypatch):
+    client, _, _, service, registry, _, _ = env
+    projects = {
+        "acme-a": {"repo": "acme/a", "org_id": "A", "source": "plan-session"},
+        **registry.load_projects(),
+    }
+    monkeypatch.setattr(registry, "load_projects", lambda: projects)
+    assert _ingest(client, service, "acme/a") == ("acme/a", "acme/a")
+
+
+@pytest.mark.parametrize("staged", [False, True, "no-issue-intake"])
+@pytest.mark.parametrize(("repo", "expected"), [("acme/a", "acme/a"), ("acme/typed", None)])
+def test_issue_intake_reports_only_a_configured_repo(env, monkeypatch, staged, repo, expected):
+    client, _, _, service, _, _, _ = env
+    pp = importlib.import_module("server.routes.plan_pipeline")
+    monkeypatch.setattr(
+        pp, "get_settings", lambda: SimpleNamespace(ISSUE_STAGES_ENABLED=bool(staged))
+    )
+    if staged == "no-issue-intake":
+        monkeypatch.setattr(service, "ingest_from_issue", None)
+    resp = client.post(
+        "/api/plan/sessions/from-issue",
+        # auto start would ask the provider for the default branch: no network in a test
+        json={
+            "repo": repo,
+            "issue_number": 7,
+            "title": "T",
+            "body": _PLAN,
+            "auto_start_stage": False,
+        },
+        headers={"X-U": "writer-a"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert service.get(resp.json()["session_id"]).summary()["repo"] == expected
+
+
+def _approved(env, monkeypatch, provider: str, repo: str):
+    """MCP ingest-approved as writer-a: the reported repo of the new session."""
+    from tests.test_ingest_approved import _artifacts  # noqa: PLC0415
+
+    _, _, _, service, _, session_local, _ = env
+    proxy = importlib.import_module("server.mcp_stdio.router")
+    auth = importlib.import_module("server.mcp_remote.auth")
+    key = auth.AuthenticatedKey(
+        key_id="key-w", scopes=frozenset({"plan:write"}), user_id="writer-a", org_id="A"
+    )
+    app = FastAPI()
+    app.include_router(proxy.router)
+
+    async def _db():
+        async with session_local() as db:
+            yield db
+
+    app.dependency_overrides[proxy.get_db] = _db
+    for route in app.routes:
+        if hasattr(route, "dependant"):
+            for dependency in route.dependant.dependencies:
+                if dependency.call.__closure__:
+                    app.dependency_overrides[dependency.call] = lambda: key
+    monkeypatch.setattr(proxy, "SERVICE", service)
+    monkeypatch.setattr(proxy, "log_audit_event_bg", _noop_audit)
+    resp = TestClient(app).post(
+        "/api/mcp-stdio/plan/sessions/ingest-approved",
+        json={
+            "slug": "2026-11-23-3865-factory-cli",
+            "provider": provider,
+            "repo": repo,
+            "base_ref": "main",
+            "branch": "feat/x",
+            "head_sha": "b" * 40,
+            "artifacts": _artifacts(),
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    return service.get(resp.json()["session_id"]).summary()["repo"]
+
+
+def _with_gitlab_project(env, monkeypatch) -> None:
+    registry = env[4]
+    projects = registry.load_projects()
+    projects["gl"] = {"repo": "g/p", "org_id": "A", "settings": {"gitProvider": "gitlab"}}
+    monkeypatch.setattr(registry, "load_projects", lambda: projects)
+
+
+@pytest.mark.parametrize(
+    ("provider", "repo", "expected"),
+    [
+        ("github", "acme/a", "acme/a"),
+        ("gitlab", "g/p", "gitlab:g/p"),
+        ("gitlab", "gitlab:g/p", "gitlab:g/p"),
+        # the prefix names another host than `provider` claims
+        ("github", "gitlab:g/p", None),
+    ],
+)
+def test_approved_artifact_intake_reports_the_repo_once_qualified(
+    env, monkeypatch, provider, repo, expected
+):
+    _with_gitlab_project(env, monkeypatch)
+    assert _approved(env, monkeypatch, provider, repo) == expected
+
+
+def test_qualified_repo_on_text_upload_and_issue_intake(env, monkeypatch):
+    client, _, _, service, _, _, _ = env
+    _with_gitlab_project(env, monkeypatch)
+    pp = importlib.import_module("server.routes.plan_pipeline")
+    monkeypatch.setattr(pp, "get_settings", lambda: SimpleNamespace(ISSUE_STAGES_ENABLED=False))
+    assert _ingest(client, service, "gitlab:g/p") == ("gitlab:g/p", "gitlab:g/p")
+    writer = {"X-U": "writer-a"}
+    upload = client.post(
+        "/api/plan/sessions/ingest",
+        files={"file": ("plan.md", _PLAN)},
+        data={"repo": "gitlab:g/p"},
+        headers=writer,
+    )
+    issue = client.post(
+        "/api/plan/sessions/from-issue",
+        json={
+            "repo": "gitlab:g/p",
+            "provider": "gitlab",
+            "issue_number": 7,
+            "title": "T",
+            "body": _PLAN,
+            "auto_start_stage": False,
+        },
+        headers=writer,
+    )
+    for resp in (upload, issue):
+        assert resp.status_code == 200, resp.text
+        assert service.get(resp.json()["session_id"]).summary()["repo"] == "gitlab:g/p"
+
+
+def test_a_record_in_another_org_does_not_make_the_repo_configured(env, monkeypatch):
+    client, _, _, service, registry, session_local, _ = env
+    models = importlib.import_module("server.database.models")
+
+    async def _view_b() -> None:
+        async with session_local() as db:
+            db.add(models.OrgMember(org_id="B", user_id="writer-a", role="viewer"))
+            await db.commit()
+
+    asyncio.run(_view_b())
+    projects = {
+        "typed-a": {"repo": "acme/shared", "org_id": "A", "source": "plan-session"},
+        "real-b": {"repo": "acme/shared", "org_id": "B"},
+        **registry.load_projects(),
+    }
+    monkeypatch.setattr(registry, "load_projects", lambda: projects)
+    assert _ingest(client, service, "acme/shared") == (None, None)
+
+
+def test_ingest_org_sets_the_flag_without_a_repo(monkeypatch):
+    pp = importlib.import_module("server.routes.plan_pipeline")
+
+    async def _allow(*_a: Any) -> str:
+        return "A"
+
+    monkeypatch.setattr(pp, "authorize_plan_ingest", _allow)
+    monkeypatch.setattr(pp, "_projects_for", lambda _user: {})
+    request = SimpleNamespace(state=SimpleNamespace(user={"id": "writer-a"}))
+    assert asyncio.run(pp._ingest_org(request, None, None)) == "A"
+    assert request.state.repo_configured is False

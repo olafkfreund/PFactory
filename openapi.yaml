@@ -372,6 +372,12 @@ components:
           type: array
           items: { type: object }
           description: Decomposed epics + child issues.
+        repo:
+          type: string
+          nullable: true
+          description: >-
+            Target repository (owner/name, or provider:path off GitHub) that matched a
+            configured project of the authorized organization at intake; null otherwise (#1224).
 
     EmitResult:
       type: object

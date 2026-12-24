@@ -20,6 +20,7 @@ import os
 import re
 import socket
 import threading
+import time
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from contextvars import ContextVar, copy_context
@@ -58,6 +59,7 @@ from plan.models import Criterion, NormalizedPlan, slugify
 from plan.plan_types import apply as plan_type_apply, select_for
 from plan.recon import classify_change_mode, reconnoiter
 from plan.recon.org_context import read_org_context
+from plan.repo_ref import GITHUB, parse_repo_ref, provider_of, qualify_repo
 from plan.review.approval import (
     approve as approve_review,
     is_valid as approval_is_valid,
@@ -109,6 +111,7 @@ __all__ = [
     "PlanServiceError",
     "PlanSession",
     "SessionStatus",
+    "SessionStoreError",
     "StaleSessionError",
     "board_state",
 ]
@@ -248,6 +251,8 @@ class PlanSession(BaseModel):
     # was only known at emit; threading it here lets planning be code-aware.
     # `base_ref` defaults to the repo's default branch when omitted.
     repo: str | None = None
+    # #1224: `repo` matched a configured project at intake; see `target_repo`.
+    repo_configured: bool = False
     base_ref: str | None = None
     provider: str = "github"
     project_id: str | None = None
@@ -396,12 +401,39 @@ class PlanSession(BaseModel):
             "estimated_cost_usd": ce.monthly_usd if ce and ce.lines else None,
         }
 
+    @property
+    def target_repo(self) -> str | None:
+        """The repo to report (#1224); None unless it matched a configured project.
+
+        An issue intake alone does not count: its caller types `repo` and nothing checks it.
+
+        CFactory decides who may see a work item from it, so never guess it.
+        """
+        if not self.repo_configured:
+            return None
+        value = (self.repo or "").strip()
+        head, sep, tail = value.partition(":")
+        if sep and head.lower() == self.provider != GITHUB:
+            value = tail  # ingest-approved keeps the caller's text: qualify once, not twice
+        ref = parse_repo_ref(qualify_repo(self.provider, value))
+        if ref is None:
+            return None
+        provider, path = ref
+        # The same slash and `.git` trimming authorization matched with (canonical_repo_ref).
+        path = path.rstrip("/").removesuffix(".git").strip("/")
+        parts = path.split("/")
+        # ":" is a URL, an SSH form or a second provider prefix.
+        if ":" in path or "@" in path or len(parts) < 2 or not all(parts):  # noqa: PLR2004 - owner/name
+            return None
+        return qualify_repo(provider, path)
+
     def summary(self) -> dict:
         return {
             "session_id": self.session_id,
             "project_id": self.project_id,
             "tenant_id": self.tenant_id,
             "title": self.plan.title,
+            "repo": self.target_repo,
             "status": self.status,
             "board_state": self.board_state(),
             "target_kind": self.plan.target_kind,
@@ -497,6 +529,21 @@ class StaleSessionError(PlanServiceError):
     this copy was read, so saving it would silently undo that write. Routes
     answer 409; the caller reloads and retries.
     """
+
+
+class SessionStoreError(Exception):
+    """The shared session store did not take a write (#1246). Routes answer 503.
+
+    Deliberately not a :class:`PlanServiceError`: the routes map those to 400 and 404.
+    """
+
+    @property
+    def client_message(self) -> str:
+        return str(self)
+
+
+# Waits before the retries of a write that records what already exists outside (#1246).
+_SAVE_RETRY_DELAYS = (0.2, 0.5)
 
 
 # A session may be deleted only from these statuses (#798). Deliberately NOT
@@ -989,23 +1036,23 @@ class PlanService:
         if self._sessions:
             logger.info("loaded %d persisted plan session(s)", len(self._sessions))
 
-    def _save(self, session: PlanSession, *, mirror: bool = True) -> None:
-        """Persist one session: durable job-state row + optional disk mirror.
+    def _save(self, session: PlanSession, *, mirror: bool = True, strict: bool = True) -> None:
+        """Persist one session: shared store, then job-state row, then disk mirror.
 
-        Every state transition funnels through here, so this is where the
-        durable RFC-0016 row is kept in lockstep with the in-memory session
-        (independent of the opt-in JSON disk mirror). Never raises — both the
-        durable mirror and the disk write are best-effort telemetry of state,
-        not part of the request's success contract.
-
-        One exception (#758): :class:`StaleSessionError` propagates. It means
-        this copy is older than the shared row, so writing it would undo
-        someone else's change; nothing is written anywhere and the caller's
-        operation stops. Every other store failure is still swallowed.
+        Raises :class:`StaleSessionError` (#758) when the shared row moved on, and
+        :class:`SessionStoreError` (#1246) when the shared store did not take the
+        write; nothing else is written then. ``strict=False`` logs that second
+        case and goes on: only for a write that a later checked write of the same
+        object covers, or one made while another error is already propagating.
+        The job row and the disk mirror stay best-effort.
         """
         # The shared session row first (#755): it is what other replicas read,
         # so it must be written before we consider the transition visible.
-        self._upsert_session(session)
+        if not self._upsert_session(session):
+            if not strict:
+                return
+            self._forget_refused(session)
+            raise SessionStoreError("the plan could not be saved; retry")
         # Durable job-state row (RFC-0016 #217) — runs whether or not the
         # JSON disk mirror is enabled; a no-op when no durable store is set.
         if mirror:  # False: an edit has already written the row (#1209)
@@ -1027,16 +1074,50 @@ class PlanService:
 
     # ── durable job-state mirror (RFC-0016 #217) ────────────────────────
 
-    def _upsert_session(self, session: PlanSession) -> None:
+    def _save_after_effect(self, session: PlanSession, made: str) -> None:
+        """Save what already exists outside PFactory: retry, then name it (#1246)."""
+        for delay in (*_SAVE_RETRY_DELAYS, None):
+            try:
+                self._save(session)
+                with self._store_lock:  # a failed try cached the pre-effect copy
+                    self._sessions[session.session_id] = session
+                return
+            except SessionStoreError:
+                if delay is None:
+                    break
+                time.sleep(delay)
+            except StaleSessionError:
+                logger.error("%s: not recorded on %s", made, session.session_id)
+                raise
+        logger.error("%s: not recorded on %s", made, session.session_id)
+        raise SessionStoreError(
+            f"{made} exists but the plan could not be saved; check it before repeating"
+        )
+
+    def _forget_refused(self, session: PlanSession) -> None:
+        """Put the last stored copy back in the cache, so no read shows a refused write."""
+        sid = session.session_id
+        with self._store_lock:
+            if self._sessions.get(sid) is not session:
+                return
+            if session._store_raw is not None:
+                kept = PlanSession.model_validate_json(session._store_raw)
+                kept._store_version = session._store_version
+                kept._store_raw = session._store_raw
+                self._sessions[sid] = kept
+            elif not session._store_version:  # never stored, or only the disk copy
+                del self._sessions[sid]
+
+    def _upsert_session(self, session: PlanSession) -> bool:
         """Compare-and-set the session into the shared store (#758).
 
         Raises :class:`StaleSessionError`, after refreshing the cached copy,
-        when the row moved on since this copy was read. Any other store
-        failure is logged and swallowed: a DB hiccup must not fail the request.
+        when the row moved on since this copy was read. False, with a log line,
+        for any other store failure: :meth:`_save` decides what that means.
         """
         store = self._session_store
         if store is None:
-            return
+            return True
         sid = session.session_id
         try:
             for attempt in reversed(range(4)):  # one write, then up to three merges
@@ -1054,7 +1135,7 @@ class PlanService:
                     break
         except Exception as exc:  # noqa: BLE001 — a DB hiccup must not fail the request
             logger.warning("shared plan-session write failed for %s: %s", sid, exc)
-            return
+            return False
         if version is None:
             # A missing row also fails the compare-and-set: tell the two apart.
             try:
@@ -1071,6 +1152,7 @@ class PlanService:
             )
         session._store_version = version
         session._store_raw = payload
+        return True
 
     @staticmethod
     def _adopt_feedback(store: SessionStore, session: PlanSession) -> bool:
@@ -1211,8 +1293,7 @@ class PlanService:
         # write (RFC-0016 #217). `_save` takes the lock separately afterwards.
         with self._store_lock:
             self._sessions[session.session_id] = session
-        self._save(session)
-        return session
+        return session  # the caller saves: one write, so an ingest is all or nothing
 
     def ingest_text(
         self,
@@ -1223,6 +1304,7 @@ class PlanService:
         category: str = "",
         template: str = "",
         repo: str | None = None,
+        repo_configured: bool = False,
         base_ref: str | None = None,
         provider: str = "github",
         project_id: str | None = None,
@@ -1246,6 +1328,7 @@ class PlanService:
         session.selected_category = category
         session.selected_template = template
         session.repo = repo or None  # RFC-0010: target repo for reconnaissance
+        session.repo_configured = repo_configured
         session.base_ref = base_ref or None
         session.provider = provider
         session.project_id = project_id
@@ -1270,6 +1353,7 @@ class PlanService:
         category: str = "",
         template: str = "",
         repo: str | None = None,
+        repo_configured: bool = False,
         base_ref: str | None = None,
         autonomy_tier: str | None = None,
         tenant_id: str = "default",
@@ -1294,6 +1378,7 @@ class PlanService:
         session.selected_category = category
         session.selected_template = template
         session.repo = repo or None  # RFC-0010: target repo for reconnaissance
+        session.repo_configured = repo_configured
         session.base_ref = base_ref or None
         self._save(session)
         return session
@@ -1398,8 +1483,6 @@ class PlanService:
                         raise EmitInProgressError(
                             f"an issue intake for {repo}#{issue_number} is already running"
                         )
-                    import time  # noqa: PLC0415
-
                     time.sleep(0.025)
             try:
                 existing = self.find_active_issue_session(tenant, prov, repo, issue_number)
@@ -1415,6 +1498,7 @@ class PlanService:
                     project_id=kwargs.get("project_id"),
                     autonomy_tier=kwargs.get("autonomy_tier"),
                     origin_issue_number=issue_number,
+                    repo_configured=bool(kwargs.get("repo_configured")),
                     tenant_id=tenant,
                     org_id=kwargs.get("org_id"),
                     originator=kwargs.get("originator"),
@@ -1427,7 +1511,7 @@ class PlanService:
                     with suppress(Exception):
                         store.delete_if_lease_owner(claim_id, owner)
 
-    def ingest_approved(  # noqa: PLR0913, PLR0915 - claim and review need intake identity
+    def ingest_approved(  # noqa: PLR0912, PLR0913, PLR0915 - claim and review need intake identity
         self,
         artifacts: list[dict[str, str]],
         *,
@@ -1435,6 +1519,7 @@ class PlanService:
         repo: str,
         base_ref: str,
         project_id: str,
+        repo_configured: bool = False,
         tenant_id: str = "default",
         org_id: str | None = None,
         originator: str | None = None,
@@ -1477,8 +1562,6 @@ class PlanService:
             store = self._session_store
             claimed = False
             if store is not None:
-                import time  # noqa: PLC0415
-
                 retries = 40
                 for attempt in range(retries):
                     store.upsert(
@@ -1506,6 +1589,10 @@ class PlanService:
                 session.agent_identity = agent_identity
                 session.provider = provider
                 session.repo = repo
+                # Here `provider` is the caller's claim: a prefix naming another host is null.
+                session.repo_configured = repo_configured and (
+                    provider != GITHUB or provider_of(repo) == GITHUB
+                )
                 session.base_ref = base_ref
                 session.project_id = project_id
                 session.source_artifacts = [
@@ -1521,10 +1608,12 @@ class PlanService:
                     )
                     session.submission_id = submission_id
                     self._save(session)
+                except SessionStoreError:
+                    raise  # the review passed; only its write was lost (#1246)
                 except BaseException as exc:
                     session.status = "failed"
                     session.process_error = type(exc).__name__
-                    self._save(session)
+                    self._save(session, strict=False)  # keep the original error
                     raise
                 return session, True
             finally:
@@ -1846,8 +1935,12 @@ class PlanService:
         stop = _start_row_renewal(store, sid, stamp, lease_heartbeat_interval())
         token = _RUN_GRANT.set((sid, stamp))
         held = _HELD_ROW.set(sid)
+        before, lost = session.status, False
         try:
             yield
+        except SessionStoreError:
+            lost = True
+            raise
         finally:
             stop.set()
             _HELD_ROW.reset(held)
@@ -1855,7 +1948,8 @@ class PlanService:
                 try:
                     shown = self.get(sid)
                 except PlanServiceError:  # deleted elsewhere: end the row anyway
-                    shown = session
+                    # or a disk copy whose change was refused: show what it was before
+                    shown = session.model_copy(update={"status": before}) if lost else session
                 if shown.status in _TRANSIENT:  # writing it would keep the row running
                     shown = shown.model_copy(update={"status": "failed"})
                 self._mirror(shown)
@@ -1912,13 +2006,14 @@ class PlanService:
         session.status = "ingested"
         try:
             self._save(session, mirror=False)
-        except StaleSessionError:
+        except (StaleSessionError, SessionStoreError) as exc:
             cached = self._sessions.get(session_id)
             if cached is session:  # not reloaded: it still holds the refused edit
                 with self._store_lock:
                     self._sessions.pop(session_id, None)
-            if cached is not None:  # None: deleted elsewhere
-                status = prior_status if cached is session else cached.status
+            # None: deleted elsewhere, or a disk copy dropped by the lost write.
+            if cached is not None or isinstance(exc, SessionStoreError):
+                status = prior_status if cached is None or cached is session else cached.status
                 # Undo only this edit's write: a newer outcome stays.
                 self._mirror_unless_running(session, status, only_over="ingested")
             raise
@@ -2067,8 +2162,8 @@ class PlanService:
                 if session.issue_stage_requested and not session.stage_state:
                     session.bootstrap_owed = True  # the poller sets it up now
             self._save(session)
-        except StaleSessionError:
-            raise  # another replica changed it (#758): a conflict, not a failed run
+        except (StaleSessionError, SessionStoreError):
+            raise  # a conflict (#758) or a lost write (#1246), not a failed run
         except Exception as exc:
             logger.exception("process() failed for session %s", session_id)
             if prior_status in _KEEP_ON_FAILED_PROCESS:
@@ -2077,7 +2172,8 @@ class PlanService:
                 raise
             session.status = "failed"
             session.process_error = type(exc).__name__
-            self._save(session)  # StaleSessionError: another run or edit owns the plan now
+            # StaleSessionError: another run or edit owns the plan now.
+            self._save(session, strict=False)
             if isinstance(exc, TokenCeilingError):
                 notify_completion(session)  # terminal event + sentinel, typed halt_reason
             raise
@@ -2526,10 +2622,6 @@ class PlanService:
         except SyncError:
             return False
         self._save(session)
-        if self._session_store is not None:  # _save swallows store errors: confirm it landed
-            stored = self._load_from_store(session.session_id)
-            if stored is None or stored.downstream != session.downstream:
-                raise StaleSessionError(f"feedback for {session.session_id!r} was not stored")
         return True
 
     def outcome_history(self, session: PlanSession) -> str:
@@ -3016,7 +3108,7 @@ class PlanService:
                     actor="system:stale-ingest-sweep",
                     reason=f"ingested {age / 3600:.0f}h ago and never processed (#808)",
                 )
-            except (PlanServiceError, ValueError, TypeError) as exc:
+            except (PlanServiceError, SessionStoreError, ValueError, TypeError) as exc:
                 logger.warning("failed to discard stale ingested session %s: %s", sid, exc)
                 continue
             discarded.append(sid)
@@ -3239,7 +3331,7 @@ class PlanService:
         """A setup that fails before ``stage_state`` is not owed any more (#1234)."""
         try:
             yield
-        except (EmitInProgressError, StaleSessionError):
+        except (EmitInProgressError, StaleSessionError, SessionStoreError):
             raise
         except Exception:
             # Under the row: this attempt's grant if it still has one (a superseded
@@ -3249,7 +3341,7 @@ class PlanService:
                 session = self.get(session_id)
                 if session.bootstrap_owed and not session.stage_state:
                     session.bootstrap_owed = False
-                    self._save(session)
+                    self._save(session, strict=False)  # keep the original error
             raise
 
     def _bootstrap_issue_stage(
@@ -3327,7 +3419,7 @@ class PlanService:
                 state.last_comment_since = at
                 state.pending_published_at = at
                 session.stage_state = asdict(state)
-                self._save(session)
+                self._save(session, strict=False)  # the final save carries it
 
             state = runner.run(
                 bootstrap_intent_pr(
@@ -3341,7 +3433,9 @@ class PlanService:
             )
             session = self.get(session_id)
             session.stage_state = asdict(state)
-            self._save(session)
+            self._save_after_effect(
+                session, f"draft PR #{state.pr_number} on branch {state.source_branch}"
+            )
             return session
 
     def poll_issue_stage(  # noqa: PLR0911, PLR0912, PLR0915 - one guarded transition per poll
@@ -3448,7 +3542,7 @@ class PlanService:
                         state.last_comment_since = at
                         state.pending_published_at = at
                         session.stage_state = asdict(state)
-                        self._save(session)
+                        self._save(session, strict=False)  # the final save carries it
 
                     try:
                         state = runner.run(
@@ -3505,7 +3599,9 @@ class PlanService:
                         )
                     return self._finish_stage_handoff(session_id, session, state, provider, runner)
                 session.stage_state = asdict(state)
-                self._save(session)
+                self._save_after_effect(
+                    session, f"a push to {state.source_branch} (PR #{state.pr_number})"
+                )
                 return session
             if live_sha != state.head_sha:
                 state.head_sha = live_sha
@@ -3558,7 +3654,10 @@ class PlanService:
                 if approval.stage == "spec":
                     from plan.recon.clone import clone_for_recon  # noqa: PLC0415
 
-                    with clone_for_recon(state.repo, state.source_branch) as clone:
+                    spec_file = f"spec/{state.artifact_slug}.md"
+                    with clone_for_recon(
+                        state.repo, state.source_branch, only=(spec_file,)
+                    ) as clone:
                         if not clone.ok or clone.path is None or clone.commit != state.head_sha:
                             raise PlanServiceError("reviewed spec branch could not be verified")
                         spec_path = clone.path / "spec" / f"{state.artifact_slug}.md"
@@ -3625,7 +3724,7 @@ class PlanService:
                     state.last_comment_since = at
                     state.pending_published_at = at
                     session.stage_state = asdict(state)
-                    self._save(session)
+                    self._save(session, strict=False)  # the final save carries it
 
                 try:
                     state = runner.run(
@@ -3643,7 +3742,7 @@ class PlanService:
                     logger.warning(
                         "stage PR advance failed for %s (%s)", session_id, type(exc).__name__
                     )
-                    if isinstance(exc, StaleSessionError):
+                    if isinstance(exc, (StaleSessionError, SessionStoreError)):
                         raise
                     if not isinstance(exc, ValueError):
                         return self.get(session_id)
@@ -3666,11 +3765,13 @@ class PlanService:
                     session.status = approved_session.status
                     return self._finish_stage_handoff(session_id, session, state, provider, runner)
                 session.stage_state = asdict(state)
-                self._save(session)
+                self._save_after_effect(
+                    session, f"a push to {state.source_branch} (PR #{state.pr_number})"
+                )
                 return session
             return session
 
-    def _finish_stage_handoff(
+    def _finish_stage_handoff(  # noqa: PLR0912, PLR0915 - one ordered write and publish path
         self,
         session_id: str,
         session: PlanSession,
@@ -3701,7 +3802,7 @@ class PlanService:
                 save_result=False,
                 stage_handoff=True,
             )
-        except (StaleSessionError, EmitInProgressError):
+        except (StaleSessionError, EmitInProgressError, SessionStoreError):
             raise  # nothing was sent: the stored stage stays as it was (#1234)
         except Exception as exc:  # noqa: BLE001 - leave an approved handoff retryable
             logger.warning("stage handoff pending for %s (%s)", session_id, type(exc).__name__)
@@ -3713,7 +3814,11 @@ class PlanService:
             state.stage_status = "failed"
             result.status = "needs_human"
             result.stage_state = asdict(state)
-            self._save(result)
+            lost: SessionStoreError | None = None
+            try:
+                self._save_after_effect(result, "an AIFactory task (outcome unknown)")
+            except SessionStoreError as exc:
+                lost = exc  # still label and comment, then say so
             with self._leased_writes(session_id, provider) as leased:
                 runner.run(sync_stage_label(leased, state.issue_number, "needs_human"))
                 if hasattr(leased, "add_comment"):
@@ -3723,12 +3828,21 @@ class PlanService:
                             "Task creation outcome unknown; check AIFactory before retrying.",
                         )
                     )
+            if lost:
+                raise lost
             return result
         state.current_stage = "building" if contract_result.get("ok") else "approved"
         if state.current_stage == "building":
             state.stage_status = "approved"
         result.stage_state = asdict(state)
-        self._save(result)
+        lost = None
+        if state.current_stage == "building":
+            try:
+                self._save_after_effect(result, f"AIFactory task {result.aifactory_task_id}")
+            except SessionStoreError as exc:
+                lost = exc  # still label and comment, then say so
+        else:
+            self._save(result)
         if state.current_stage == "building":
             with self._leased_writes(session_id, provider) as leased:
                 runner.run(sync_stage_label(leased, state.issue_number, "building"))
@@ -3739,6 +3853,8 @@ class PlanService:
                             f"Signed contract handed off as task {result.aifactory_task_id}.",
                         )
                     )
+        if lost:
+            raise lost
         return result
 
     def _emit(
@@ -3795,7 +3911,7 @@ class PlanService:
             session.emit_result = EmitResult(
                 dry_run=False, epic_number=epic_number, child_numbers=child_numbers
             ).model_dump()
-            self._save(session)
+            self._save(session, strict=False)  # the next write carries every number
 
         result = emit_to_github(
             session.epic,
@@ -3853,7 +3969,14 @@ class PlanService:
                 )
             except Exception:  # noqa: BLE001 — artifact emit must never break a plan emit
                 logger.warning("plan artifact emit failed", exc_info=True)
-        self._save(session)
+        if dry_run or session.emitted_issue_number is None:
+            self._save(session)
+        else:
+            numbers = (session.emit_result or {}).get("child_numbers") or {}
+            children = "".join(f", #{n}" for n in numbers.values())
+            self._save_after_effect(
+                session, f"epic #{session.emitted_issue_number}{children} in {repo}"
+            )
         return session
 
     def _emit_contract(  # noqa: PLR0912, PLR0915 - explicit security and handoff gates
@@ -4133,7 +4256,11 @@ class PlanService:
             session.correlation_key = corr
             notify_completion(session)
         if save_result:
-            self._save(session)
+            if not dry_run and (result.get("ok") or result.get("outcome") == "unknown"):
+                task = session.aifactory_task_id if result.get("ok") else "(outcome unknown)"
+                self._save_after_effect(session, f"AIFactory task {task}")
+            else:
+                self._save(session)
         return session
 
     def approve_access(

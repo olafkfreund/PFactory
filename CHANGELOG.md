@@ -5,6 +5,9 @@
 ### Bug Fixes
 
 - An action that holds a plan (waive, approve, emit and the like) no longer takes one of the `PFACTORY_MAX_CONCURRENT_PLANS` slots; a waive, re-gate or access approval refused before the first stage setup names that setup and says to retry only when the stage poller will run it; the waive and access approval routes run off the event loop (#1237).
+- A plan change the shared session store did not take now answers 503 instead of success. An emit or handoff still finishes, and the error names the issues, PR or task it created (#1246).
+- Issue staging reads the base-branch policy and its own intent branch without checking out the whole repository, so a large repository no longer blocks setup; a setup that still cannot go on logs why (#1250).
+- Plan session rows and completion events now carry `repo`, the target repository, when it matches a configured project, and null otherwise (#1224).
 - An edited plan whose old intent branch was already pushed is published on a new branch; the old branch is left in place (#1245).
 - Removed the unused `plan.agent_api.plan_process`, which ran a plan without holding its row (#1244).
 - A run that another run replaced no longer writes the plan, and a rejected plan gets no draft PR until its text changes and it is processed again (#1238).

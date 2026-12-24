@@ -1894,7 +1894,7 @@ def pushed(shared, monkeypatch, tmp_path):
         return f"{stage}/{slug}.md"
 
     @contextmanager
-    def clone(*_a):
+    def clone(*_a, **_k):
         ok = "branch" in remote
         yield SimpleNamespace(ok=ok, path=tmp_path if ok else None, commit="c" * 40 if ok else None)
 
