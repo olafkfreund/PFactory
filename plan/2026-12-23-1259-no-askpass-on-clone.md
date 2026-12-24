@@ -13,6 +13,7 @@ files:
   - apps/backend/plan/recon/clone.py
   - apps/web-server/server/services/project_workspace_service.py
   - tests/test_git_no_askpass.py
+  - tests/test_workspace_git_no_askpass.py
   - tests/conftest.py
   - tests/test_recon_clone_argv_never_carries_the_token.py
   - CHANGELOG.md
@@ -62,10 +63,12 @@ Decided by the manager on the owner's pre-approval of 2026-12-23:
   `extra_env` is applied after, so a stored credential still wins.
 - No shared helper: there are two sites, two to four lines each, and `clone.py` imports nothing
   from `core`.
-- Tests: one autouse fixture in `tests/conftest.py` fails a clone from `github.com` or
-  `gitlab.com` in `_run_git`, the way a real failed clone does. The affected tests already pass
-  with a failed clone. One fixture covers all of them and the next one; stubs per test would
-  touch eight files. Reserved names (`.invalid`, `evil.example`, `127.0.0.1`) stay real.
+- Tests: one autouse fixture in `tests/conftest.py` fails a clone from any remote host in `_run_git`,
+  the way a real failed clone does. Local paths, `127.0.0.1`, `localhost`, `::1` and the reserved
+  `.invalid` and `.example` names stay real. The affected tests already pass with a failed clone.
+  One fixture covers all of them and the next one; stubs per test would touch eight files.
+- The test of the web server's `_run_git` has its own file: `tests/missing_deps.py` skips a whole
+  file that imports `server` where FastAPI is not installed.
 - `test_a_caller_supplied_clone_url_gets_no_token_in_the_env` asserts that `GIT_ASKPASS` is
   absent. It now asserts that it is empty or absent.
 
@@ -99,8 +102,8 @@ Known limits, not changed here (the issue is about askpass):
 | Outcome | Proven by | When |
 |---|---|---|
 | O1 no askpass for recon and stage git; token helper kept | `pytest tests/test_git_no_askpass.py` (two `recon` tests) | pre-merge |
-| O2 no askpass for project clone and pull | `pytest tests/test_git_no_askpass.py` (workspace test) | pre-merge |
-| O3 no test clones from a remote host | `pytest tests/test_git_no_askpass.py` (fixture test); once, `pytest tests` with a logging `git` first in `PATH`: no clone from `github.com` or `gitlab.com` | pre-merge |
+| O2 no askpass for project clone and pull | `pytest tests/test_workspace_git_no_askpass.py` | pre-merge |
+| O3 no test clones from a remote host | `pytest tests/test_git_no_askpass.py` (fixture test); once, `pytest tests` with a logging `git` first in `PATH`: no clone from any remote host | pre-merge |
 
 ## Steps
 
@@ -108,8 +111,10 @@ Known limits, not changed here (the issue is about askpass):
    `apps/web-server/server/services/project_workspace_service.py` (`_run_git`): the env changes
    above. Add `tests/test_git_no_askpass.py`: real `git credential fill` (offline) with marker
    askpass programs in `SSH_ASKPASS`, `GIT_ASKPASS` and `core.askPass`; the same with a token; and
-   a fake `git` that dumps the env `_run_git` passes; the fixture test comes with step 2 → verify by
-   `pytest tests/test_git_no_askpass.py`
+   `tests/test_workspace_git_no_askpass.py`: a fake `git` that dumps the env `_run_git` passes,
+   without and with a credential in `extra_env` (its `GIT_ASKPASS` wins, `SSH_ASKPASS` stays
+   absent, `GIT_TERMINAL_PROMPT=0` stays set); the fixture test comes with step 2 → verify by
+   `pytest tests/test_git_no_askpass.py tests/test_workspace_git_no_askpass.py`
    Deps: none
    Traps: do not touch `routes/plan_pipeline.py` (#1258)
    Skills: none
@@ -129,7 +134,8 @@ Known limits, not changed here (the issue is about askpass):
 
 ## Tests
 
-- `pytest tests/test_git_no_askpass.py` → 4 passed. With the old source and the new tests and fixture: 2 fail; the token and fixture tests pass.
+- `pytest tests/test_git_no_askpass.py tests/test_workspace_git_no_askpass.py` → all pass. With the
+  old source and the new tests and fixture: 2 fail; the token and fixture tests pass.
 - `pytest -n 4 tests --ignore=tests/docker` → no new failure.
   `tests/docker` contacts a container registry and is not touched by this change.
 - `pytest -n 4 apps/web-server/tests` → same result as before the change.
