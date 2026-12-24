@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1269
 tiers:
   1: "light — one stub in one test fixture"
