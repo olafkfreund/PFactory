@@ -148,6 +148,14 @@ Revert the commit. No data, setting or schema changes.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_git_no_askpass.py` with the old source and the new tests → 2 failed (the recon test without a token and the workspace test)
+- 1: `pytest tests/test_git_no_askpass.py tests/test_workspace_git_no_askpass.py tests/test_recon_clone_argv_never_carries_the_token.py` → 11 passed
+- 2: `pytest -n 4 tests --ignore=tests/docker` with a logging git first in PATH → 6789 passed, 1 failed (test_never_returns_slash_tmp, which needs a HOME outside /tmp and fails on dev too); 1746 git calls, none to a remote host
+- 3: CHANGELOG.md
+- O1: tests/test_git_no_askpass.py
+- O2: tests/test_workspace_git_no_askpass.py
+- O3: tests/conftest.py
+
 ## Review triage
 
 - agy-plan r1: 3 findings
