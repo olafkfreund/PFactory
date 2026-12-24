@@ -189,8 +189,8 @@ None yet.
 
 ## Evidence
 
-- 1 red: `pytest tests/test_plan_session_store_failure.py` on the old code → 28 failed, 1 passed
-- 1: `pytest tests/test_plan_session_store_failure.py` → 29 passed; with only the job row undo for a lost disk copy removed → 1 failed
+- 1 red: `pytest tests/test_plan_session_store_failure.py` on the old code → 33 failed
+- 1: `pytest tests/test_plan_session_store_failure.py` → 33 passed; with only the job row undo for a lost disk copy removed → 1 failed
 - 2 red: the live emit, retry, stage push and handoff tests in that file on the old code → failed
 - 2: the 61 test files that mention `PlanService`, `session_store` or `plan.service` → 1071 passed, 1 failed; that test (`test_backfill_skips_missing_registry_and_unavailable_db`) also fails alone on plain dev
 - 3: `test_the_app_answers_503`, `test_the_contract_tool_says_that_a_retry_can_work` → passed
@@ -209,3 +209,7 @@ None yet.
 - agy-plan r1 F2 the job row is not undone when a disk copy was dropped => fixed (a32d524ef3)
 - agy-plan r1 F3 the contract tool hides that a retry can work => fixed (a32d524ef3)
 - agy-plan r1 F4 the new error is missing from __all__ => fixed (a32d524ef3)
+- agy-diff r1: 3 findings
+- agy-diff r1 F1 [blocker] the pause between tries for an issue claim is unreachable => fixed (cfd63f4691)
+- agy-diff r1 F2 a refused decision on a disk copy still changes the job status => fixed (cfd63f4691)
+- agy-diff r1 F3 the error type test passes without the change => fixed (cfd63f4691)
