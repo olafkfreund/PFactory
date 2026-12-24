@@ -156,14 +156,14 @@ def test_symlinked_codeowners_directory_is_still_refused(repo):
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", "link")
 
-    with pytest.raises(ValueError, match="regular file"):
+    with pytest.raises(StageSetupError, match="regular file"):
         load_stage_policy(f"file://{repo}", "dev")
 
 
 def test_oversize_policy_file_gives_the_reason(repo, monkeypatch):
     monkeypatch.setattr(clone_mod, "_MAX_REPO_MB", 0)
 
-    with pytest.raises(ValueError, match="could not be read: repo exceeds 0 MB"):
+    with pytest.raises(StageSetupError, match="could not be read: repo exceeds 0 MB"):
         load_stage_policy(f"file://{repo}", "dev")
 
 
@@ -190,7 +190,7 @@ async def test_foreign_commit_is_refused_over_the_limits(repo, monkeypatch):
     _git(repo, "checkout", "-q", "dev")
     monkeypatch.setattr(clone_mod, "_MAX_FILES", 2)
 
-    with pytest.raises(ValueError, match="not the pending commit"):
+    with pytest.raises(StageSetupError, match="not the pending commit"):
         await _setup(state, provider)
 
     assert _git(repo, "rev-parse", "factory/5-fix") == theirs
