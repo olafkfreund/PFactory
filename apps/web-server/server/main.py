@@ -82,8 +82,8 @@ from .websockets import (
 # level until v3.0.1). Module-level setup_logging() was an import-
 # side-effect that clobbered pytest's caplog handler whenever this
 # module was imported during a test session, breaking ~7 unrelated
-# stdlib-logging tests. Moving the call inside the factory means
-# importing this module is a pure operation.
+# stdlib-logging tests. Importing is still not side-effect free:
+# ``app = create_app()`` below runs at import, logging setup included.
 logger = logging.getLogger(__name__)
 
 

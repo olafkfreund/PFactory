@@ -9,6 +9,7 @@ the in-memory plan ``SERVICE`` singleton).
 
 from __future__ import annotations
 
+import asyncio
 import sys
 from pathlib import Path
 from typing import Any, cast
@@ -57,7 +58,9 @@ async def ingest_event(payload: dict[str, Any], request: Request) -> dict:
     # reaches the planner. The session may have moved on: reload and refold.
     for _ in range(3):
         try:
-            recorded = cast(PlanService, SERVICE).record_downstream(payload, tenant_id=tenant)
+            recorded = await asyncio.to_thread(  # it can wait for an action (#1258)
+                cast(PlanService, SERVICE).record_downstream, payload, tenant_id=tenant
+            )
             break
         except StaleSessionError:
             continue
