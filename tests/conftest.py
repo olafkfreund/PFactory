@@ -17,6 +17,7 @@ import tempfile
 from collections.abc import Generator
 from pathlib import Path
 from unittest.mock import MagicMock
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -423,6 +424,31 @@ def pytest_runtest_setup(item):
 def _no_real_step_summary(monkeypatch):
     """Detach $GITHUB_STEP_SUMMARY so no test can write to the real CI job."""
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+
+
+def _is_remote(arg: str) -> bool:
+    if "://" not in arg:
+        return re.match(r"[\w.-]+@[\w.-]+:", arg) is not None
+    host = urlsplit(arg).hostname or "localhost"
+    local = ("127.0.0.1", "localhost", "::1")
+    return host not in local and not host.endswith((".invalid", ".example"))
+
+
+@pytest.fixture(autouse=True)
+def _no_real_recon_clone(monkeypatch):
+    """No test clones from a remote host: such a clone fails offline (#1259)."""
+    from plan import stage_machine
+    from plan.recon import clone
+
+    real = clone._run_git
+
+    def offline(args, **kwargs):
+        if args[0] == "clone" and any(map(_is_remote, args)):
+            raise subprocess.CalledProcessError(128, ["git", *args], stderr="offline test")
+        return real(args, **kwargs)
+
+    monkeypatch.setattr(clone, "_run_git", offline)
+    monkeypatch.setattr(stage_machine, "_run_git", offline)
 
 
 # =============================================================================

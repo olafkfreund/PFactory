@@ -440,7 +440,16 @@ async def _run_git(
     # and cwd identify the operation without the argv, so it stays out even
     # now that argv carries no credential.
     logger.debug("[workspace] running: git %s (cwd=%s)", subcommand, sanitize_log(cwd))
-    env = {**os.environ, **extra_env} if extra_env else None
+    # No prompt and no askpass window: an empty GIT_ASKPASS also overrides
+    # core.askPass, and a credential's helper in extra_env wins (#1259).
+    env = {
+        **os.environ,
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_ASKPASS": "",
+        "SSH_ASKPASS_REQUIRE": "never",
+        **(extra_env or {}),
+    }
+    env.pop("SSH_ASKPASS", None)
     try:
         proc = await asyncio.create_subprocess_exec(
             *cmd,
