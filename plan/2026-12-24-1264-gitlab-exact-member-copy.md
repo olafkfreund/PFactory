@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1264
 tiers:
   1: "standard: a byte copy of hub code that was designed, reviewed and tested as heavy work in Factory#4056; over 40 lines, the drift gate checks it"
