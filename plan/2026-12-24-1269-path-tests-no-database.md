@@ -71,3 +71,7 @@ Revert the commit.
 - O1: `pytest tests/test_workspace_slug_traversal.py` in apps/web-server, new HOME, without `APP_DISABLE_AUTH` → 13 passed
 
 ## Review triage
+
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 [blocker] High apps/web-server/tests/test_workspace_slug_traversal.py:144-167: The `client` fixture relies on `DISABLE_AUTH` being `True` ("because sign-in is off" in the plan), bu => fixed (45927d10)
+- agy-diff r1 F2 Medium apps/web-server/tests/test_workspace_slug_traversal.py:148-163: `await engine.dispose()` sits after `async with AsyncSession(engine) as db: ... yield db` with no ` => fixed (45927d10)
