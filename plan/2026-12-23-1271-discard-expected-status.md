@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1271
 spec: spec/2026-12-23-1271-discard-expected-status.md
 tiers:
@@ -99,3 +99,5 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 0 findings
