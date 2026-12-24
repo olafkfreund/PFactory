@@ -4,6 +4,7 @@
 
 ### Bug Fixes
 
+- Plan session rows and completion events now carry `repo`, the target repository, when it matches a configured project, and null otherwise (#1224).
 - An edited plan whose old intent branch was already pushed is published on a new branch; the old branch is left in place (#1245).
 - Removed the unused `plan.agent_api.plan_process`, which ran a plan without holding its row (#1244).
 - A run that another run replaced no longer writes the plan, and a rejected plan gets no draft PR until its text changes and it is processed again (#1238).

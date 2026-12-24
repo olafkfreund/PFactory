@@ -254,10 +254,14 @@ async def _ingest_org(
 ) -> str | None:
     """The org to stamp on a new session; refuses a cross-org ingest (#968)."""
     user = _user(request)
+    access = None
     if repo:
         access = await require_repo_project_role(
             user, repo, "member", db, for_intake=True, provider=provider
         )
+    # #1224: set on every path, False when there is no repository.
+    request.state.repo_configured = getattr(access, "configured", False)
+    if access:
         return access.org_id
     return await authorize_plan_ingest(user, _repo_org(repo, _projects_for(user)), db)
 
@@ -315,6 +319,7 @@ async def ingest_text(
             category=body.category,
             template=body.template,
             repo=body.repo,
+            repo_configured=getattr(request.state, "repo_configured", False),
             base_ref=body.base_ref,
             tenant_id=resolve_tenant(request),  # #308
             org_id=org_id,  # #968
@@ -363,6 +368,8 @@ async def ingest_from_issue(  # noqa: PLR0912, PLR0915 - existing staged intake 
     expected_host = urlsplit(settings.get("gitBaseUrl") or "").hostname or PROVIDER_GIT_HOST.get(
         body.provider
     )
+    # #1224: a default of False keeps an access object without the field fail-closed.
+    configured = getattr(repo_access, "configured", False)
     target = canonical_repo_ref(body.repo, body.provider)
     if target is None or (("://" in body.repo or "@" in body.repo) and target[0] != expected_host):
         raise HTTPException(status_code=400, detail="Repository provider mismatch")
@@ -383,6 +390,7 @@ async def ingest_from_issue(  # noqa: PLR0912, PLR0915 - existing staged intake 
                 repo=qualify_repo(body.provider, repo_name),
                 autonomy_tier=body.autonomy_tier,
                 origin_issue_number=body.issue_number,
+                repo_configured=configured,
                 tenant_id=tenant,
                 org_id=org_id,
                 originator=attribution["originator"],
@@ -429,6 +437,7 @@ async def ingest_from_issue(  # noqa: PLR0912, PLR0915 - existing staged intake 
                 tenant_id=tenant,
                 org_id=org_id,
                 issue_stage_requested=start_stage,
+                repo_configured=configured,
                 **_attribution(_user(request), authored_elsewhere=True),
             )
         elif existing is not None:
@@ -445,6 +454,7 @@ async def ingest_from_issue(  # noqa: PLR0912, PLR0915 - existing staged intake 
                 project_id=body.project_id,
                 autonomy_tier=body.autonomy_tier,
                 origin_issue_number=body.issue_number,
+                repo_configured=configured,
                 tenant_id=tenant,  # #308
                 org_id=org_id,  # #968
                 issue_stage_requested=start_stage,
@@ -500,6 +510,7 @@ async def ingest_upload(
             category=category,
             template=template,
             repo=repo,
+            repo_configured=getattr(request.state, "repo_configured", False),
             base_ref=base_ref,
             tenant_id=resolve_tenant(request),  # #308
             org_id=org_id,  # #968
