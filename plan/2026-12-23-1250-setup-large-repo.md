@@ -212,3 +212,5 @@ imports, `git` run by name); the manager's strict gates run later.
 - agy-plan r1 F1 step 4 changes two handlers but is tiered light => fixed (3a6f8517f7)
 - agy-plan r1 F2 a symlinked ancestor of a deeper path is missed => fixed (3a6f8517f7)
 - agy-plan r1 F3 no real-git test covers a repository without the asked files => fixed (3a6f8517f7)
+- agy-diff r1: 1 finding
+- agy-diff r1 F1 three tests accept any ValueError => fixed (023cf7fa9f)
