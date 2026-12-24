@@ -149,3 +149,8 @@ Revert the commit. No data, setting or schema changes.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 3 findings
+- agy-plan r1 F1 [blocker] high tests/missing_deps.py:97-129 (plan/2026-12-23-1259-no-askpass-on-clone.md:88-93): Putting the `project_workspace_service._run_git` test in `tests/test_git_no_askpass => fixed (8afb145d92)
+- agy-plan r1 F2 medium plan/2026-12-23-1259-no-askpass-on-clone.md:42-43,88-93 (apps/web-server/server/services/project_workspace_service.py:210-226,451): Outcome O2 requires that a proj => fixed (8afb145d92)
+- agy-plan r1 F3 medium plan/2026-12-23-1259-no-askpass-on-clone.md:57-61,83,96-101 (apps/backend/plan/repo_ref.py:48-52): Outcome O3 is "No test under `tests/` clones from a remote host" => fixed (8afb145d92)
