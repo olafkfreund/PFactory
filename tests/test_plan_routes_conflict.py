@@ -77,13 +77,13 @@ def _call(route: str):
         ),
         "process": lambda: pp.process(sid, _Request(), None),
         "waive": lambda: pp.waive(
-            sid, pp.WaiveBody(check_ids=["c"], reason="r", waived_by="a"), _Request(), None
+            sid, pp.WaiveBody(check_ids=["c"], reason="r", waived_by="a"), _Request(), _Session()
         ),
         "approve_access": lambda: pp.approve_access(
             sid,
             pp.ApproveAccessBody(resource="db", approved_by="a", scope="read"),
             _Request(),
-            None,
+            _Session(),
         ),
         "apply_suggestions": lambda: pp.apply_suggestions(
             sid, pp.ApplySuggestionsBody(accepted=[]), _Request(), None

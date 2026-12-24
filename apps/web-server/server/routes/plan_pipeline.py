@@ -820,8 +820,10 @@ async def approve_access(
     RFC-0001a audit record. Returns the curation outcome ``{ok, resource, ...}``.
     """
     await _guard_session(session_id, request, db)
+    await db.close()  # free the main-pool connection for the thread
     try:
-        return SERVICE.approve_access(
+        return await asyncio.to_thread(
+            SERVICE.approve_access,
             session_id,
             body.resource,
             approved_by=body.approved_by,
@@ -847,15 +849,16 @@ async def waive(
     can reflect that the waived check no longer blocks emission.
     """
     await _guard_session(session_id, request, db)
+    await db.close()  # free the main-pool connection for the thread
     try:
-        return _session_dict(
-            SERVICE.waive(
-                session_id,
-                check_ids=body.check_ids,
-                reason=body.reason,
-                waived_by=body.waived_by,
-            )
+        session = await asyncio.to_thread(
+            SERVICE.waive,
+            session_id,
+            check_ids=body.check_ids,
+            reason=body.reason,
+            waived_by=body.waived_by,
         )
+        return _session_dict(session)
     except (EmitInProgressError, StaleSessionError) as exc:  # run holds the row, or stale
         raise HTTPException(status_code=409, detail=client_error(exc)) from exc
     except (PlanServiceError, WaiverError) as exc:
