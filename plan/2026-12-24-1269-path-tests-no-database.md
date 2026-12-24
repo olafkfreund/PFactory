@@ -1,8 +1,8 @@
 ---
-status: approved
+status: draft
 issue: 1269
 tiers:
-  1: "light — one stub in one test fixture"
+  1: "light — one test fixture"
 reviewers:
   - agy (diff)
 files:
@@ -26,10 +26,12 @@ database. The tests do not create one, so they fail when the file runs alone.
 
 ## Design
 
-The `client` fixture replaces `_member_roles` with a stub that gives no roles. With
-sign-in off, which these tests use, the route allows that. Rejected: a real test
-database in the fixture; these tests are about paths, and the role rules have their
-own tests in `test_project_authz_routes.py`.
+The `client` fixture gives the route its own SQLite file, through the `get_db`
+override that `test_project_authz_routes.py` uses too. It holds the `default` user,
+which these tests use because sign-in is off, as owner of the `default`
+organisation. Without that row the route answers 403. Rejected: a stub for the role
+lookup; it was tried and is not enough, because the permission check before the
+route reads the same table.
 
 ## Done when
 
@@ -40,7 +42,7 @@ own tests in `test_project_authz_routes.py`.
 ## Steps
 
 1. `apps/web-server/tests/test_workspace_slug_traversal.py`, fixture `client`: the
-   stub. → verify by the command for O1
+   database. → verify by the command for O1
    Deps: none
    Traps: product code does not change.
    Skills: none
