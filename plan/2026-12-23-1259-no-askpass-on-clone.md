@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1259
 tiers:
   1: "standard — only removes prompt paths, adds no credential and changes none; regression test runs real git offline (manager to confirm: a security reading would make it heavy)"
