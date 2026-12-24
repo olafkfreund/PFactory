@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 import httpx
@@ -788,25 +788,71 @@ class GitLabProvider(FanoutCommentsMixin):
         info = await self.get_repository_info()
         return info.get("default_branch") or "main"
 
-    async def check_permissions(self, username: str) -> str:
-        """Evaluate a user's access level in GitLab (admin, write, read, none)."""
-        async with self._client() as client:
-            # Query members endpoint to get access levels
-            resp = await client.get(
-                f"/api/v4/projects/{self._project_id}/members/all",
-                params={"query": username},
-            )
-            if resp.status_code == 200 and resp.json():
-                user_info = resp.json()[0]
-                access_level = user_info.get("access_level", 0)
-                # GitLab Access levels: Guest=10, Reporter=20, Developer=30, Maintainer=40, Owner=50
-                if access_level >= 40:
-                    return "admin"
-                elif access_level >= 30:
-                    return "write"
-                elif access_level >= 10:
-                    return "read"
+    async def check_permissions(self, username: str) -> str:  # noqa: PLR0911, PLR0912 - explicit security gates
+        """Evaluate a user's access level in GitLab (admin, write, read, none).
+
+        Only the member whose username is exactly `username` (ignoring case)
+        counts, inherited members included. Anything unclear is `none`.
+        """
+        if not username:
             return "none"
+        try:
+            async with self._client() as client:
+                # `username=` is GitLab's exact lookup; the member list's
+                # `query=` is a search whose first hit may be somebody else.
+                resp = await client.get("/api/v4/users", params={"username": username})
+                if resp.status_code != httpx.codes.OK:
+                    logger.warning("GitLab user lookup: HTTP %s", resp.status_code)
+                users = resp.json() if resp.status_code == httpx.codes.OK else None
+                if not isinstance(users, list) or len(users) != 1:
+                    return "none"
+                user = users[0]
+                if not isinstance(user, dict) or type(user.get("id")) is not int:
+                    return "none"
+                name = user.get("username")
+                if not isinstance(name, str) or name.lower() != username.lower():
+                    return "none"
+                resp = await client.get(
+                    f"/api/v4/projects/{self._project_id}/members/all/{user['id']}"
+                )
+                # 404 is the ordinary "not a member" answer.
+                if resp.status_code not in (httpx.codes.OK, httpx.codes.NOT_FOUND):
+                    logger.warning("GitLab member lookup: HTTP %s", resp.status_code)
+                member = resp.json() if resp.status_code == httpx.codes.OK else None
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.warning("GitLab permission lookup failed: %s", type(exc).__name__)
+            return "none"
+        if not isinstance(member, dict) or type(member.get("id")) is not int:
+            return "none"
+        if (member["id"], member.get("username")) != (user["id"], name):
+            return "none"
+        # `state` is the account; `membership_state` (Premium) can be "awaiting".
+        if member.get("state") != "active" or member.get("membership_state") not in (
+            None,
+            "active",
+        ):
+            return "none"
+        # An expired membership can stay listed until GitLab's daily cleanup.
+        expires_at = member.get("expires_at")
+        try:
+            expired = expires_at is not None and (
+                date.fromisoformat(expires_at) <= datetime.now(UTC).date()
+            )
+        except (TypeError, ValueError):
+            expired = True
+        if expired:
+            return "none"
+        access_level = member.get("access_level")
+        if type(access_level) is not int:
+            return "none"
+        # GitLab Access levels: Guest=10, Reporter=20, Developer=30, Maintainer=40, Owner=50
+        if access_level >= 40:
+            return "admin"
+        if access_level >= 30:
+            return "write"
+        if access_level >= 10:
+            return "read"
+        return "none"
 
     # -------------------------------------------------------------------------
     # Low-level REST Operations
