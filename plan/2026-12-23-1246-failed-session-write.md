@@ -213,3 +213,4 @@ None yet.
 - agy-diff r1 F1 [blocker] the pause between tries for an issue claim is unreachable => fixed (cfd63f4691)
 - agy-diff r1 F2 a refused decision on a disk copy still changes the job status => fixed (cfd63f4691)
 - agy-diff r1 F3 the error type test passes without the change => fixed (cfd63f4691)
+- agy-diff r2: 0 findings
