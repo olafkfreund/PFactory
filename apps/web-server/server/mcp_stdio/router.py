@@ -781,6 +781,7 @@ async def proxy_plan_ingest_approved(
             [item.model_dump() for item in body.artifacts],
             provider=body.provider,
             repo=body.repo,
+            repo_configured=getattr(access, "configured", False),  # #1224
             base_ref=body.base_ref,
             project_id=access.project_id,
             tenant_id=resolve_tenant(request),

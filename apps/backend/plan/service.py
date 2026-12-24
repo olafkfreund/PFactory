@@ -59,6 +59,7 @@ from plan.models import Criterion, NormalizedPlan, slugify
 from plan.plan_types import apply as plan_type_apply, select_for
 from plan.recon import classify_change_mode, reconnoiter
 from plan.recon.org_context import read_org_context
+from plan.repo_ref import GITHUB, parse_repo_ref, provider_of, qualify_repo
 from plan.review.approval import (
     approve as approve_review,
     is_valid as approval_is_valid,
@@ -235,6 +236,8 @@ class PlanSession(BaseModel):
     # was only known at emit; threading it here lets planning be code-aware.
     # `base_ref` defaults to the repo's default branch when omitted.
     repo: str | None = None
+    # #1224: `repo` matched a configured project at intake; see `target_repo`.
+    repo_configured: bool = False
     base_ref: str | None = None
     provider: str = "github"
     project_id: str | None = None
@@ -383,12 +386,39 @@ class PlanSession(BaseModel):
             "estimated_cost_usd": ce.monthly_usd if ce and ce.lines else None,
         }
 
+    @property
+    def target_repo(self) -> str | None:
+        """The repo to report (#1224); None unless it matched a configured project.
+
+        An issue intake alone does not count: its caller types `repo` and nothing checks it.
+
+        CFactory decides who may see a work item from it, so never guess it.
+        """
+        if not self.repo_configured:
+            return None
+        value = (self.repo or "").strip()
+        head, sep, tail = value.partition(":")
+        if sep and head.lower() == self.provider != GITHUB:
+            value = tail  # ingest-approved keeps the caller's text: qualify once, not twice
+        ref = parse_repo_ref(qualify_repo(self.provider, value))
+        if ref is None:
+            return None
+        provider, path = ref
+        # The same slash and `.git` trimming authorization matched with (canonical_repo_ref).
+        path = path.rstrip("/").removesuffix(".git").strip("/")
+        parts = path.split("/")
+        # ":" is a URL, an SSH form or a second provider prefix.
+        if ":" in path or "@" in path or len(parts) < 2 or not all(parts):  # noqa: PLR2004 - owner/name
+            return None
+        return qualify_repo(provider, path)
+
     def summary(self) -> dict:
         return {
             "session_id": self.session_id,
             "project_id": self.project_id,
             "tenant_id": self.tenant_id,
             "title": self.plan.title,
+            "repo": self.target_repo,
             "status": self.status,
             "board_state": self.board_state(),
             "target_kind": self.plan.target_kind,
@@ -1259,6 +1289,7 @@ class PlanService:
         category: str = "",
         template: str = "",
         repo: str | None = None,
+        repo_configured: bool = False,
         base_ref: str | None = None,
         provider: str = "github",
         project_id: str | None = None,
@@ -1282,6 +1313,7 @@ class PlanService:
         session.selected_category = category
         session.selected_template = template
         session.repo = repo or None  # RFC-0010: target repo for reconnaissance
+        session.repo_configured = repo_configured
         session.base_ref = base_ref or None
         session.provider = provider
         session.project_id = project_id
@@ -1306,6 +1338,7 @@ class PlanService:
         category: str = "",
         template: str = "",
         repo: str | None = None,
+        repo_configured: bool = False,
         base_ref: str | None = None,
         autonomy_tier: str | None = None,
         tenant_id: str = "default",
@@ -1330,6 +1363,7 @@ class PlanService:
         session.selected_category = category
         session.selected_template = template
         session.repo = repo or None  # RFC-0010: target repo for reconnaissance
+        session.repo_configured = repo_configured
         session.base_ref = base_ref or None
         self._save(session)
         return session
@@ -1449,6 +1483,7 @@ class PlanService:
                     project_id=kwargs.get("project_id"),
                     autonomy_tier=kwargs.get("autonomy_tier"),
                     origin_issue_number=issue_number,
+                    repo_configured=bool(kwargs.get("repo_configured")),
                     tenant_id=tenant,
                     org_id=kwargs.get("org_id"),
                     originator=kwargs.get("originator"),
@@ -1469,6 +1504,7 @@ class PlanService:
         repo: str,
         base_ref: str,
         project_id: str,
+        repo_configured: bool = False,
         tenant_id: str = "default",
         org_id: str | None = None,
         originator: str | None = None,
@@ -1538,6 +1574,10 @@ class PlanService:
                 session.agent_identity = agent_identity
                 session.provider = provider
                 session.repo = repo
+                # Here `provider` is the caller's claim: a prefix naming another host is null.
+                session.repo_configured = repo_configured and (
+                    provider != GITHUB or provider_of(repo) == GITHUB
+                )
                 session.base_ref = base_ref
                 session.project_id = project_id
                 session.source_artifacts = [
