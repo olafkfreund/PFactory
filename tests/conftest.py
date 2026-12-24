@@ -437,8 +437,11 @@ def _is_remote(arg: str) -> bool:
 @pytest.fixture(autouse=True)
 def _no_real_recon_clone(monkeypatch):
     """No test clones from a remote host: such a clone fails offline (#1259)."""
-    from plan import stage_machine
-    from plan.recon import clone
+    try:
+        from plan import stage_machine
+        from plan.recon import clone
+    except ModuleNotFoundError:  # a slim CI job without the planner's libraries
+        return
 
     real = clone._run_git
 
