@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1260
 spec: spec/2026-12-24-1260-rmux-checksum-stops-build.md
 tiers:
@@ -70,3 +70,8 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 3 findings
+- agy-plan r1 F1 O3 passes on the old Dockerfile unless the fake tar leaves a binary => rejected: the fake tar writes the binary and then fails, and the case fails on the old step; now said in the plan
+- agy-plan r1 F2 find also returns 0 when install fails => fixed (d92a3455d3)
+- agy-plan r1 F3 The plan writes pytest and CI calls it by its path => rejected: the same program; the plan names the test, not the environment
