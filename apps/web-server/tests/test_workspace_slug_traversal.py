@@ -33,6 +33,7 @@ from pathlib import Path
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 _WEB_SERVER = Path(__file__).resolve().parents[1]
 _BACKEND = _WEB_SERVER.parent / "backend"
@@ -40,6 +41,8 @@ for _p in (str(_WEB_SERVER), str(_BACKEND)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+from server.database.engine import get_db  # noqa: E402
+from server.database.models import Base, Organization, OrgMember, User  # noqa: E402
 from server.routes import projects as projects_route  # noqa: E402
 from server.services import (  # noqa: E402
     project_paths,
@@ -138,14 +141,27 @@ def client(tmp_path, monkeypatch):
 
     monkeypatch.setattr("asyncio.create_subprocess_exec", fake_create_subprocess_exec)
 
-    async def fake_member_roles(*_args):
-        return {}
-
-    # These tests are about paths: no role lookup, so no database (#1269).
-    monkeypatch.setattr(projects_route, "_member_roles", fake_member_roles)
-
     app = FastAPI()
     app.include_router(projects_route.router, prefix="/api/projects")
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'roles.db'}")
+
+    async def own_db():
+        # The route looks up the caller's organisation (#1269).
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        async with AsyncSession(engine) as db:
+            await db.merge(User(id="default", email="default@example.test", password_hash="x"))
+            await db.flush()
+            await db.merge(
+                Organization(id="default", name="Default", slug="default", owner_id="default")
+            )
+            await db.flush()
+            await db.merge(OrgMember(id="m1", org_id="default", user_id="default", role="owner"))
+            await db.commit()
+            yield db
+        await engine.dispose()
+
+    app.dependency_overrides[get_db] = own_db
     with TestClient(app) as c:
         yield c, root, registry
 
