@@ -164,5 +164,5 @@ Revert the commit. No data, setting or schema changes.
 - agy-plan r1 F2 medium plan/2026-12-23-1259-no-askpass-on-clone.md:42-43,88-93 (apps/web-server/server/services/project_workspace_service.py:210-226,451): Outcome O2 requires that a proj => fixed (8afb145d92)
 - agy-plan r1 F3 medium plan/2026-12-23-1259-no-askpass-on-clone.md:57-61,83,96-101 (apps/backend/plan/repo_ref.py:48-52): Outcome O3 is "No test under `tests/` clones from a remote host" => fixed (8afb145d92)
 - agy-diff r1: 2 findings
-- agy-diff r1 F1 low plan/2026-12-23-1259-no-askpass-on-clone.md:139,144-152: The plan's `## Tests` section requires running `pytest -n 4 apps/web-server/tests` ("same result as before th => fixed (PLACEHOLD)
-- agy-diff r1 F2 low plan/2026-12-23-1259-no-askpass-on-clone.md:146: The red-phase evidence line cites `pytest tests/test_git_no_askpass.py` as producing "2 failed (the recon test withou => fixed (PLACEHOLD)
+- agy-diff r1 F1 low plan/2026-12-23-1259-no-askpass-on-clone.md:139,144-152: The plan's `## Tests` section requires running `pytest -n 4 apps/web-server/tests` ("same result as before th => fixed (7da4798e53)
+- agy-diff r1 F2 low plan/2026-12-23-1259-no-askpass-on-clone.md:146: The red-phase evidence line cites `pytest tests/test_git_no_askpass.py` as producing "2 failed (the recon test withou => fixed (7da4798e53)
