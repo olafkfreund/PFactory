@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1237
 intent: intent/2026-12-23-1237-plan-row-followups.md
 ---
