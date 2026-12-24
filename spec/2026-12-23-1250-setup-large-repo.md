@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1250
 intent: intent/2026-12-23-1250-setup-large-repo.md
 ---
