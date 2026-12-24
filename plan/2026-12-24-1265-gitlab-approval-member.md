@@ -24,7 +24,7 @@ dependencies: []
 reading `access_level` itself. `check_permissions` answers `none` for inactive,
 unconfirmed and expired members (Factory#4056, here since #1264, which must be
 in the branch before step 1). Without named approvers the role must be `write`
-or `admin`. A named GitLab approver needs any role but `none`. A failed lookup
+or `admin`. A named GitLab approver needs `read`, `write` or `admin`. A failed lookup
 rejects the comment. GitHub is unchanged.
 
 ## Done when
@@ -34,19 +34,25 @@ rejects the comment. GitHub is unchanged.
 | O1 Without named approvers, only a current member who may write | `test_gitlab_approval_needs_a_current_member` | pre-merge |
 | O2 With named approvers, only a named current member | `test_gitlab_approval_needs_a_current_member` | pre-merge |
 | O3 A failed role lookup accepts nothing | `test_a_failed_gitlab_role_lookup_accepts_nothing` | pre-merge |
-| O4 GitHub as before | the existing tests in `tests/test_issue_stage_machine.py` | pre-merge |
+| O4 GitHub as before | `test_a_named_github_approver_needs_no_role_lookup` and the existing tests in `tests/test_issue_stage_machine.py` | pre-merge |
 
 ## Steps
 
 1. `apps/backend/plan/stage_policy.py`, end of `verify_bound_approval`: one role
    lookup with `check_permissions` when no approver is named or the provider is
    GitLab; an exception returns None. Then decide as described above. Remove
-   `_GITLAB_WRITE_ACCESS`. Tests in `tests/test_issue_stage_machine.py`: the two
-   named above, nine cases. The fake keeps listing access level 30, as GitLab
-   does for an expired member.
-   Check: `pytest tests/test_issue_stage_machine.py`; on the old code 5 of the 9
+   `_GITLAB_WRITE_ACCESS`. Tests in `tests/test_issue_stage_machine.py`. The fake
+   keeps listing access level 30, as GitLab does for an expired member:
+   - GitLab, nobody named: `write` and `admin` count, `read` and `none` do not.
+   - GitLab, alice named: `read` counts, `none` does not.
+   - GitLab, only bob named: alice as `admin` does not count.
+   - GitLab, the lookup raises, with and without a named approver: rejected, and
+     the comment id is recorded as consumed.
+   - GitHub, alice named: counts without a role lookup.
+   Check: `pytest tests/test_issue_stage_machine.py`; on the old code 5 of the 10
    cases fail.
-   Deps: none
+   Deps: #1264 merged into this branch first. `check_permissions` there is the
+   exact lookup; with the older copy this step would make things worse.
    Traps: `gitlab_provider.py` is a vendored copy; never edit it here.
    Skills: none
 2. `CHANGELOG.md`: one line under the unreleased bug fixes.
@@ -60,10 +66,10 @@ rejects the comment. GitHub is unchanged.
 
 ## Tests
 
-`pytest tests/test_issue_stage_machine.py` gives 46 passed. The five test files
+`pytest tests/test_issue_stage_machine.py` gives 47 passed. The five test files
 that use the stage code (`test_git_no_askpass`, `test_plan_row_writes_during_run`,
 `test_stage_large_repo`, `test_issue_stage_machine`,
-`test_plan_session_store_failure`) give 282 passed on the tried copy.
+`test_plan_session_store_failure`) give 283 passed on the tried copy.
 
 ## Rollback
 

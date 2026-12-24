@@ -15,8 +15,8 @@ any failed request. `verify_bound_approval` uses it instead of its own reading o
 
 - The lookup of the commenter by id stays. It ties the comment to a person.
 - No named approvers: the role must be `write` or `admin`, for both providers.
-- Named approvers on GitLab: the person must be named and the role must not be
-  `none`.
+- Named approvers on GitLab: the person must be named and the role must be
+  `read`, `write` or `admin`. Any other answer rejects.
 - Named approvers on GitHub: unchanged, no role lookup.
 - An exception from the lookup rejects the comment, as for GitHub today.
 
@@ -40,4 +40,5 @@ The constant `_GITLAB_WRITE_ACCESS` goes away.
 
 - O1, O2: `test_gitlab_approval_needs_a_current_member`
 - O3: `test_a_failed_gitlab_role_lookup_accepts_nothing`
-- O4: the existing GitHub tests in `tests/test_issue_stage_machine.py`
+- O4: `test_a_named_github_approver_needs_no_role_lookup` and the existing GitHub
+  tests in `tests/test_issue_stage_machine.py`
