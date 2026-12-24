@@ -6,7 +6,7 @@ tiers:
   1: "heavy — git checkout of untrusted repositories with a token in the environment"
   2: "heavy — how the approver policy is read"
   3: "heavy — recovery after a partly finished push"
-  4: "light — one log line with a test"
+  4: "standard — what both stage poll handlers may log"
   5: "standard — one call on the spec approval path, with a regression check"
   6: "light — changelog line"
 reviewers:
@@ -48,6 +48,17 @@ rejected every time.
 - `plan/service.py` changes only at the spec read, to keep the overlap with #1246 and #1224 small.
 - The full clones that write the branch are not changed. They never had a size limit.
 
+Decided by the manager on the owner's pre-approval of 2026-12-23:
+
+- Step 4 is standard tier. It changes both handlers of the stage poller.
+- The sparse patterns name every parent folder of a path, so a symlinked folder is checked out at
+  any depth. The callers still check only the file and its direct parent; no caller goes deeper.
+- A requested file that the branch has and the checkout lacks fails the clone. The clone asks
+  `git ls-tree` which requested files exist and checks each one on disk. It is never "no policy".
+- Real-git tests cover a repository where no requested file exists. It keeps the default approvers.
+  A foreign branch without the intent file is still refused.
+- `plan/service.py` changes in one call only.
+
 ## Done when
 
 | Outcome | Proven by | When |
@@ -61,29 +72,37 @@ rejected every time.
 ## Steps
 
 The tried diff applies with `git apply`; the new test file is `tests/test_stage_large_repo.py`
-(14 tests, real git against a local remote; only that fixture allows `file://`). Add the tests of a
-step before its code and see them fail.
+(18 tests, real git against a local remote; only that fixture allows `file://`).
+
+Before step 1, add the test file and, above `_read_codeowners` in `apps/backend/plan/stage_policy.py`,
+`class StageSetupError(ValueError)`. The file imports that class. Then run each `red:` command
+before the code of its step and see it fail.
 
 1. `apps/backend/plan/recon/clone.py`:
    - line 33: import `Sequence` too.
    - before `clone_for_recon` (line 185, above its `@contextlib.contextmanager`, which stays on
-     `clone_for_recon`): `_sparse_patterns(paths)`. For each path with a parent add `/parent` and
-     `!/parent/*` once, then `/path`.
+     `clone_for_recon`): `_sparse_patterns(paths)`. For each path, for each parent folder from the
+     top down (`a`, then `a/b`), add `/parent` and `!/parent/*` once. Then add `/path`.
    - line 186: add `*, only: Sequence[str] = ()`; say in the docstring what it does.
    - lines 210-215: with `only`, add `--no-checkout` to the clone, then inside the same `try` run
      `sparse-checkout set --no-cone <patterns>` and `checkout`.
-   → verify by the tests of steps 2 and 3 and
-   `tests/test_recon_clone_argv_never_carries_the_token.py`.
+   - after that checkout, still inside the same `try`: run
+     `ls-tree --name-only HEAD -- <only paths>`. If a listed name is not there on disk
+     (`os.path.lexists`), yield `CloneResult(ok=False, error="clone is missing a requested file")`
+     and return.
+   red: `pytest tests/test_stage_large_repo.py -k ancestor`
+   → verify by that command and `tests/test_recon_clone_argv_never_carries_the_token.py`.
    Deps: none
    Traps: the token stays in the askpass environment, never in argv; keep `core.hooksPath=/dev/null`.
    Skills: none
 2. `apps/backend/plan/stage_policy.py`:
-   - above `_read_codeowners`: `class StageSetupError(ValueError)`. Every `raise ValueError` in
+   - `class StageSetupError(ValueError)` is there from the start. Every `raise ValueError` in
      `_read_codeowners` and `load_stage_policy` raises it (all fixed texts).
    - lines 130-132: pass `only=(".factory.yml", *_CODEOWNERS_PATHS)` and raise
      `StageSetupError(f"base branch policy could not be read: {clone.error or 'no commit'}")`.
    - `tests/test_issue_stage_machine.py`: the clone fakes take `**_`.
-   → verify by `tests/test_stage_large_repo.py -k "policy or codeowners"`.
+   red: `pytest tests/test_stage_large_repo.py -k "policy or codeowners or never_checks_out"`
+   → verify by that command.
    Deps: 1
    Traps: a failed read must raise, never give empty approvers.
    Skills: none
@@ -98,13 +117,15 @@ step before its code and see them fail.
      branch holds before deleting or renaming it. No `--force`, no git output.
    - `tests/test_issue_stage_machine.py` and `tests/test_plan_row_writes_during_run.py`: the
      remaining clone fakes take keyword arguments.
-   → verify by `tests/test_stage_large_repo.py -k "branch or foreign or push"` and both files above.
+   red: `pytest tests/test_stage_large_repo.py -k "retry or foreign or push or timeout"`
+   → verify by that command and both files above.
    Deps: 2
    Traps: #1246 and #1224 change `plan/service.py`; leave it alone.
    Skills: none
-4. `apps/web-server/server/background/stage_poller.py`, the setup handler (line 55) and the last
-   handler of the stage poll: log the exception text for a
-   `StageSetupError`, the type name otherwise; import it from `plan.stage_policy`.
+4. `apps/web-server/server/background/stage_poller.py`, both handlers that catch `Exception`: the
+   setup handler (line 55) and the last handler of the stage poll (line 75). In each, log the
+   exception text for a `StageSetupError` and the type name otherwise. Import the class from
+   `plan.stage_policy`. The `PlanServiceError` handler is not changed.
    → verify by `tests/test_stage_large_repo.py -k poller`.
    Deps: 2
    Traps: other exception texts can hold remote data; do not log them.
@@ -140,9 +161,33 @@ None yet.
 
 ## Evidence
 
-Trial copy, 2026-12-23: the command under Tests gave 256 passed. The new file on the old source
-(`StageSetupError` aliased to `ValueError`) gave 11 failed, 3 passed; the 3 guard behaviour that
-does not change. `ruff format --check` clean; `ruff check` on the changed source files shows the
-same findings as before.
+Trial copy, 2026-12-23: the files under Tests gave 260 passed (run without `-n 4`). After a
+later import-order fix in the new file, that file alone gave 18 passed.
+
+The new file on the old source (`StageSetupError` aliased to `ValueError`) gave 15 failed, 3
+passed. The 3 check behaviour that does not change: a repository without policy files, a symlinked
+`.github`, and an invalid policy.
+
+Each guard was removed alone on a copy. At least one test failed every time:
+
+| Guard removed | A test that fails |
+|---|---|
+| `--no-checkout` | `test_only_never_checks_out_the_whole_repository` |
+| `!/parent/*` | `test_symlinked_ancestor_is_checked_out_at_any_depth[x/y]` |
+| all parents, not only the direct one | `..._at_any_depth[x]` |
+| the `ls-tree` check | `test_policy_file_left_out_of_the_checkout_is_an_error` |
+| `only` in the policy read | `test_policy_of_a_repository_over_the_limits_is_read` |
+| a failed policy clone raises | `test_oversize_policy_file_gives_the_reason` |
+| `only` in the branch lookup | `test_retry_finds_its_pushed_branch_over_the_limits` |
+| the foreign commit check | `test_foreign_branch_without_the_intent_file_is_refused` |
+| the timeout reason | `test_base_clone_timeout_gives_a_reason` |
+| the refused push reason | `test_refused_push_gives_a_reason_and_keeps_the_branch` |
+| `only` in the spec read | `test_spec_approval_reads_its_branch_over_the_limits` |
+| the reason in the setup handler | `test_poller_logs_the_reason` |
+| the reason in the stage poll handler | `test_poller_logs_only_a_safe_text[draft]` |
+
+`ruff format --check` is clean. `ruff check` on the changed source files shows the same findings as
+before. The new test file has lint findings of the usual test kind (unused fake argument, local
+imports, `git` run by name); the manager's strict gates run later.
 
 ## Review triage

@@ -14,9 +14,18 @@ paths. With it, the same shallow, single-branch, blobless clone runs with `--no-
 those blobs. Same environment, hooks disabled, same timeout. `_within_limits` runs on what was
 checked out. A file that does not exist is simply absent, as before.
 
-A path with a parent folder also selects the parent entry without its files
-(`/.github`, `!/.github/*`, `/.github/CODEOWNERS`). So a symlinked `.github`, `docs`, `.gitlab` or
-`intent` is still checked out as a link and still refused.
+A path also selects each of its parent folders without their files
+(`/.github`, `!/.github/*`, `/.github/CODEOWNERS`). So a symlinked folder is checked out as a link
+at any depth. A symlinked `.github`, `docs`, `.gitlab`, `intent` or `spec` is still refused. The
+callers check the file and its direct parent; none of their paths is deeper than that.
+
+After the checkout, `git ls-tree --name-only HEAD -- <paths>` lists the requested files the branch
+has. Trees are part of a blobless clone, so this downloads nothing. If a listed file is not on
+disk, the clone fails. So a file that was left out is never read as "no policy". A repository that
+has none of the files is not a failure: the policy read gives the default approvers.
+
+Decided by the manager on the owner's pre-approval of 2026-12-23: the parent patterns, the
+`ls-tree` check, the no-file tests, and step 4 of the plan as standard tier for both poller handlers.
 
 Three callers use it:
 
@@ -46,8 +55,9 @@ deleting or renaming it.
 ## Risks
 
 - The policy read decides who may approve. If a file were silently left out, approvers would be
-  empty. A failed sparse step or checkout fails the clone, so the read raises. Real-git tests check
-  the approvers, the code owners and the symlinked folder.
+  empty. A failed sparse step or checkout fails the clone, and so does a file that the branch has
+  and the checkout lacks. Real-git tests check the approvers, the code owners, a repository with
+  no policy file and the symlinked folders.
 - A large repository now reaches the two full clones that write the branch (setup and stage
   advance). They never had a size limit; the 90 second timeout still bounds them, and the temporary
   folder is removed. A repository too big to clone in 90 seconds still cannot be staged.
@@ -56,6 +66,11 @@ deleting or renaming it.
 ## Verification
 
 - O1: `test_policy_of_a_repository_over_the_limits_is_read`
+- Missing file is an error: `test_policy_file_left_out_of_the_checkout_is_an_error`
+- No requested file: `test_policy_of_a_repository_without_policy_files_is_read`,
+  `test_foreign_branch_without_the_intent_file_is_refused`
+- Symlinked folders: `test_symlinked_codeowners_directory_is_still_refused`,
+  `test_symlinked_ancestor_is_checked_out_at_any_depth`
 - O2: `test_retry_finds_its_pushed_branch_over_the_limits`
 - O3: `test_foreign_commit_is_refused_over_the_limits`
 - O5: `test_spec_approval_reads_its_branch_over_the_limits`
