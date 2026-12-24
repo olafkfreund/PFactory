@@ -81,6 +81,16 @@ None yet.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_issue_stage_machine.py` with the code of dev → 5 failed, 42 passed
+- 1: 25497458b5
+- 1: `pytest tests/test_issue_stage_machine.py` → 47 passed
+- 1: `pytest` on the five test files that use the stage code → 283 passed
+- 2: CHANGELOG.md
+- O1: `pytest tests/test_issue_stage_machine.py` → 47 passed
+- O2: `pytest tests/test_issue_stage_machine.py` → 47 passed
+- O3: `pytest tests/test_issue_stage_machine.py` → 47 passed
+- O4: `pytest tests/test_issue_stage_machine.py` → 47 passed
+
 ## Review triage
 
 - agy-plan r1: 4 findings
