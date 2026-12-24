@@ -113,9 +113,23 @@ Revert the commit. No data or schema changes.
 
 ## Deviations
 
-None yet.
+- The test file has 28 cases, not 26: two came from the plan review. On the old code
+  25 fail and 3 pass, not 23 and 3.
+- `test_no_route_calls_the_service_on_the_loop` also checks the two service methods the
+  route calls through a local name (`find_existing`, `ingest_issue`), from the code review.
 
 ## Evidence
+
+- 1 red: `pytest tests/test_plan_actions_off_loop.py -n 4` with the old code → 25 failed, 3 passed
+- 2 red: `pytest tests/test_plan_actions_off_loop.py -k slow_store` with the old code → failed, in the same run
+- 3 red: `pytest tests/test_plan_actions_off_loop.py -k no_route_calls` with the old code → failed, in the same run
+- 1: `pytest tests/test_plan_actions_off_loop.py -n 4` → 28 passed
+- 2: `pytest tests apps/web-server/tests -n 4 -m "not slow"` → 7243 passed, 54 skipped, 9 xfailed, 1 xpassed, 2 failed; both also fail on dev (multi-arch build, rmux socket folder)
+- 3: `python scripts/ratchet_lint.py --base origin/dev --package apps/backend --package apps/web-server --package scripts` → PASSED
+- 4: CHANGELOG.md
+- O1: `pytest tests/test_plan_actions_off_loop.py -k "slow_store or guard_read or read_before_a_run"` → passed
+- O2: `pytest tests/test_plan_actions_off_loop.py -k "one_at_a_time or both_survive or take_turns or deleted_plan or audits"` → passed
+- O3: `pytest tests/test_plan_actions_off_loop.py -k no_route_calls` → passed; fails when `to_thread` is taken from the two aliased calls
 
 ## Review triage
 
@@ -124,3 +138,7 @@ None yet.
 - agy-plan r1 F2 The lock table keeps one lock per plan for ever => fixed (b51d9d8d61)
 - agy-plan r1 F3 process_async still reads the session on the loop => fixed (b51d9d8d61)
 - agy-plan r1 F4 Two statements in the spec are not right => fixed (b51d9d8d61)
+- agy-diff r1: 3 findings
+- agy-diff r1 F1 The plan counts 26 cases and the file has 28 => fixed (plan/2026-12-23-1258-plan-actions-off-loop.md)
+- agy-diff r1 F2 The route test does not see service methods called through a local name => fixed (tests/test_plan_actions_off_loop.py)
+- agy-diff r1 F3 session_id is now positional only in the locked methods => rejected: no caller passes it by name, and the full suite passes

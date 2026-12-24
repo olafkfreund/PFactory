@@ -117,7 +117,11 @@ def test_no_route_calls_the_service_on_the_loop(module, allowed):
         if not isinstance(handler, ast.AsyncFunctionDef):
             continue
         for node in ast.walk(handler):
-            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+            if not isinstance(node, ast.Call):
+                continue
+            if ast.unparse(node.func) in ("find_existing", "ingest_issue"):  # service methods
+                direct.add(ast.unparse(node.func))
+            if not isinstance(node.func, ast.Attribute):
                 continue
             owner = ast.unparse(node.func.value)
             if owner in ("SERVICE", "service", "cast(PlanService, SERVICE)"):
