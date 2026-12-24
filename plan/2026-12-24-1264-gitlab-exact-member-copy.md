@@ -87,9 +87,9 @@ None yet.
 ## Evidence
 
 - 1: 2c2aa8d718
-- 1: `python3 check_factory_github_drift.py --canonical <hub tree> --service apps/backend/runners/github` → OK: apps/backend/runners/github matches the canonical factor
+- 1: `python3 check_factory_github_drift.py --canonical <hub tree> --service apps/backend/runners/github` → OK: apps/backend/runners/github matches the canonical layer at hub commit 2b8c9b8446f5bedc74081f08b4c3bd145d8891ac
 - 2: CHANGELOG.md
-- O1: `python3 check_factory_github_drift.py --canonical <hub tree> --service apps/backend/runners/github` → OK: apps/backend/runners/github matches the canonical factor
+- O1: `python3 check_factory_github_drift.py --canonical <hub tree> --service apps/backend/runners/github` → OK: apps/backend/runners/github matches the canonical layer at hub commit 2b8c9b8446f5bedc74081f08b4c3bd145d8891ac
 - O2: `pytest tests/test_git_provider_base_url_guard.py tests/test_issue_stage_machine.py` → 52 passed
 - O2: `pytest tests/test_github_token_kwarg_365.py` in apps/web-server → 6 passed, 4 warnings
 
