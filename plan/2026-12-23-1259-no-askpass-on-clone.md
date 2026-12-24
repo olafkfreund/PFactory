@@ -1,0 +1,145 @@
+---
+status: draft
+issue: 1259
+tiers:
+  1: "standard — only removes prompt paths, adds no credential and changes none; regression test runs real git offline (manager to confirm: a security reading would make it heavy)"
+  2: "standard — one autouse test fixture, checked by a git wrapper that logs every clone"
+  3: "light — one changelog line"
+reviewers:
+  - agy (plan)  # a second provider checks the design before approval
+  - agy (diff)  # a provider other than the implementer
+files:
+  - plan/2026-12-23-1259-no-askpass-on-clone.md
+  - apps/backend/plan/recon/clone.py
+  - apps/web-server/server/services/project_workspace_service.py
+  - tests/test_git_no_askpass.py
+  - tests/conftest.py
+  - tests/test_recon_clone_argv_never_carries_the_token.py
+  - CHANGELOG.md
+dependencies: []
+---
+
+# Plan: a git call without a token never starts an askpass program (#1259)
+
+## Why
+
+The claim holds on the current `origin/dev`.
+
+`_hardened_env` in `apps/backend/plan/recon/clone.py` copies the whole environment and sets
+`GIT_TERMINAL_PROMPT=0`. That stops only the terminal prompt. Git looks for a password program in
+this order: `GIT_ASKPASS`, `core.askPass`, `SSH_ASKPASS`. The inherited values stay. So a clone of
+a private or missing repository without a token opens the desktop's login window and waits.
+
+The private `HOME` and `GIT_CONFIG_NOSYSTEM` do not close `core.askPass`: git still reads
+`$XDG_CONFIG_HOME/git/config`, and `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_*` from the environment.
+
+`_run_git` in `apps/web-server/server/services/project_workspace_service.py` (project clone, fetch,
+pull) has the same gap. It also lacks `GIT_TERMINAL_PROMPT=0`.
+
+Tests clone from real hosts. A git wrapper that logged every call during `pytest tests` showed
+clones of `github.com` and `gitlab.com` from `test_plan_row_writes_during_run.py`,
+`test_plan_session_store_failure.py`, `test_plan_session_org_scope.py`, `test_mcp_stdio_proxy.py`,
+`test_recon_engine.py`, `test_plan_service.py`, `test_plan_completion.py` and `test_migration.py`.
+`apps/web-server/tests` showed none.
+
+## Proposed outcome
+
+- **O1.** A recon or stage git call without a token starts no askpass program. With a token it
+  still uses the helper that `_hardened_env` writes.
+- **O2.** A project clone, fetch or pull starts no askpass program and no git terminal prompt. With a stored credential it still uses
+  that credential's helper.
+- **O3.** No test under `tests/` clones from a remote host.
+
+## Design
+
+Decided by the manager on the owner's pre-approval of 2026-12-23:
+
+- `_hardened_env`: remove `SSH_ASKPASS` and set `GIT_ASKPASS` to the empty string before the token
+  branch. An empty value is used, not a removed one: git then stops looking, so `core.askPass` from
+  any source is skipped too. The token branch overwrites it with its helper.
+- `project_workspace_service._run_git`: the same two changes, plus `GIT_TERMINAL_PROMPT=0` and
+  `SSH_ASKPASS_REQUIRE=never` (this path accepts SSH URLs, and `ssh` has its own askpass).
+  `extra_env` is applied after, so a stored credential still wins.
+- No shared helper: there are two sites, two to four lines each, and `clone.py` imports nothing
+  from `core`.
+- Tests: one autouse fixture in `tests/conftest.py` fails a clone from `github.com` or
+  `gitlab.com` in `_run_git`, the way a real failed clone does. The affected tests already pass
+  with a failed clone. One fixture covers all of them and the next one; stubs per test would
+  touch eight files. Reserved names (`.invalid`, `evil.example`, `127.0.0.1`) stay real.
+- `test_a_caller_supplied_clone_url_gets_no_token_in_the_env` asserts that `GIT_ASKPASS` is
+  absent. It now asserts that it is empty or absent.
+
+Rejected:
+
+- Removing `GIT_ASKPASS` only: with `XDG_CONFIG_HOME` pointing at a config with `core.askPass`,
+  real git still started the program.
+- `-c core.askPass=` on each argv: more places to remember than one environment value.
+
+Other git callers, checked and left as they are:
+
+- `server/services/git_utils.py` (`git_run`, `run_git_command`, used by `routes/tasks.py` and
+  `routes/git.py`) builds its env with `git_env`, which drops both askpass variables and pins
+  `core.askPass` empty. It does not set `GIT_TERMINAL_PROMPT=0`; that is a terminal prompt, not an
+  askpass window, and is out of scope.
+- `plan/stage_machine.py` uses `_hardened_env`, so it gets the fix.
+
+Risk: an operator who relied on an askpass program or an SSH passphrase window for a project clone
+loses that prompt. A stored git credential, a credential helper, or an SSH agent still works.
+
+Known limits, not changed here (the issue is about askpass):
+
+- A configured credential helper still runs on the recon and project paths, and one with its own
+  window (for example git-credential-manager) can still prompt. `git_env` callers pin
+  `credential.helper` empty; these two paths do not.
+- A web server started from a terminal can still have `ssh` ask for a passphrase or host key on
+  `/dev/tty` and wait until the timeout. A service or container has no terminal and fails at once.
+
+## Done when
+
+| Outcome | Proven by | When |
+|---|---|---|
+| O1 no askpass for recon and stage git; token helper kept | `pytest tests/test_git_no_askpass.py` (two `recon` tests) | pre-merge |
+| O2 no askpass for project clone and pull | `pytest tests/test_git_no_askpass.py` (workspace test) | pre-merge |
+| O3 no test clones from a remote host | `pytest tests/test_git_no_askpass.py` (fixture test); once, `pytest tests` with a logging `git` first in `PATH`: no clone from `github.com` or `gitlab.com` | pre-merge |
+
+## Steps
+
+1. `apps/backend/plan/recon/clone.py` (`_hardened_env`) and
+   `apps/web-server/server/services/project_workspace_service.py` (`_run_git`): the env changes
+   above. Add `tests/test_git_no_askpass.py`: real `git credential fill` (offline) with marker
+   askpass programs in `SSH_ASKPASS`, `GIT_ASKPASS` and `core.askPass`; the same with a token; and
+   a fake `git` that dumps the env `_run_git` passes; the fixture test comes with step 2 → verify by
+   `pytest tests/test_git_no_askpass.py`
+   Deps: none
+   Traps: do not touch `routes/plan_pipeline.py` (#1258)
+   Skills: none
+2. `tests/conftest.py`: add the autouse fixture `_no_real_recon_clone` that patches `_run_git` in
+   `plan.recon.clone` and `plan.stage_machine`. In
+   `tests/test_recon_clone_argv_never_carries_the_token.py`, assert that `GIT_ASKPASS` is empty or
+   absent → verify by `pytest tests --ignore=tests/docker` with the logging `git` wrapper
+   Deps: 1
+   Traps: the `127.0.0.1` and `evil.example` clones in that test file must reach `_run_git`
+   Skills: none
+3. `CHANGELOG.md`: one line under Unreleased, Bug Fixes → verify by `git diff CHANGELOG.md`
+   Deps: 1
+   Traps: none
+   Skills: none
+
+`docs/dev/environment-reference.md` describes the recon variables, which do not change.
+
+## Tests
+
+- `pytest tests/test_git_no_askpass.py` → 4 passed. With the old source and the new tests and fixture: 2 fail; the token and fixture tests pass.
+- `pytest -n 4 tests --ignore=tests/docker` → no new failure.
+  `tests/docker` contacts a container registry and is not touched by this change.
+- `pytest -n 4 apps/web-server/tests` → same result as before the change.
+
+## Rollback
+
+Revert the commit. No data, setting or schema changes.
+
+## Deviations
+
+## Evidence
+
+## Review triage
