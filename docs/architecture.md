@@ -64,7 +64,7 @@ Human-approval → Emit`
   `.aifactory/specs/{id}/requirements.json` (preferred), POSTed to
   `/api/tasks/create-and-run`, or attached to a labelled GitHub issue.
 - **Completion event** — the normalized terminal envelope
-  (`{ correlation_key, service, task_id, status, phase, updated_at, correlation, usage }`)
+  (`{ correlation_key, service, task_id, status, phase, updated_at, correlation, usage, repo }`)
   emitted when a session lands on a terminal status, for CFactory observability and
   AIFactory correlation. It is **evidence-gated (RFC-0001a):** a session is only
   reported `emitted` if the emit actually created the epic GitHub issue; an
@@ -72,6 +72,10 @@ Human-approval → Emit`
   downgraded to `failed` with `halt_reason: "no_evidence: emit created no issues"`,
   so nothing renders a plan that created nothing as green. An additive `evidence`
   block `{ proof_kind: "issues", epic_issue, child_count }` rides along as proof.
+  `repo` (`owner/name`, or `provider:path` off GitHub) is the target repository,
+  also on each `GET /api/plan/sessions` row. It is set only when the repo matched
+  a configured project of the authorized organization at intake; otherwise it is null. An issue intake alone, or
+  a project record the portal made itself from typed input, does not count (#1224).
 
 ## Session API and the plan DAG
 
