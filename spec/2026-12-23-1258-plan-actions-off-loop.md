@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1258
 intent: intent/2026-12-23-1258-plan-actions-off-loop.md
 ---
@@ -48,7 +48,7 @@ what `to_thread` alone would run).
 | two suggestion applies | none: each reads the text again after computing it | nothing | in turn |
 | discard / process | row hold: the second is refused 409 | nothing, as before this change | unchanged |
 | process / re-gate, approve, reject, discard | row hold: `/process` gets 409. New within a replica, see below | nothing | unchanged |
-| callback / action | version: the callback retries three times, or the action adopts the feedback | nothing: both write the same cached object | unchanged |
+| callback / action | version: the callback retries three times, or the action adopts the feedback | nothing: both write the same cached object | in turn |
 | callback / delete | the deleted row refuses the write | the callback writes the deleted plan back | in turn |
 | MCP dry-run emit / action | row hold and version: one of the two is refused | nothing: both write the same cached object | unchanged, the dry run takes no lock |
 | delete / action | no version check on delete | nothing | in turn |
@@ -83,8 +83,8 @@ Between replicas the row hold and the store version stay the protection. The loc
 - A waiting action keeps one worker thread of the default executor. A very slow store with many
   requests can fill it and delay other threaded work. `/api/health` is not affected.
 - A locked method called on the loop would block the loop while it waits. The routes now call
-  them in threads. `ingest_approved` calls `approve` for a plan it has just created.
-- The lock table grows by one entry per acted-on session, like `_emit_locks`.
+  them in threads, and `ingest_approved_async` already runs in one.
+- The lock table holds a lock only while an action holds or waits for it (weak references).
 - The routes of item 3 do not close the request's database session first. It stays checked out
   for the call, as it did before.
 - `process` does not take the lock. Without a database, a run and a discard can still overlap,
