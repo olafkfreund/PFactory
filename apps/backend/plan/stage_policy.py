@@ -108,11 +108,15 @@ def _matches(pattern: str, path: str) -> bool:
     return re.search(prefix + regex + suffix, path) is not None
 
 
+class StageSetupError(ValueError):
+    """A stage setup stopped for a reason a person can act on; the text is safe to log."""
+
+
 def _read_codeowners(root: Path) -> tuple[tuple[str, tuple[str, ...]], ...]:
     for name in _CODEOWNERS_PATHS:
         file = root / name
         if file.is_symlink() or file.parent.is_symlink():
-            raise ValueError("CODEOWNERS must be a regular file")
+            raise StageSetupError("CODEOWNERS must be a regular file")
         if file.is_file():
             rules = []
             for line in file.read_text(encoding="utf-8").splitlines():
@@ -127,27 +131,28 @@ def _read_codeowners(root: Path) -> tuple[tuple[str, tuple[str, ...]], ...]:
 
 def load_stage_policy(repo: str, base_ref: str | None = None, tier: str = "hard") -> StagePolicy:
     """Read policy only from the trusted base checkout; malformed policy fails closed."""
-    with clone_for_recon(repo, base_ref) as clone:
+    with clone_for_recon(repo, base_ref, only=(".factory.yml", *_CODEOWNERS_PATHS)) as clone:
         if not clone.ok or clone.path is None or clone.commit is None:
-            raise ValueError("base branch policy could not be read")
+            reason = clone.error or "no commit"
+            raise StageSetupError(f"base branch policy could not be read: {reason}")
         file = clone.path / ".factory.yml"
         if file.is_symlink():
-            raise ValueError("base branch policy must be a regular file")
+            raise StageSetupError("base branch policy must be a regular file")
         config = yaml.safe_load(file.read_text(encoding="utf-8")) if file.is_file() else {}
         if not isinstance(config, dict):
-            raise ValueError("invalid .factory.yml policy")
+            raise StageSetupError("invalid .factory.yml policy")
         tiers = config.get("tiers", {})
         if not isinstance(tiers, dict):
-            raise ValueError("invalid tier policy")
+            raise StageSetupError("invalid tier policy")
         tier_config = tiers.get(tier, {})
         if not isinstance(tier_config, dict):
-            raise ValueError("invalid tier policy")
+            raise StageSetupError("invalid tier policy")
         stages = tier_config.get("stages", list(STAGES))
         raw_approvers = config.get("approvers", {})
         if isinstance(raw_approvers, list):
             raw_approvers = dict.fromkeys(STAGES, raw_approvers)
         if not isinstance(raw_approvers, dict) or not isinstance(stages, list):
-            raise ValueError("invalid stage approvers or stages")
+            raise StageSetupError("invalid stage approvers or stages")
         approvers = {}
         for stage, names in raw_approvers.items():
             if (
@@ -155,16 +160,16 @@ def load_stage_policy(repo: str, base_ref: str | None = None, tier: str = "hard"
                 or not isinstance(names, list)
                 or not all(isinstance(name, str) and name.startswith("@") for name in names)
             ):
-                raise ValueError("invalid stage approvers")
+                raise StageSetupError("invalid stage approvers")
             approvers[stage] = tuple(names)
         if not all(stage in STAGES for stage in stages):
-            raise ValueError("invalid stages")
+            raise StageSetupError("invalid stages")
         verify = config.get("verify", {})
         if not isinstance(verify, dict):
-            raise ValueError("invalid verify policy")
+            raise StageSetupError("invalid verify policy")
         lanes = verify.get("lanes", [])
         if not isinstance(lanes, list) or not all(isinstance(lane, str) for lane in lanes):
-            raise ValueError("invalid verify lanes")
+            raise StageSetupError("invalid verify lanes")
         return StagePolicy(
             base_sha=clone.commit,
             stages=tuple(stages),
