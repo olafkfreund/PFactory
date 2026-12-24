@@ -202,6 +202,62 @@ async def test_bound_approval_gitlab_exact_member_lookup_and_fallback():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("owners", "role", "accepted"),
+    [
+        ({}, "write", True),
+        ({}, "admin", True),
+        ({}, "read", False),
+        ({}, "none", False),
+        ({"intent": ("@alice",)}, "read", True),
+        ({"intent": ("@alice",)}, "none", False),
+        ({"intent": ("@bob",)}, "admin", False),
+    ],
+)
+async def test_gitlab_approval_needs_a_current_member(owners, role, accepted):
+    """The fake lists access level 30, as GitLab does for an expired member (#1265)."""
+    now = datetime.now(UTC)
+    state = StageJobState(
+        "tenant", "gitlab", "org/repo", 1, artifact_slug="slug", pr_number=2, head_sha="abc"
+    )
+    policy = StagePolicy("base", ("intent",), owners, ())
+    comment = Comment("1", "alice", "/approve intent", now, {"author": {"id": 7}})
+    provider = Provider(permission=role)
+    approval = await verify_bound_approval(state, policy, comment, provider, "abc", now)
+    assert (approval is not None) is accepted
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owners", [{}, {"intent": ("@alice",)}])
+async def test_a_failed_gitlab_role_lookup_accepts_nothing(owners):
+    class Refusing(Provider):
+        async def check_permissions(self, _username):
+            raise OSError("down")
+
+    now = datetime.now(UTC)
+    state = StageJobState(
+        "tenant", "gitlab", "org/repo", 1, artifact_slug="slug", pr_number=2, head_sha="abc"
+    )
+    policy = StagePolicy("base", ("intent",), owners, ())
+    comment = Comment("1", "alice", "/approve intent", now, {"author": {"id": 7}})
+    assert await verify_bound_approval(state, policy, comment, Refusing(), "abc", now) is None
+    assert "1" in state.consumed_comment_ids
+
+
+@pytest.mark.asyncio
+async def test_a_named_github_approver_needs_no_role_lookup():
+    now = datetime.now(UTC)
+    state = StageJobState(
+        "tenant", "github", "org/repo", 1, artifact_slug="slug", pr_number=2, head_sha="abc"
+    )
+    policy = StagePolicy("base", ("intent",), {"intent": ("@alice",)}, ())
+    provider = Provider()
+    provider.check_permissions = None  # calling it would fail and reject
+    comment = Comment("1", "alice", "/approve intent", now, {"user": {"id": 7}})
+    assert await verify_bound_approval(state, policy, comment, provider, "abc", now)
+
+
+@pytest.mark.asyncio
 async def test_bound_approval_requires_fresh_comment_and_write_fallback():
     now = datetime.now(UTC)
     state = StageJobState(
