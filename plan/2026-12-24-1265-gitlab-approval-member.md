@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1265
 spec: spec/2026-12-24-1265-gitlab-approval-member.md
 tiers:
