@@ -69,9 +69,19 @@ None yet.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_rmux_install_step.py` with the old Dockerfile → 4 failed, 3 passed
+- 1: `pytest tests/test_rmux_install_step.py` → 7 passed
+- 1: `ruff check tests/test_rmux_install_step.py; ruff format --check tests/test_rmux_install_step.py` → clean
+- O1: `pytest tests/test_rmux_install_step.py -k "wrong checksum"` → passed, failed before the fix
+- O2: `pytest tests/test_rmux_install_step.py -k "failed download"` → passed, failed before the fix
+- O3: `pytest tests/test_rmux_install_step.py -k "failed unpack"` → passed, failed before the fix
+- O4: `pytest tests/test_rmux_install_step.py -k rmux_step` → the case without a binary and both good cases passed, before the fix too
+- O5: `pytest tests/test_rmux_install_step.py -k retried` → passed, failed before the fix
+
 ## Review triage
 
 - agy-plan r1: 3 findings
 - agy-plan r1 F1 O3 passes on the old Dockerfile unless the fake tar leaves a binary => rejected: the fake tar writes the binary and then fails, and the case fails on the old step; now said in the plan
 - agy-plan r1 F2 find also returns 0 when install fails => fixed (d92a3455d3)
 - agy-plan r1 F3 The plan writes pytest and CI calls it by its path => rejected: the same program; the plan names the test, not the environment
+- agy-diff r1: 0 findings
