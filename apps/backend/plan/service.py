@@ -3575,7 +3575,10 @@ class PlanService:
                 if approval.stage == "spec":
                     from plan.recon.clone import clone_for_recon  # noqa: PLC0415
 
-                    with clone_for_recon(state.repo, state.source_branch) as clone:
+                    spec_file = f"spec/{state.artifact_slug}.md"
+                    with clone_for_recon(
+                        state.repo, state.source_branch, only=(spec_file,)
+                    ) as clone:
                         if not clone.ok or clone.path is None or clone.commit != state.head_sha:
                             raise PlanServiceError("reviewed spec branch could not be verified")
                         spec_path = clone.path / "spec" / f"{state.artifact_slug}.md"
