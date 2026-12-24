@@ -135,6 +135,9 @@ def _hardened_env(home: str, token: str = "") -> dict[str, str]:
     out of the child's argv (PFactory#615).
     """
     env = dict(os.environ)
+    env.pop("SSH_ASKPASS", None)
+    # Empty, not dropped: git then skips core.askPass from any config file too (#1259).
+    env["GIT_ASKPASS"] = ""
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["GIT_TERMINAL_PROMPT"] = "0"  # never block on a credential prompt
     env["GIT_ALLOW_PROTOCOL"] = "https"  # no file://, ext::, ssh shell-outs
