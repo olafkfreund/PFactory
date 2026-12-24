@@ -138,6 +138,12 @@ def client(tmp_path, monkeypatch):
 
     monkeypatch.setattr("asyncio.create_subprocess_exec", fake_create_subprocess_exec)
 
+    async def fake_member_roles(*_args):
+        return {}
+
+    # These tests are about paths: no role lookup, so no database (#1269).
+    monkeypatch.setattr(projects_route, "_member_roles", fake_member_roles)
+
     app = FastAPI()
     app.include_router(projects_route.router, prefix="/api/projects")
     with TestClient(app) as c:
