@@ -288,6 +288,10 @@
     "gatesBlocking": "Les constats bloquants doivent être résolus : {{titles}}.",
     "gatesNoDetail": "Aucun résultat d'analyse n'a été enregistré pour ce plan ; il n'y a donc rien à corriger ici. Relancez le traitement pour produire une revue."
   },
+  "finalSession": {
+    "emitted": "Ce plan a été émis. Il ne peut plus être modifié, traité, approuvé ni rejeté.",
+    "discarded": "Ce plan a été abandonné. Il ne peut plus être modifié."
+  },
   "pipelinePanel": {
     "kindFeature": "Fonctionnalité",
     "kindTesting": "Tests",

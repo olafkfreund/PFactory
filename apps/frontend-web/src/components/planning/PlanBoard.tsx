@@ -55,7 +55,7 @@ export function isDone(s: SessionSummary): boolean {
 }
 
 export function isFailed(s: SessionSummary): boolean {
-  if (isDismissed(s)) return false;
+  if (isDismissed(s) || s.status === 'emitted') return false; // final (#1274)
   return s.status === 'failed' || s.status === 'rejected' || s.gates_passed === false;
 }
 

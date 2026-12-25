@@ -930,8 +930,8 @@ async def discard(
     """Abandon a session outright (#360) — "this should not exist".
 
     Distinct from ``/reject``, which means "this plan is wrong, fix it" and
-    requires a processed session. ``/discard`` is valid from any status, so it
-    works on an ingested session that was never planned — the case that
+    requires a processed session. ``/discard`` is valid from any status except
+    ``emitted``, so it works on an ingested session that was never planned — the case that
     previously had no exit at all and left the cockpit's Active list
     accumulating cards no action could clear.
 

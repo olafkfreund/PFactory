@@ -78,6 +78,9 @@ cannot authorize it. The `approver` text is a display label; the server records
 the authenticated user separately. REST calls without the MCP channel marker retain
 their current approval rules.
 
+An `emitted` or `discarded` session is final: `plan_process`, `plan_approve`, reject and edits
+are refused with the status in the message. An `emitted` session also cannot be discarded. A rejected session can be processed again.
+
 If AIFactory rejects `/api/tasks/from-plan`, PFactory returns its HTTP 4xx detail
 and does not start a different task. Set `PFACTORY_EMIT_FALLBACK=1` to opt in to
 the older create-and-run fallback, which can plan the task again.
