@@ -395,6 +395,8 @@ class JobStateStore:
             "tenant_id": tenant_id,
         }
         values |= {k: v for k, v in optional.items() if v is not None}
+        if holder and lifecycle != "failed":
+            values.setdefault("error", None)  # a reclaim's text is stale (#1238)
         return bool(
             self._run(
                 self._mirror_unless_running_async(job_id, values, only_over, holder, emit_owner)
@@ -487,7 +489,7 @@ class JobStateStore:
             return int((await session.execute(stmt)).scalar_one())
 
     def running_count(self) -> int:
-        """Live count of jobs in ``running`` — what the cap limits."""
+        """Rows in ``running``, including action holds, which the cap does not count."""
         return self._run(self._running_count_async())
 
     async def _running_count_async(self) -> int:
@@ -788,7 +790,8 @@ class JobStateStore:
         without consuming a second slot). An unlimited cap (``<= 0``) skips the
         count and starts immediately. The returned ``granted`` flag is true only
         when this call acquired the slot. ``capped=False`` skips the cap count:
-        for holding a row while a person's action is applied (#1223).
+        for holding a row while a person's action is applied (#1223). Such a hold
+        is not counted against the cap while it lasts either (#1237).
         """
         return self._run(self._try_start_async(job_id, capped, emit_owner))
 
@@ -840,7 +843,16 @@ class JobStateStore:
             # accurate here because no other grant can run concurrently.
             cap = self._cap()
             if capped and cap > 0:
-                count_stmt = select(func.count()).where(JobState.lifecycle_state == "running")
+                # A person's hold on a row is not a running plan (#1237): its
+                # ``hold`` stamp is its ``started_at``. A later grant drops the
+                # key; an old replica's keeps it but stamps a new ``started_at``.
+                # A missing value counts: one too many beats one too few.
+                hold = JobState.admission["hold"].as_string()
+                started = JobState.admission["started_at"].as_string()
+                count_stmt = select(func.count()).where(
+                    JobState.lifecycle_state == "running",
+                    or_(hold.is_(None), started.is_(None), hold != started),
+                )
                 running = int((await session.execute(count_stmt)).scalar_one())
                 if running >= cap:
                     raise SlotDenied(f"admission cap {cap} reached ({running} running)")
@@ -851,9 +863,11 @@ class JobStateStore:
             # runs; if the owner dies, the lease lapses and the row (and its
             # slot) is reclaimed by the next grant.
             me.lease_expires_at = self._lease_deadline()
+            stamp = _now().isoformat()
             me.admission = {
-                **(me.admission or {}),
-                "started_at": _now().isoformat(),
+                **{k: v for k, v in (me.admission or {}).items() if k != "hold"},
+                "started_at": stamp,
+                **({} if capped else {"hold": stamp}),
             }
             await session.flush()
             # Refresh so the onupdate-bumped updated_at is loaded before

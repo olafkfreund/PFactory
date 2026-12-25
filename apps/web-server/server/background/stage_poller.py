@@ -19,6 +19,7 @@ if str(_BACKEND_PATH) not in sys.path:
 
 from plan import service as plan_service  # noqa: E402
 from plan.service import EmitInProgressError, PlanServiceError, StaleSessionError  # noqa: E402
+from plan.stage_policy import StageSetupError  # noqa: E402
 from server.config import get_settings  # noqa: E402
 
 logger = logging.getLogger(__name__)
@@ -43,6 +44,8 @@ def poll_active_issue_stages(
         if not isinstance(raw, dict):
             continue
         if owed or raw.get("stage_status") == "bootstrap_pending":
+            if session.rejected_text is not None:  # held back until its text changes (#1238)
+                continue
             try:
                 svc.bootstrap_issue_stage(session.session_id, owed_only=owed)
                 polled.append(session.session_id)
@@ -50,7 +53,9 @@ def poll_active_issue_stages(
                 logger.debug("stage bootstrap skipped busy session %s", session.session_id)
             except Exception as exc:  # noqa: BLE001 - retry the durable pending bootstrap next tick
                 logger.warning(
-                    "stage bootstrap failed for %s (%s)", session.session_id, type(exc).__name__
+                    "stage bootstrap failed for %s (%s)",
+                    session.session_id,
+                    exc if isinstance(exc, StageSetupError) else type(exc).__name__,
                 )
             continue
         if raw.get("pr_number") and (
@@ -75,7 +80,7 @@ def poll_active_issue_stages(
                 logger.warning(
                     "unexpected stage poll error for %s (%s)",
                     session.session_id,
-                    type(exc).__name__,
+                    exc if isinstance(exc, StageSetupError) else type(exc).__name__,
                 )
     return polled
 
