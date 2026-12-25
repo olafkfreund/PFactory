@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1274
 intent: intent/2026-12-25-1274-final-sessions.md
 ---
