@@ -163,7 +163,7 @@ def _as_object(data: Any) -> dict[str, Any]:
     return data
 
 
-# GitHub answers these for a moment under load; curl --retry uses the same list.
+# GitHub answers these for a moment under load; curl --retry asks again on these too.
 _RETRY_STATUS = (429, 500, 502, 503, 504)
 _RETRIES = 5
 _RETRY_PAUSE_SECONDS = 5

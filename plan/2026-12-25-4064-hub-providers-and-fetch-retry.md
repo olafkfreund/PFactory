@@ -130,3 +130,6 @@ None yet.
 - agy-plan r1 F1 [blocker] no check exercises the changed behaviour => fixed (tests/test_hub_provider_lists.py)
 - agy-plan r1 F2 no step owns the changelog => fixed (plan/2026-12-25-4064-hub-providers-and-fetch-retry.md, step 2)
 - agy-plan r1 F3 the tree already holds the changes => rejected: they were uncommitted trials; the code is committed after this approval
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 the comment says curl uses the same list, but curl also repeats 408 => fixed (scripts/check_schema_drift.py)
+- agy-diff r1 F2 the GitLab test does not read a second page => rejected: the hub tests paging; this test only shows that the copy has the fix
