@@ -264,6 +264,10 @@ spec:
               value: "/etc/pfactory/gcp-sa.json"
             {{- end }}
             {{- end }}
+            {{- with .Values.extraEnv }}
+            # Operator-supplied variables (values.extraEnv, #1291).
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           livenessProbe:
             httpGet:
               path: /api/health

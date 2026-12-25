@@ -77,6 +77,21 @@ resources:
     cpu: 2000m
     memory: 4Gi
 
+# Extra environment variables for the app container (not the migration Job).
+# Standard Kubernetes EnvVar entries, so secrets come in through
+# ``valueFrom``. Do not repeat a name the chart already sets.
+# Agent sessions see a variable only if it is on the built-in allowlist or
+# named in PFACTORY_AGENT_ENV_EXTRA; secret-like names stay blocked.
+#   extraEnv:
+#     - name: PFACTORY_AGENT_ENV_EXTRA
+#       value: "MY_TOOL_URL"
+#     - name: MY_TOOL_URL
+#       valueFrom:
+#         configMapKeyRef:
+#           name: my-tool
+#           key: url
+extraEnv: []
+
 # PSS-restricted compatible. NEVER set runAsUser=0 or
 # allowPrivilegeEscalation=true — admission controllers reject.
 podSecurityContext:
@@ -485,8 +500,8 @@ remoteControl:
 # Cloud-native identity is PREFERRED over mounted creds where available:
 #   • AWS: IRSA — annotate the ServiceAccount with eks.amazonaws.com/role-arn;
 #     leave mcpCredentials.providers.aws=false.
-#   • Azure: AKS Pod Identity / Managed Identity — set
-#     ``AZURE_USE_MSI=true`` via env (extraEnv) and leave .providers.azure=false.
+#   • Azure: managed identity is not supported for the sandboxed agent yet,
+#     and the mounted client secret does not reach its Azure MCP server.
 #   • GCP: Workload Identity Federation — annotate the SA with
 #     iam.gke.io/gcp-service-account; leave .providers.gcp=false.
 #
