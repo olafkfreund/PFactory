@@ -12,6 +12,11 @@
   a variable the chart sets. Agent sessions see such a variable only if it is allowlisted or named
   in `PFACTORY_AGENT_ENV_EXTRA`. The values file no longer says Azure managed identity works through
   `AZURE_USE_MSI`: it is not supported for the sandboxed agent yet.
+- A refused or failed Send (emit) or Re-process keeps the server's reason on the page, and the typed
+  edit stays marked unsaved unless the server saved it first. Before, the reason vanished at once and
+  the edit looked saved. After any refused action on a plan, waivers included, the page reads the plan
+  and the board again. A refused action or a refused new plan no longer replaces the planning page
+  with the error and a Retry button (#1295).
 - An emitted or discarded plan is final (#1274). Approve, reject and process are refused like an
   edit is, over REST and MCP, so a published plan is no longer marked rejected or planned again.
   An emitted plan cannot be discarded. A discarded plan also refuses waive, re-gate, access

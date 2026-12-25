@@ -19,9 +19,11 @@ import {
   ingestFile,
   processSession,
   updateAndProcess,
+  waiveChecks,
   applySuggestions,
   type ApplySuggestionsRequest,
   type UpdateAndProcessRequest,
+  type WaiveChecksRequest,
   approveSession,
   rejectSession,
   emitSession,
@@ -74,6 +76,7 @@ interface PlanState {
   rejectCurrentSession: (body: RejectRequest) => Promise<void>;
   emitCurrentSession: (body: EmitRequest) => Promise<void>;
   refreshCurrentSession: () => Promise<void>;
+  waiveSessionChecks: (sessionId: string, body: WaiveChecksRequest) => Promise<PlanSession>;
   actOnSession: (sessionId: string, action: 'process' | 'rerun' | 'dismiss') => Promise<void>;
   clearError: () => void;
 }
@@ -100,33 +103,68 @@ export const usePlanStore = create<PlanState>((set, get) => {
     }));
   };
 
-  // A failure of a session no longer open goes to `actionError`, not to the open one.
-  // A new action replaces the message an earlier failed one left for this session.
+  // A new action replaces the message an earlier failed one left for this session,
+  // or one that has no session (a refused new plan). Another session's stays (#1286).
+  const clearedReason = (sessionId: string): Partial<PlanState> => {
+    const owner = get().actionErrorSessionId;
+    return owner === sessionId || owner === null ? { actionError: null, actionErrorSessionId: null } : {};
+  };
+
   const startState = (sessionId: string): Partial<PlanState> => {
     pending.add(sessionId);
     return {
       sessionLoading: true,
       error: null,
-      ...(get().actionErrorSessionId === sessionId
-        ? { actionError: null, actionErrorSessionId: null }
-        : {}),
+      ...clearedReason(sessionId),
     };
+  };
+
+  // After a refusal, read the open plan again (the server may have changed it first).
+  // Only the newest load writes, and a failed read is ignored: the reason is on the page.
+  const reread = (sessionId: string) => {
+    const shown = get().currentSession;
+    if (shown?.session_id !== sessionId) return;
+    const seq = ++loadSeq;
+    const latest = () => seq === loadSeq && get().currentSession === shown;
+    void getSession(sessionId, { fetchFn: get().fetchFn })
+      .then((session) => {
+        if (latest()) set({ currentSession: session, sessionLoading: pending.has(sessionId) });
+      })
+      .catch(() => {
+        if (latest()) set({ sessionLoading: pending.has(sessionId) });
+      });
+  };
+
+  // The reason goes to `actionError`, not `error`: it survives the plan being
+  // closed, or remounted when its card changes column (#1295).
+  const refused = (sessionId: string, err: unknown) => {
+    set({
+      actionError: err instanceof Error ? err.message : String(err),
+      actionErrorSessionId: sessionId,
+    });
+    reread(sessionId);
+    void get().refreshSessions();
   };
 
   const applyFailure = (sessionId: string, err: unknown) => {
     pending.delete(sessionId);
-    const message = err instanceof Error ? err.message : String(err);
-    if (get().currentSession?.session_id === sessionId) {
-      set({ sessionLoading: false, error: message });
-    } else {
-      // The board shows this away from the plan, so name it.
-      const title = get().sessions.find((s) => s.session_id === sessionId)?.title;
-      set({
-        actionError: title ? `${title}: ${message}` : message,
-        actionErrorSessionId: sessionId,
-      });
-      void get().refreshSessions();
-    }
+    if (get().currentSession?.session_id === sessionId) set({ sessionLoading: false });
+    refused(sessionId, err);
+  };
+
+  // An ingest refusal has no session; it must not blank the board with `error`.
+  const ingestStart = (): Partial<PlanState> => ({
+    loading: true,
+    error: null,
+    ...(get().actionErrorSessionId === null ? { actionError: null } : {}),
+  });
+
+  const ingestRefused = (err: unknown) => {
+    set({
+      loading: false,
+      actionError: err instanceof Error ? err.message : String(err),
+      actionErrorSessionId: null,
+    });
   };
 
   const processedRow = (updated: PlanSession): Partial<SessionSummary> => ({
@@ -212,6 +250,7 @@ export const usePlanStore = create<PlanState>((set, get) => {
         actionError: err instanceof Error ? err.message : String(err),
         actionErrorSessionId: sessionId,
       });
+      reread(sessionId);
       await get().refreshSessions();
     } finally {
       set({ actionBusy: null });
@@ -253,7 +292,7 @@ export const usePlanStore = create<PlanState>((set, get) => {
 
   async ingestTextPlan(body) {
     const opts: FetchOptions = { fetchFn: get().fetchFn };
-    set({ loading: true, error: null });
+    set(ingestStart());
     try {
       const session = await ingestText(body, opts);
       // Add a summary entry to the sessions list immediately
@@ -276,15 +315,14 @@ export const usePlanStore = create<PlanState>((set, get) => {
       }));
       return session;
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      set({ loading: false, error: message });
+      ingestRefused(err);
       throw err;
     }
   },
 
   async ingestFilePlan(file, title, category, template) {
     const { fetchFn } = get();
-    set({ loading: true, error: null });
+    set(ingestStart());
     try {
       const session = await ingestFile(file, { title, category, template, fetchFn });
       set((state) => ({
@@ -306,8 +344,7 @@ export const usePlanStore = create<PlanState>((set, get) => {
       }));
       return session;
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      set({ loading: false, error: message });
+      ingestRefused(err);
       throw err;
     }
   },
@@ -337,6 +374,7 @@ export const usePlanStore = create<PlanState>((set, get) => {
       applyResult(updated, processedRow(updated));
     } catch (err) {
       applyFailure(currentSession.session_id, err);
+      throw err;
     } finally {
       set({ actionBusy: null });
     }
@@ -380,6 +418,17 @@ export const usePlanStore = create<PlanState>((set, get) => {
       applyResult(updated, { status: updated.status });
     } catch (err) {
       applyFailure(currentSession.session_id, err);
+      throw err;
+    }
+  },
+
+  async waiveSessionChecks(sessionId, body) {
+    set(clearedReason(sessionId));
+    try {
+      return await waiveChecks(sessionId, body, { fetchFn: get().fetchFn });
+    } catch (err) {
+      refused(sessionId, err);
+      throw err;
     }
   },
 
