@@ -2,7 +2,7 @@
 status: draft
 issue: 1295
 tiers:
-  1: "standard — a small change in error flow in the plan store and board, with page regression tests"
+  1: "standard — a small change in error flow in the plan store and its callers, with page regression tests"
 reviewers:
   - agy (plan)    # independent read of the design
   - agy (diff)    # a provider other than the one that implements
@@ -10,14 +10,19 @@ files:
   - plan/2026-12-25-1295-refused-request-stays-visible.md
   - apps/frontend-web/src/stores/plan-store.ts
   - apps/frontend-web/src/components/planning/PlanBoard.tsx
-  - apps/frontend-web/src/components/planning/SessionDetail.tsx
+  - apps/frontend-web/src/components/planning/PlanUploadForm.tsx
+  - apps/frontend-web/src/components/planning/ReadinessPanel.tsx
+  - apps/frontend-web/src/components/planning/PlanEditor.tsx
+  - apps/frontend-web/src/components/planning/AnnotationPanel.tsx
   - apps/frontend-web/src/components/planning/__tests__/refusedAction.test.tsx
   - apps/frontend-web/src/components/planning/__tests__/planStoreSessionSwitch.test.tsx
+  - apps/frontend-web/src/components/planning/__tests__/pendingActionSessionSwitch.test.tsx
+  - apps/frontend-web/src/components/planning/__tests__/plan-store.test.ts
   - CHANGELOG.md
 dependencies: []
 ---
 
-# Plan: a refused Send or Re-process stays on the page (#1295)
+# Plan: a refused request stays on the page (#1295)
 
 Decided by the manager on the owner's pre-approval of 2026-12-23.
 
@@ -31,141 +36,152 @@ The issue is true. The server's reason is shown, then removed at once.
 3. They call `onUpdated`, which is `reloadIfOpen` in `SessionDetail.tsx`.
 4. The reload calls `selectSession`, which sets `error: null`.
 
-On the real planning page there is a second fault. `PlanningView` passes
-`store.error` to `PlanBoard`, which then shows the error and a Retry button
-instead of the board, including the open plan. Retry mounts the plan again, so
-the typed edit is lost. Approve has this fault on dev today.
+On the real planning page there are more faults of the same kind:
+
+- `PlanningView` passes `store.error` to `PlanBoard`, which then shows the error
+  and a Retry button instead of the board, including the open plan. Approve has
+  this on dev today.
+- A refused new plan (the New plan dialog) sets `loading` and `error`. An open
+  plan is unmounted, the typed edit and the reason are lost. With no plan open,
+  the board is replaced by the error.
+- A refused Process button (`actOnSession`) and a refused waiver
+  (`ReadinessPanel`) leave the open plan as it was before the server changed it.
 
 The person sees nothing. `PlanEditor` also runs `setDirty(false)`, so the
 "unsaved changes" mark goes away and the edit looks saved.
 
-Reject had the same fault. #1286, now merged into `dev`, fixed it (it makes
-`rejectCurrentSession` throw). Approve already throws.
+Reject had the first fault. #1286, now in `dev`, fixed it. Approve already throws.
 
 Checked and fine, so not changed:
 
-- `AnnotationPanel` (apply suggestions already throws; the reason stays).
-- `PlanUploadForm` submit (ingest throws; the reason stays). Its category picker
-  ignores a failed load on purpose: nothing is saved or sent.
-- `ReadinessPanel`, `ProvidersPanel`, `RegistryPanel`, `TemplatesPanel`: each
-  shows its own error (read in the code).
-- `actOnSession` sets `actionError`, which is shown. `refreshSessions` stays
-  quiet on purpose (background poll).
+- The upload category picker ignores a failed load on purpose: nothing is saved
+  or sent.
+- `ProvidersPanel`, `RegistryPanel`, `TemplatesPanel`: each shows its own error.
+  They do not act on the open plan.
+- `refreshSessions` stays quiet on purpose (background poll).
 - `EnrichmentPanel`'s `catch` only formats a value.
 
 ## Proposed outcome
 
 - **O1.** A refused or failed emit keeps the server's reason on the page.
-- **O2.** A refused or failed re-process keeps the reason, and the typed edit
-  stays marked unsaved, also when the server saved it before refusing.
+- **O2.** A refused or failed re-process keeps the reason. The typed edit stays
+  marked unsaved. It stays marked until the editor remounts or the person
+  discards, even if the server saved the edit before it refused.
 - **O3.** A refused reject keeps the reason (from #1286; the test keeps it so).
-- **O4.** A refused action leaves the open plan on the planning page. A plan
-  closed after or during the refusal leaves the board in place.
-- **O5.** After a refusal the page shows the plan as the server now has it.
+- **O4.** No refused request on a plan, and no refused new plan, replaces the
+  planning page or the open plan. A new plan that is refused keeps its reason in
+  the dialog and leaves the typed edit alone.
+- **O5.** After a refusal the open plan and its board row are as the server now
+  has them.
 
 ## Design
 
-1. `emitCurrentSession` and `processCurrentSession` rethrow after `applyFailure`,
-as approve and apply suggestions already do. The panels need no change:
-`onUpdated` and `setDirty(false)` are after the `await`, so they are skipped,
-and the existing `catch` blocks now work.
-2. `PlanBoard` shows its error state only when no plan is open
-   (`error && !selectedId`). The open plan has its own error banner.
-3. The skipped reload was also the only re-read after a failure, and the server
-   can change the plan before it refuses: `POST /process` saves the edit and
-   drops the review, then may answer 409 or 500; a live emit saves its progress.
-   So `applyFailure`, for the open plan, reads it again and sets only
-   `currentSession`. The reason stays. The read is dropped if the store's
-   `currentSession` changed meanwhile, and a failed read is ignored. This runs
-   for every action that uses `applyFailure`. The editor keeps the typed text;
-   Discard then returns to the server's text.
+One path in `stores/plan-store.ts` handles every refusal.
 
-4. `SessionDetail` calls `clearCurrentSession` when it closes (effect cleanup).
-   Today the reload clears the error; it is now skipped, so closing the plan
-   would turn the board into the error and Retry. The cleanup covers every way
-   of closing. A refusal that arrives after the close then goes to
-   `actionError` and is shown on the board with the plan's title, as #1275 does.
+1. `emitCurrentSession` and `processCurrentSession` rethrow, as approve and apply
+   suggestions already do. `onUpdated` and `setDirty(false)` are after the
+   `await`, so they are skipped.
+2. `refused(sessionId, err)` puts the reason in `actionError` with
+   `actionErrorSessionId`, never in `error`. The open plan and the board already
+   show `actionError`. It survives the plan being closed or remounted. This
+   matters because a saved edit sets the plan to `ingested`, which moves its card
+   to another column and remounts the plan. `error` is cleared by that remount.
+   The store keeps the bare reason. `PlanBoard` puts the plan's title in front
+   when it is shown and that plan is not the open one. A new action or waiver
+   clears the reason of its own session, and a reason with no session (a refused
+   new plan). It keeps another session's reason, as #1286 does.
+3. `refused` then calls `reread(sessionId)` and `refreshSessions()`. The server
+   can change a plan before it refuses (`POST /process` saves the edit and drops
+   the review, then may answer 409 or 500).
+4. `reread` reads the open plan and sets `currentSession`. It takes a number from
+   `loadSeq`, so the newest load wins: a newer re-read or selection drops it. It
+   is also dropped if another writer set `currentSession` meanwhile. A failed
+   read is ignored.
+5. `applyFailure` (process, apply suggestions, approve, reject, emit) uses
+   `refused`. `actOnSession` (board and header buttons) keeps its own message and
+   calls `reread`. A new store action `waiveSessionChecks` calls `refused`, and
+   `ReadinessPanel` uses it.
+6. A refused new plan sets `actionError` with no session id and leaves `error`
+   alone. `PlanUploadForm` shows the message that has no session id. It is also on
+   the board, so it is not lost if the dialog was closed while the request ran.
+7. `PlanBoard` shows its loading state only while no plan is open, or before the
+   first list load. So a new plan does not unmount the open one.
 
 Rejected:
 
-- `clearError` in that cleanup. It misses a refusal that arrives after the
-  close.
-- Not clearing `error` in `selectSession`. The reload would still run after a
-  failure, `PlanEditor` would still drop the unsaved mark, and a manual refresh
-  should clear an old message.
-- Checking `store.error` in each panel. It adds code in every caller and can
-  read another action's error.
+- Keeping the reason in `error` and patching the board and the plan view. The
+  reason is still lost when the card changes column.
+- Clearing nothing in `selectSession`. The reload would still run after a
+  failure, and `PlanEditor` would still drop the unsaved mark.
+- A check of the store's error in each panel. It adds code in every caller.
 
 Risks:
 
-- A failed list load while a plan is open now keeps the board; the reason shows
-  in the plan's banner, without the board's Retry button.
-- One more GET after a failed action.
-- Reopening a closed plan now shows "Loading session" for one GET instead of
-  the last copy.
-- Closing a plan also drops a list-load error that was shown in its banner.
-- Not changed: with a "View Plan" deep link, a re-read of the list opens the
-  closed plan again. `dev` does this today.
-- The only callers of the two actions are the two panels and tests. Both panels
-  catch.
-- The reason can show twice (page banner and panel), as it does today for
-  approve.
+- `PlanEditor` and `AnnotationPanel` no longer repeat the reason next to their
+  button. It is in the plan's banner.
+- On the board view the reason shows twice or three times (board, banner,
+  panel), as it does today for approve.
+- There is one message slot, and a later refusal replaces it.
+- A plan's reason stays on the board, under its title, after the person opens or
+  acts on another plan. It goes with the next action on that plan, a board
+  button, or a new refusal. #1286 keeps it so for a closed plan; this now holds
+  for a plan that was open when refused. `dev` cleared that one on the next
+  action or selection.
+- A refused new plan's reason stays until the next action or waiver.
+- When the card moves column the plan remounts: the tab resets, and the editor
+  shows the saved text.
+- One or two more GETs after a refused action.
+- The only callers of emit and process are `EmitPanel`, `PlanEditor` and tests.
+  Both panels catch.
 
 ## Done when
 
+All in `refusedAction.test.tsx` unless named.
+
 | Outcome | Proven by | When |
 |---|---|---|
-| O1 emit keeps the reason | `refusedAction.test.tsx`, "emit keeps the reason" | pre-merge |
-| O2 re-process keeps the reason and stays unsaved | `refusedAction.test.tsx`, "re-process keeps the reason and the edit stays unsaved" | pre-merge |
-| O3 reject keeps the reason | `refusedAction.test.tsx`, "reject keeps the reason" | pre-merge |
-| O4 the open plan stays | `refusedAction.test.tsx`, "the planning page keeps the open plan and the typed edit" | pre-merge |
-| O4 closing keeps the board | `refusedAction.test.tsx`, "closing the plan ... keeps the board" (two cases) | pre-merge |
-| O5 a late re-read does not replace another plan | `planStoreSessionSwitch.test.tsx`, "a late re-read of the failed plan A does not replace B" | pre-merge |
-| O5 the server's state is shown | `refusedAction.test.tsx`, "shows what the server saved before it refused" | pre-merge |
+| O1 | "emit keeps the reason" | pre-merge |
+| O2 | "re-process keeps the reason and the edit stays unsaved" | pre-merge |
+| O3 | "reject keeps the reason" | pre-merge |
+| O4 open plan | "the planning page keeps the open plan and the typed edit" | pre-merge |
+| O4 closing | "closing the plan ... keeps the board" (two cases; the board names the plan) | pre-merge |
+| One slot | `planStoreSessionSwitch.test.tsx`: "a later action clears the reason of a refused new plan", "keeps the reason of another plan until that plan is acted on" | pre-merge |
+| O4 new plan | "a refused new plan keeps its reason and the open plan", "... leaves the board in place" | pre-merge |
+| O5 saved edit | "shows what the server saved before it refused", "keeps the reason when the saved edit moves the card to another column" | pre-merge |
+| O5 other actions | "a refused Process button re-reads the open plan", "a refused waiver re-reads the plan" | pre-merge |
+| O5 order | `planStoreSessionSwitch.test.tsx`: "a late re-read of the failed plan A does not replace B", "of two re-reads of A, the newer one wins" | pre-merge |
 
 ## Steps
 
-1. Bring this branch up to `origin/dev`, which has #1286. Then:
-   - `apps/frontend-web/src/stores/plan-store.ts`: add `throw err;` after
-     `applyFailure(...)` in `processCurrentSession` and `emitCurrentSession`
-     (two lines). Do not touch `rejectCurrentSession`; #1286 did it.
-   - Same file, `applyFailure`, open-plan branch: read the plan again (Design 3).
-   - `components/planning/PlanBoard.tsx`: `error ?` becomes
-     `error && !selectedId ?`.
-   - `components/planning/SessionDetail.tsx`: the `selectSession` effect returns
-     a cleanup that calls `clearCurrentSession` (Design 4).
-   - Add `components/planning/__tests__/refusedAction.test.tsx` (page tests
-     through `SessionDetail`, `PlanningView` and `PlanUploadForm`).
-   - `__tests__/planStoreSessionSwitch.test.tsx`: in "the board message names the
-     plan that failed" and "a failure of A while B is still loading...", replace
-     `await run;` with `await expect(run).rejects.toThrow('boom');`. Add the late
-     re-read test (Design 3).
-   - `CHANGELOG.md`, Unreleased, Bug Fixes, below the newest entries: "A refused
-     or failed Send (emit) or Re-process keeps the server's reason on the page,
-     and the typed edit stays marked unsaved, also when the server had saved it
-     before refusing. Before, the reason vanished at once and the edit looked
-     saved. A refused action on a plan, open or since closed, also no longer
-     replaces the planning page with the error and a Retry button (#1295)."
+1. The branch holds `origin/dev`, which has #1286.
+   - `stores/plan-store.ts`: rethrow in process and emit; add `reread`,
+     `refused`, the ingest refusal path and `waiveSessionChecks`; call `reread`
+     in `actOnSession` (Design 1-6).
+   - `components/planning/ReadinessPanel.tsx`: call `waiveSessionChecks`.
+   - `components/planning/PlanUploadForm.tsx`: take the error from `actionError`
+     when `actionErrorSessionId` is null.
+   - `components/planning/PlanBoard.tsx`: `loading &&
+     !(selectedId && sessionsLoaded)`, and the title in front of the reason of a
+     plan that is not open.
+   - `PlanEditor.tsx`, `AnnotationPanel.tsx`: correct the comment in `catch`.
+   - Add `__tests__/refusedAction.test.tsx`.
+   - Existing tests that read the refusal from `error` read `actionError`
+     (`planStoreSessionSwitch`, `pendingActionSessionSwitch`, `plan-store`). Two
+     also expect the rethrow. One no longer expects the title in the store. Add
+     the two re-read order tests and the refused-new-plan clearing test.
+   - `CHANGELOG.md`, Unreleased, Bug Fixes: one entry for #1295.
    → verify by `npx vitest run src/components/planning` in `apps/frontend-web`
    Deps: none (#1286 is merged)
    Traps: new tests add no lint warnings. Never `npm ci` through a symlinked
    `node_modules`.
    Skills: none
 
-No guide or API description covers these messages, and no API changes, so the
-changelog is the only document.
-
-## Post-merge
-
-1. Nothing.
-
 ## Tests
 
 `npx vitest run src/components/planning` in `apps/frontend-web`: all pass. With
-`dev`'s store, board and detail view, these fail: emit, re-process, the
-planning-page test, close while the request runs, the server-saved test, the
-late re-read test and the two `rejects.toThrow` tests. "Close after the
-refusal" passes there and fails with the new store and board but no cleanup.
+`dev`'s code and these tests, 18 fail: the refusal tests above and the existing
+tests moved to `actionError` or the rethrow. Apply suggestions, approve, reject
+and upload pass there; they are guards.
 
 ## Rollback
 
@@ -176,3 +192,10 @@ Revert the commit.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 5 findings
+- agy-plan r1 F1 [blocker] refused new plan loses its reason or blanks the board => fixed (apps/frontend-web/src/stores/plan-store.ts ingestRefused; PlanUploadForm.tsx; PlanBoard.tsx loading condition; two page tests in refusedAction.test.tsx failed on the tried fix first)
+- agy-plan r1 F2 [blocker] refused board or header action leaves the open plan stale => fixed (apps/frontend-web/src/stores/plan-store.ts actOnSession calls reread; test 'a refused Process button re-reads the open plan')
+- agy-plan r1 F3 board row stays old after a refusal on the open plan => fixed (apps/frontend-web/src/stores/plan-store.ts refused calls refreshSessions; the reason moved from error to actionError, because a page test showed it vanishes when the re-read row moves the card to another column)
+- agy-plan r1 F4 refused waiver does not re-read the plan => fixed (apps/frontend-web/src/stores/plan-store.ts waiveSessionChecks; ReadinessPanel.tsx; test 'a refused waiver re-reads the plan')
+- agy-plan r1 F5 re-read race and two tests that could pass on dev => fixed (apps/frontend-web/src/stores/plan-store.ts reread takes a loadSeq number; planStoreSessionSwitch.test.tsx asserts the GET was issued and 'of two re-reads of A, the newer one wins'; the server-saved test asserts the reason and the unsaved mark, and fails on dev)
