@@ -183,9 +183,11 @@ interface CheckRowProps {
   waivers: ReadinessWaiver[];
   sessionId: string;
   onWaived: (updated: PlanSession) => void;
+  /** A discarded plan refuses waivers (#1274). */
+  discarded: boolean;
 }
 
-function CheckRow({ check, waivers, sessionId, onWaived }: CheckRowProps) {
+function CheckRow({ check, waivers, sessionId, onWaived, discarded }: CheckRowProps) {
   const { t } = useTranslation('common');
   const [open, setOpen] = useState(false);
   const [showWaiveForm, setShowWaiveForm] = useState(false);
@@ -195,7 +197,7 @@ function CheckRow({ check, waivers, sessionId, onWaived }: CheckRowProps) {
   const alreadyWaived = isCheckWaived(check, waivers);
 
   // A check is waivable from the UI if: hard fail, waivable flag, not already waived.
-  const canWaive = check.hard && check.status === 'fail' && check.waivable && !alreadyWaived;
+  const canWaive = check.hard && check.status === 'fail' && check.waivable && !alreadyWaived && !discarded;
 
   const activeWaiver = waivers.find(
     (w) => w.valid && w.check_ids.includes(check.check_id),
@@ -364,6 +366,7 @@ export function ReadinessPanel({ session, onUpdated }: Props) {
   const waivedCount = checks.filter((c) => isCheckWaived(c, waivers)).length;
 
   const allClear = hardFailCount === 0;
+  const discarded = (session.status as string) === 'discarded'; // the type lacks it
 
   // #450: a verdict frozen before a gate fix must not read as current. Show when
   // it was last actually computed, and whether that was a recompute.
@@ -426,6 +429,12 @@ export function ReadinessPanel({ session, onUpdated }: Props) {
         </div>
       </div>
 
+      {discarded && (
+        <p role="status" className="text-sm text-muted-foreground" data-testid="final-notice">
+          {t('finalSession.discarded')}
+        </p>
+      )}
+
       {/* Check list */}
       <div className="flex flex-col gap-2">
         <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
@@ -437,6 +446,7 @@ export function ReadinessPanel({ session, onUpdated }: Props) {
             check={check}
             waivers={waivers}
             sessionId={session.session_id}
+            discarded={discarded}
             onWaived={onUpdated}
           />
         ))}

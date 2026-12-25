@@ -109,6 +109,8 @@ export function AnnotationPanel({ session }: { session: PlanSession }) {
   const [showDraft, setShowDraft] = useState(false);
   const store = usePlanStore();
   const { sessionLoading, error } = store;
+  const status: string = session.status; // the type lacks 'discarded'
+  const finalStatus = status === 'emitted' || status === 'discarded' ? status : null;
   const [accepted, setAccepted] = useState<Record<string, string>>({});
 
   const acceptedIds = Object.keys(accepted);
@@ -189,18 +191,20 @@ export function AnnotationPanel({ session }: { session: PlanSession }) {
           className="text-right text-[11px] text-muted-foreground"
           data-testid="no-applicable-suggestions"
         >
-          {t('annotations.noneApplicable')}
+          {finalStatus ? t(`finalSession.${finalStatus}`) : t('annotations.noneApplicable')}
         </p>
       ) : (
         <div className="flex items-center justify-end gap-3">
           <span className="text-[11px] text-muted-foreground">
-            {acceptedIds.length === 0
-              ? t('annotations.selectPrompt')
-              : t('annotations.selected', { count: acceptedIds.length })}
+            {finalStatus
+              ? t(`finalSession.${finalStatus}`)
+              : acceptedIds.length === 0
+                ? t('annotations.selectPrompt')
+                : t('annotations.selected', { count: acceptedIds.length })}
           </span>
           <Button
             onClick={() => void handleApply()}
-            disabled={acceptedIds.length === 0 || sessionLoading}
+            disabled={acceptedIds.length === 0 || sessionLoading || !!finalStatus}
             data-testid="apply-suggestions-btn"
             aria-label={t('annotations.applyAria')}
           >
