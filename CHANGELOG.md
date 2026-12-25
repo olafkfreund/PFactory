@@ -4,6 +4,12 @@
 
 ### Bug Fixes
 
+- An emitted or discarded plan is final (#1274). Approve, reject and process are refused like an
+  edit is, over REST and MCP, so a published plan is no longer marked rejected or planned again.
+  An emitted plan cannot be discarded. A discarded plan also refuses waive, re-gate, access
+  approval, emit and stage polling. The portal hides or disables these actions and says why. A
+  rejected plan can still be processed again. Sessions already moved off emitted or discarded are
+  not repaired.
 - Plan import keeps every acceptance criterion: a `#` line inside a code fence is no longer a heading, DOCX tables stay where they stand (rows under an acceptance or requirements heading are criteria), and a UTF-8 byte-order mark no longer hides the first line (#1279).
 - Ordinary wording such as "Password: at least 12 characters" or "{token: <jwt>}" is no longer reported as a hardcoded secret, so such a plan can be approved. A value that looks like a secret, or a doubtful one, is still reported, also when such a value follows later in the same paragraph or list item. A plan that was already blocked keeps its stored review until you re-process it (#1278).
 - A dry run, or a live emit refused by governance, keeps the epic and child issue numbers an earlier live emit recorded, so the next live emit reuses them. Before, it dropped the child numbers and the next live emit created those issues again. A session that already lost them cannot emit its issues again: a dry run shows an error naming the epic and a live emit is refused with it; create only a missing child by hand (a hosted session already `emitted` returns its record) (#1273).

@@ -288,6 +288,10 @@
     "gatesBlocking": "Blocking findings must be resolved: {{titles}}.",
     "gatesNoDetail": "No lens results were recorded for this plan, so there is no reason to act on here. Re-process it to produce a review."
   },
+  "finalSession": {
+    "emitted": "This plan is emitted. It can no longer be edited, processed, approved or rejected.",
+    "discarded": "This plan is discarded. It can no longer be changed."
+  },
   "pipelinePanel": {
     "kindFeature": "Feature",
     "kindTesting": "Testing",
