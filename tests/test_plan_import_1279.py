@@ -141,7 +141,11 @@ def test_a_fence_opened_on_a_list_line_closes():
 
 @pytest.mark.parametrize(
     "body",
-    ["- a\n```python\n# c\n```\n## Requirements\n- b\n", "- AC#1: a\n- AC#2: b\n- plain\n"],
+    [
+        "- a\n```python\n# c\n```\n## Requirements\n- b\n",
+        "- ```a``` works\n```python\n# c\n```\n## Requirements\n- b\n",
+        "- AC#1: a\n- AC#2: b\n- plain\n",
+    ],
 )
 def test_a_markdown_wrapper_fence_is_not_code(body):
     spec = parse_markdown(f"```markdown\n# T\n## Acceptance Criteria\n{body}```\n")

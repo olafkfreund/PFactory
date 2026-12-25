@@ -260,7 +260,7 @@ def _read_body(doc: Any, table_type: type) -> tuple[list[str], dict[int, bool], 
     # Beside headings of the document's own, a "# " line in a table
     # is a code comment. Without them it is kept as typed.
     table = rows.keys() | wrapped
-    if any(ln.startswith("#") for i, ln in enumerate(lines) if i not in table):
+    if any(re.match(r"#{1,6}\s", ln) for i, ln in enumerate(lines) if i not in table):
         for i in table:
             if re.match(r"#\s", lines[i]):
                 lines[i] = f"\\{lines[i]}"

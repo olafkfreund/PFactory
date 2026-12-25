@@ -124,6 +124,15 @@ def _number(criteria: list[str]) -> list[AcceptanceCriterion]:
 _FENCE = re.compile(r"^\s*((?:(?:[-*+]|\d+[.)])\s+)?)(`{3,}|~{3,})(.*)$")
 
 
+def _opens_fence(match: re.Match[str]) -> bool:
+    # CommonMark: a backtick fence's info string has no backtick, so
+    # "```a``` then b" is a code span, not a fence (#1197).
+    if match.group(2)[0] == "`" and "`" in match.group(3):
+        return False
+    # "- ``` opens a block" is prose about a fence
+    return not (match.group(1) and len(match.group(3).split()) > 1)
+
+
 def fenced_lines(lines: list[str], *, unclosed: bool = True) -> list[bool]:
     """True for each fence line and each line inside a code fence (#1115).
 
@@ -138,13 +147,7 @@ def fenced_lines(lines: list[str], *, unclosed: bool = True) -> list[bool]:
     for i, line in enumerate(lines):
         match = _FENCE.match(line)
         if not opening:
-            # CommonMark: a backtick fence's info string has no backtick, so
-            # "```a``` then b" is a code span, not a fence (#1197).
-            if match and (
-                (match.group(2)[0] == "`" and "`" in match.group(3))
-                # "- ``` opens a block" is prose about a fence
-                or (match.group(1) and len(match.group(3).split()) > 1)
-            ):
+            if match and not _opens_fence(match):
                 match = None
             opening = match.group(2) if match else ""
             start = i
@@ -184,7 +187,7 @@ def _is_wrapper(lines: list[str]) -> bool:
             if not inner:
                 return i == len(lines) - 1
             inner = ""
-        elif not inner:
+        elif not inner and _opens_fence(match):
             inner = run
     return False
 
