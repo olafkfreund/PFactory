@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1279
 tiers:
   1: "standard — parser change for code fences, with regression tests"
