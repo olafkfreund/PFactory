@@ -157,6 +157,17 @@ Sessions already damaged by this bug and partial emits (#119) are not repaired.
 
 ## Evidence
 
+- 1 red: `pytest` on the new tests on dev → 70 failed, 6 passed
+- 1: `pytest tests/test_plan_final_sessions.py tests/test_plan_process_failed.py` → 81 passed
+- 1: `pytest -n 4` on the related tests → 3054 passed, 52 skipped
+- 2: `vitest run` → 50 files passed; the new file fails 10 of 11 on dev
+- 2: `tsc`, `eslint` and `vite build` → no errors
+- 3: CHANGELOG.md
+- O1: `pytest tests/test_plan_final_sessions.py` → passed within the 81
+- O2: `pytest tests/test_plan_final_sessions.py` → passed within the 81
+- O3: `pytest` on test_a_rejected_session_can_be_processed_again → passed within the 81
+- O4: `vitest run` finalSession.test.tsx → passed within the 50 files
+
 ## Review triage
 
 - agy-plan r1: 4 findings
