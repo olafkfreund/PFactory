@@ -72,6 +72,11 @@ curl -s -X POST $PF/api/plan/sessions/001-my-plan/approve \
 
 `$PF` is the PFactory web-server base URL (e.g. `http://localhost:3114`).
 
+Approving an approved, unchanged plan again answers 409 ("this plan is already
+approved by ...") and keeps the first record. One exception: an authenticated user
+may approve a plan that only holds a shared-token or unknown approval.
+Rejecting an already rejected plan also answers 409.
+
 For a live MCP emit, the session must have a valid approval recorded through an
 authenticated user key. A shared token or an old approval with unknown provenance
 cannot authorize it. The `approver` text is a display label; the server records
