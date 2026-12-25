@@ -41,6 +41,13 @@ Decided by the manager on the owner's pre-approval of 2026-12-23:
   `APP_BACKEND_PATH` and `HOME` are fixed in `environment`, which wins over
   `.env`. `PATH`,
   `PYTHONPATH` and `APP_DEFAULT_SHELL` are only warned about.
+- `PFACTORY_WORKSPACE_ROOT=/home/nonroot/.pfactory`, and
+  `PROJECT_WORKSPACE_ROOT` and `PFACTORY_WORKSPACES_DIR`, both
+  `/home/nonroot/.pfactory/workspaces`, are fixed there too. They equal the
+  defaults under that `HOME`, so no install changes, and a host path left in
+  `.env` cannot move workspaces off the volume.
+- Compose passes `KEY=   # text` on as the value `# text`, so `.env.example`
+  has no comment after an empty value, commented-out lines included.
 - Keep the `./data` bind mount. No new service. `app.command` prints the one
   `chown` command and exits 1 when the folder is not writable, else `exec`s the
   Dockerfile `CMD`. Only the user re-owns files.
@@ -66,10 +73,27 @@ Decided by the manager on the owner's pre-approval of 2026-12-23:
 ## Steps
 
 1. `docker-compose.yml`, `tests/test_compose_file.py` (new), `.dockerignore`,
-   `.gitignore`: add the test first and see it fail (copy the shape of
-   AIFactory's `tests/test_compose_file.py`, with port 3114,
-   `/home/nonroot/.pfactory`, `PFACTORY_DATA_DIR`, `pfactory:local`). On `app`
-   (lines 26 to 35) add `env_file`, the five `environment` entries and, after
+   `.gitignore`: add the test first and see it fail. No container runs: the test
+   reads the compose file as YAML and runs the `command` script on the host with
+   `sh`, the data path swapped and the `exec` line replaced by an `echo`. It
+   checks:
+   - `env_file` is `.env` with `required: false`;
+   - `environment` holds `HOME`, `APP_HOST`, `APP_PORT=3114`, `APP_DEBUG=false`,
+     `APP_PROJECTS_DATA_DIR`, `APP_BACKEND_PATH` and the three workspace roots;
+   - no line of `.env.example` has a comment after an empty value
+     (`^#? ?[A-Z0-9_]+=[ \t]*#`);
+   - `data/` is in `.dockerignore` and `/data/` in `.gitignore`;
+   - on a writable folder the script starts the app at once;
+   - on an unwritable folder (skipped as root) it exits 1, does not start, and
+     its last line is the `docker run --rm --user 0` command, mounting `./data`
+     with `-R 65532:65532 /d`, also a line of `ContainerAPP.md`;
+   - that command mounts the same `${PFACTORY_DATA_DIR:-./data}` as the volume;
+   - `app` is the only service and `chown` appears only inside the heredoc;
+   - the `exec` line equals the Dockerfile's last `CMD`;
+   - no `$` in the script is left for compose to expand.
+
+   On `app`
+   (lines 26 to 35) add `env_file`, the eight `environment` entries and, after
    `user`, the `command` script; update the header comments (lines 7 to 9).
    Add `data/` under `.dockerignore` "Runtime/sensitive data" and `/data/` to
    `.gitignore` after `!.env.example`.
@@ -92,7 +116,8 @@ Decided by the manager on the owner's pre-approval of 2026-12-23:
        exec /home/projects/MagesticAI/.venv/bin/python -m server.main
    ```
 
-   → verify by `pytest tests/test_compose_file.py` and
+   → verify by `pytest tests/test_compose_file.py`: only the `.env.example`
+   and unwritable-folder tests fail, as step 3 writes what they read; and
    `docker compose config --quiet`.
    Deps: none
    Traps: the exec line must equal the Dockerfile's last `CMD`; `$$` is a literal
@@ -106,16 +131,18 @@ Decided by the manager on the owner's pre-approval of 2026-12-23:
    Add to the test file, for `"https://a:1,http://b:2"` and the JSON list of the
    same two: load `Settings().CORS_ORIGINS` in a child process with
    `APP_CORS_ORIGINS` set and `HOME` and the working folder at `tmp_path`.
-   → verify by `pytest tests/test_compose_file.py`; in `apps/web-server`,
+   → verify by `pytest tests/test_compose_file.py`: the new cases pass, only
+   step 1's two expected failures remain; in `apps/web-server`,
    `pytest tests/test_email_oauth_target_origin.py`.
    Deps: 1
    Traps: importing `server.config` writes the token and JWT secret files under
    `HOME`, hence the child process.
    Skills: none
 3. Documentation.
-   - `.env.example`: header says every value is passed in; single-quote a value
+   - `.env.example`: move each comment after an empty value to the line above
+     it. The header says every value is passed in; single-quote a value
      with `$`; do not set `PATH` or `PYTHONPATH`; paths are read in the container; the fixed
-     variables; compose does not read `apps/*/.env`; data outside the volume is
+     variables, the three workspace roots included; compose does not read `apps/*/.env`; data outside the volume is
      lost on recreate. The CORS comment says the
      value replaces the localhost defaults.
    - `ContainerAPP.md`: token from `APP_API_TOKEN` if set; a "Data folder"
@@ -124,13 +151,18 @@ Decided by the manager on the owner's pre-approval of 2026-12-23:
      write flags, metered API keys, host paths); upgrade with `up -d --build`;
      images built earlier may contain `./data`; write out a leading `~`; drop
      `APP_HOST`, `APP_PORT`, `APP_DEBUG` from "Key vars".
+     Under "Environment Variables" also name the fixed variables, say Docker
+     Compose 2.24.0+ or `podman-compose` 1.2.0+ is needed, and warn not to set
+     `PATH` or `PYTHONPATH` and to keep `APP_DEFAULT_SHELL` to a shell in the
+     image.
    - `guides/shipping.md` section 2: `.env` reaches the app, the one `chown`,
      link to `ContainerAPP.md#data-folder`; upgrade with `up -d --build`.
    - `docs/dev/environment-reference.md`: `APP_CORS_ORIGINS` replaces the
      localhost defaults.
    - `CHANGELOG.md`, `Unreleased`, `Bug Fixes`: one entry, with `--build` and the
      old-image note.
-   → verify by reading against `server/config.py`, `server/main.py`,
+   → verify by `pytest tests/test_compose_file.py` (all pass) and by reading
+     against `server/config.py`, `server/main.py`,
    `server/crypto/kms/__init__.py`, `Dockerfile` and `docker-compose.yml`.
    Deps: 1, 2
    Traps: no secret value in any file.
@@ -149,12 +181,14 @@ Decided by the manager on the owner's pre-approval of 2026-12-23:
 
 ## Tests
 
-- `pytest tests/test_compose_file.py` → 10 passed (old code: 9 failed, 1 passed,
-  the JSON CORS form).
+Expected; the results go in `## Evidence`.
+
+- `pytest tests/test_compose_file.py`: all 11 pass. On the old code only the
+  JSON CORS form passes.
 - Root test files that name compose, `.env.example`, `.dockerignore`,
-  `.gitignore`, `server.config`, `ContainerAPP.md` or `shipping.md` → 1754 passed,
-  6 skipped. Ten `apps/web-server/tests` files that read settings → 101 passed.
-- `docker compose config --quiet` → exit 0, with and without `.env`.
+  `.gitignore`, `server.config`, `ContainerAPP.md` or `shipping.md`, and the
+  `apps/web-server/tests` files that read settings: no failure.
+- `docker compose config --quiet`: exit 0, with and without `.env`.
 
 ## Rollback
 
@@ -176,3 +210,8 @@ Three draft reviewers (design, operations, proof), all checked and accepted:
 - `up -d` without `--build` runs the old image with the new `.env`: documented.
 - Earlier local images may contain `./data`: documented.
 - Triager write flags and metered API keys in `.env` now apply: documented.
+
+- agy-plan r1: 3 findings
+- agy-plan r1 F1 draft plan states pass counts as if already run => fixed (plan/2026-12-25-1284-compose-env-data.md, '## Tests' now lists expected results)
+- agy-plan r1 F2 step 3 omits the APP_DEFAULT_SHELL warning and the compose version floor => fixed (plan/2026-12-25-1284-compose-env-data.md step 3; ContainerAPP.md in the tried fix already had both)
+- agy-plan r1 F3 step 1 points at another repo's test instead of listing the cases => fixed (plan/2026-12-25-1284-compose-env-data.md step 1 lists every check)

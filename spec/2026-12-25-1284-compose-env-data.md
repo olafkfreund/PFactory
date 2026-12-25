@@ -17,7 +17,9 @@ Decided by the manager on the owner's pre-approval of 2026-12-23.
    `APP_BACKEND_PATH=/home/projects/MagesticAI/apps/backend`, next to
    `APP_DEBUG=false`. They must match the port mapping, the volume and the image.
    `HOME` holds the token and default database, so a `HOME` from `.env` would
-   write them outside the volume.
+   write them outside the volume. `PFACTORY_WORKSPACE_ROOT` (`HOME/.pfactory`),
+   `PROJECT_WORKSPACE_ROOT` and `PFACTORY_WORKSPACES_DIR` (both its
+   `workspaces` folder) are fixed at their defaults for the same reason.
 3. `app.command` is a small `sh` script. If the data folder is not writable it
    prints the one `docker run ... chown -R 65532:65532` command and exits 1.
    Compose fills `${PFACTORY_DATA_DIR:-./data}` into it, inside a quoted heredoc.
@@ -34,7 +36,8 @@ Decided by the manager on the owner's pre-approval of 2026-12-23.
 6. `.env.example`, `ContainerAPP.md` (also its false base image, user, venv,
    data folder and `down -v` statements), `guides/shipping.md`, `CHANGELOG.md`.
    They say to upgrade with `up -d --build`, and that images built earlier may
-   contain `./data`.
+   contain `./data`. In `.env.example` no comment follows an empty value:
+   Compose would pass the comment on as the value.
 
 ## Alternatives rejected
 
