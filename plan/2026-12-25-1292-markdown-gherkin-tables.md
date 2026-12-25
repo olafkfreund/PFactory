@@ -191,7 +191,11 @@ Revert the commit. No data or schema change; stored plans are not re-read.
 
 ## Deviations
 
-None yet.
+- After the diff review, `_stays_markdown` treats every subheading of the
+  Acceptance Criteria section as part of it, also one that itself names
+  acceptance or requirements. A scenario block there keeps the old format.
+- A table counts for the format only when it would also be read: not when any
+  section holds bullets.
 
 ## Evidence
 
@@ -211,3 +215,9 @@ None yet.
 - agy-plan r1 F2 traceability table after ID-prefixed or bold bullets doubles criteria => fixed (apps/backend/spec_sources.py: tables are read only where the bullets, the fenced re-read and the AC#N lines find nothing; the bullet loop is as today; tests ::test_exported_markdown_with_a_traceability_table_reads_back_the_same and ::test_a_document_with_bullets_reads_as_before)
 - agy-plan r1 F3 text after a criteria table is underspecified => fixed (apps/backend/spec_sources.py: the rule is removed and the bullet loop and description are as today; plan/2026-12-25-1292-markdown-gherkin-tables.md)
 - agy-plan r1 F4 wrong line numbers, and speckit.py missing from ruff/mypy => fixed (plan/2026-12-25-1292-markdown-gherkin-tables.md Tests: ruff covers speckit.py, and mypy by path is noted as not possible for it). Line numbers rejected: at the worktree HEAD the parse_markdown call is at speckit.py:201, and parse_markdown ends at spec_sources.py:376
+- agy-diff r1: 5 findings
+- agy-diff r1 F1 [blocker] scenarios under a subheading that names acceptance are lost beside an intro bullet => fixed (tests/test_plan_import_1292.py::test_a_block_under_a_subheading_of_the_criteria_keeps_its_scenarios)
+- agy-diff r1 F2 the long-spaces test never reaches the table code => fixed (tests/test_plan_import_1292.py)
+- agy-diff r1 F3 the table-in-code test never reaches the table code => fixed (tests/test_plan_import_1292.py)
+- agy-diff r1 F4 a criteria table that is not read still switches the format => fixed (tests/test_plan_import_1292.py::test_a_table_that_is_not_read_does_not_replace_the_scenarios)
+- agy-diff r1 F5 no test for the AC#N line rule => fixed (tests/test_plan_import_1292.py::test_an_ac_line_keeps_markdown_unless_a_block_may_be_the_criteria)

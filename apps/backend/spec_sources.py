@@ -119,7 +119,9 @@ def _stays_markdown(lines: list[str], code: list[bool]) -> bool:
     deeper = _has_deeper_ac_heading(headings)
     rows = _table_rows(lines, code)
     in_section, depth, name = False, 0, ""
-    listed = ac_line = False
+    # Level of the open "Acceptance Criteria" heading; its subheadings stay inside.
+    ac_level = 0
+    bullets = ac_bullets = ac_rows = ac_line = False
     # One entry per block that may be the criteria: is it under "acceptance criteria"?
     blocks: set[bool] = set()
     for i, (ln, h) in enumerate(zip(lines, headings, strict=True)):
@@ -129,14 +131,21 @@ def _stays_markdown(lines: list[str], code: list[bool]) -> bool:
             )
             if not nested:
                 name = h.group(2).lower()
+            level = len(h.group(1))
+            if not ac_level or level <= ac_level:
+                ac_level = level if in_section and "acceptance criteria" in name else 0
         elif code[i]:
             says = _GHERKIN_SCENARIO.match(ln) or _EARS_SHALL.search(ln)
-            if says and in_section and "acceptance" in name:
-                blocks.add("acceptance criteria" in name)
+            if says and (ac_level or (in_section and "acceptance" in name)):
+                blocks.add(bool(ac_level))
         else:
             ac_line |= bool(_AC_INLINE.match(ln.lstrip(" \t-*+")))
-            if in_section and "acceptance criteria" in name:
-                listed |= bool(_BULLET.match(ln) or rows.get(i, ("",))[0])
+            bullet = in_section and bool(_BULLET.match(ln))
+            bullets |= bullet
+            ac_bullets |= bullet and bool(ac_level)
+            ac_rows |= bool(ac_level and rows.get(i, ("",))[0])
+    # Rows are read only when no section has a bullet.
+    listed = ac_bullets or (ac_rows and not bullets)
     return (listed or ac_line) and not (True in blocks if listed else blocks)
 
 

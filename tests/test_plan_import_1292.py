@@ -81,8 +81,9 @@ def test_table_rows_under_the_criteria_heading_are_criteria(table):
 
 
 def test_a_table_in_a_code_block_is_not_criteria():
-    doc = "## Acceptance Criteria\n- first\n\n```\n| Criterion |\n|---|\n| b |\n```\n"
-    assert _texts(ingest(doc)) == ["first"]
+    code = "```\n| Criterion |\n|---|\n| b |\n```"
+    doc = f"## Acceptance Criteria\n\n{code}\n\n| What |\n|---|\n| c |\n"
+    assert _texts(ingest(doc)) == ["c"]
 
 
 def test_a_fenced_criteria_section_with_a_table_is_read():
@@ -188,8 +189,9 @@ def test_ac_lines_are_kept_beside_a_table(table, expected):
 
 
 def test_a_long_run_of_spaces_does_not_stall_the_import():
-    doc = "## Acceptance Criteria\n- a\n\na|b\n" + " " * 200_000 + "|x\n"
-    assert _texts(ingest(doc)) == ["a"]
+    table = "| Criterion |\n|---|\n| Lock |\n"
+    doc = "## Acceptance Criteria\n\na|b\n" + " " * 200_000 + "|x\n\n" + table
+    assert _texts(ingest(doc)) == ["Lock"]
 
 
 @pytest.mark.parametrize(
@@ -222,3 +224,26 @@ def test_a_criteria_table_is_preferred_to_a_data_table():
 def test_a_spec_kit_data_table_is_not_criteria(header, expected):
     doc = f"# F\n## Requirements\n### Key Entities\n{header}\n|---|---|\n| User | person |\n"
     assert _texts(parse_spec(doc, feature="f")) == expected
+
+
+@pytest.mark.parametrize("inner", ["Acceptance Scenarios", "Acceptance Tests", "Requirements"])
+def test_a_block_under_a_subheading_of_the_criteria_keeps_its_scenarios(inner):
+    intro = "## Acceptance Criteria\n\n- All scenarios below pass:"
+    spec = ingest(f"{intro}\n\n### {inner}\n\n{GHERKIN}\n")
+    assert (spec.source_format, _texts(spec)) == (SpecFormat.GHERKIN, [SCENARIO])
+
+
+def test_a_table_that_is_not_read_does_not_replace_the_scenarios():
+    table = "| Criterion |\n|---|\n| Lock |"
+    needs = "## Requirements\n\n- Python 3.12"
+    spec = ingest(f"{needs}\n\n## Acceptance Criteria\n\n{table}\n\n## Example\n\n{GHERKIN}\n")
+    assert (spec.source_format, _texts(spec)) == (SpecFormat.GHERKIN, [SCENARIO])
+
+
+@pytest.mark.parametrize(
+    ("heading", "expected"),
+    [("Example", SpecFormat.MARKDOWN), ("Acceptance Tests", SpecFormat.GHERKIN)],
+)
+def test_an_ac_line_keeps_markdown_unless_a_block_may_be_the_criteria(heading, expected):
+    spec = ingest(f"# T\n\nAC#1: Lock\n\n## {heading}\n\n{GHERKIN}\n")
+    assert spec.source_format == expected
