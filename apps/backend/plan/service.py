@@ -62,6 +62,7 @@ from plan.recon import classify_change_mode, reconnoiter
 from plan.recon.org_context import read_org_context
 from plan.repo_ref import GITHUB, parse_repo_ref, provider_of, qualify_repo
 from plan.review.approval import (
+    ApprovalError,
     approve as approve_review,
     is_valid as approval_is_valid,
     reject as reject_review,
@@ -3018,6 +3019,17 @@ class PlanService:
                 raise PlanServiceError("staged plans require PR approval")
             if session.review is None:
                 raise PlanServiceError("process the plan before approving")
+            # A repeat would overwrite who approved and when (#1286). Two go
+            # through: the stage machine re-applying a PR approval, and a
+            # signed-in user approving after a token approval, which emit needs.
+            given = session.review.human_approval
+            if (
+                session.status == "approved"
+                and auth_kind != "provider_review"
+                and not (auth_kind == "user" and given.auth_kind != "user")
+                and approval_is_valid(session.review, session.plan)
+            ):
+                raise ApprovalError(f"this plan is already approved by {given.approved_by}")
             self._refresh_readiness(session, save=_save)
             approve_review(
                 session.review,
@@ -3079,6 +3091,10 @@ class PlanService:
             _refuse_final(session, "rejections")
             if session.review is None:
                 raise PlanServiceError("process the plan before rejecting")
+            # A repeat would overwrite who rejected and publish the event again (#1286).
+            if session.status == "rejected":
+                who = session.review.human_approval.approved_by
+                raise ApprovalError(f"this plan is already rejected by {who}")
             reject_review(session.review, session.plan, approver=approver, feedback=feedback)
             session.status = "rejected"
             session.bootstrap_owed = False

@@ -45,6 +45,7 @@ if str(_BACKEND_DIR) not in sys.path:
 
 from client_errors import client_error  # noqa: E402
 from plan.repo_ref import PROVIDER_GIT_HOST, parse_repo_ref, qualify_repo  # noqa: E402
+from plan.review.approval import ApprovalError  # noqa: E402
 from plan.review.readiness.waiver import WaiverError  # noqa: E402
 from plan.service import (  # noqa: E402
     SERVICE,
@@ -915,6 +916,8 @@ async def reject(
     except EmitInProgressError as exc:  # a run holds the row (#1223)
         raise HTTPException(status_code=409, detail=client_error(exc)) from exc
     except StaleSessionError as exc:  # another replica changed the session (#758)
+        raise HTTPException(status_code=409, detail=client_error(exc)) from exc
+    except ApprovalError as exc:  # already rejected (#1286)
         raise HTTPException(status_code=409, detail=client_error(exc)) from exc
     except PlanServiceError as exc:
         raise HTTPException(status_code=400, detail=client_error(exc)) from exc
