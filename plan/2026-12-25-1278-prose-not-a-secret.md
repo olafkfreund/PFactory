@@ -102,13 +102,15 @@ None yet.
 ## Evidence
 
 - 1 red: `pytest tests/test_secret_scan.py` on dev, without the one test that needs the new module → 19 failed, 41 passed
-- 1: `pytest tests/test_secret_scan.py` → 61 passed
+- 1: `pytest tests/test_secret_scan.py` → 62 passed
 - 1: `pytest` on every root test that names secrets, reviews, lenses, rules or gates → 3906 passed, 69 skipped, 34 failed; all 34 are in tests/test_pfactory_mcp_tools.py, which fails in the same large run on dev (35 failed) and passes alone on both
 - 1: `ratchet_lint.py --base origin/dev` → no changed file regressed
+- 1: `pytest` on the eight files named under Tests → 226 passed
+- 1: `ruff format --check` on the new and edited files → 4 files already formatted
 - 2: docs/planning-and-trust.md
-- O1: `pytest tests/test_secret_scan.py` → 61 passed
-- O2: `pytest tests/test_secret_scan.py tests/test_review_gates.py` → 95 passed
-- O3: `pytest tests/test_secret_scan.py` → 61 passed
+- O1: `pytest tests/test_secret_scan.py` → 62 passed
+- O2: `pytest tests/test_secret_scan.py tests/test_review_gates.py` → 71 passed
+- O3: `pytest tests/test_secret_scan.py` → 62 passed
 
 ## Review triage
 
@@ -116,3 +118,6 @@ None yet.
 - agy-plan r1 F1 a six-character secret with punctuation at its edge falls under the length limit; the placeholder rule is worded two ways => rejected: within the accepted miss of values under six characters; the pattern in the spec is the rule
 - agy-plan r1 F2 a test must name the real secret, not the sentence before it; lint covers the edited files too => fixed (tests/test_secret_scan.py)
 - agy-plan r1 F3 keep the scan linear and closed on a missing value => fixed (apps/backend/plan/review/secret_scan.py)
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 the API key case never matched, so api_key has no prose case => fixed (tests/test_secret_scan.py)
+- agy-diff r1 F2 the planned test and lint runs are not in the evidence => fixed (plan/2026-12-25-1278-prose-not-a-secret.md)
