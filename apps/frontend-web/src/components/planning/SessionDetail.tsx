@@ -44,6 +44,13 @@ export function SessionDetail({ sessionId, onBack }: Props) {
   const store = usePlanStore();
   const { currentSession, sessionLoading, error } = store;
   const actionBusy = store.actionBusy;
+  const actionError = store.actionErrorSessionId === sessionId ? store.actionError : null;
+  // A panel can finish after another plan was opened; do not reload that one.
+  const reloadIfOpen = () => {
+    if (usePlanStore.getState().currentSession?.session_id === sessionId) {
+      store.refreshCurrentSession();
+    }
+  };
 
   useEffect(() => {
     store.selectSession(sessionId);
@@ -155,9 +162,9 @@ export function SessionDetail({ sessionId, onBack }: Props) {
       </div>
 
       {/* Error banner */}
-      {(error || store.actionError) && (
+      {(error || actionError) && (
         <div role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
-          {error || (store.actionError === 'dismissUnavailable' ? t('pipeline.dismissUnavailable') : store.actionError)}
+          {error || (actionError === 'dismissUnavailable' ? t('pipeline.dismissUnavailable') : actionError)}
         </div>
       )}
 
@@ -179,7 +186,7 @@ export function SessionDetail({ sessionId, onBack }: Props) {
           <TabsContent value="editor" className="mt-4">
             <PlanEditor
               session={session}
-              onUpdated={() => store.refreshCurrentSession()}
+              onUpdated={reloadIfOpen}
             />
           </TabsContent>
 
@@ -211,7 +218,7 @@ export function SessionDetail({ sessionId, onBack }: Props) {
             <TabsContent value="readiness" className="mt-4">
               <ReadinessPanel
                 session={session}
-                onUpdated={() => store.refreshCurrentSession()}
+                onUpdated={reloadIfOpen}
               />
             </TabsContent>
           )}
@@ -226,7 +233,7 @@ export function SessionDetail({ sessionId, onBack }: Props) {
             <TabsContent value="approval" className="mt-4">
               <ApprovalPanel
                 session={session}
-                onUpdated={() => store.refreshCurrentSession()}
+                onUpdated={reloadIfOpen}
               />
             </TabsContent>
           )}
@@ -235,7 +242,7 @@ export function SessionDetail({ sessionId, onBack }: Props) {
             <TabsContent value="emit" className="mt-4">
               <EmitPanel
                 session={session}
-                onUpdated={() => store.refreshCurrentSession()}
+                onUpdated={reloadIfOpen}
               />
             </TabsContent>
           )}
