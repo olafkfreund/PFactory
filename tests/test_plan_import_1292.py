@@ -233,10 +233,18 @@ def test_a_block_under_a_subheading_of_the_criteria_keeps_its_scenarios(inner):
     assert (spec.source_format, _texts(spec)) == (SpecFormat.GHERKIN, [SCENARIO])
 
 
-def test_a_table_that_is_not_read_does_not_replace_the_scenarios():
+@pytest.mark.parametrize(
+    "other",
+    [
+        "## Requirements\n\n- Python 3.12",
+        "## Requirements\n\n```\n- in code\n```",
+        "Covers AC#1: login.",
+    ],
+    ids=["bullet", "bullet-in-code", "inline-mention"],
+)
+def test_a_table_that_is_not_read_does_not_replace_the_scenarios(other):
     table = "| Criterion |\n|---|\n| Lock |"
-    needs = "## Requirements\n\n- Python 3.12"
-    spec = ingest(f"{needs}\n\n## Acceptance Criteria\n\n{table}\n\n## Example\n\n{GHERKIN}\n")
+    spec = ingest(f"{other}\n\n## Acceptance Criteria\n\n{table}\n\n## Example\n\n{GHERKIN}\n")
     assert (spec.source_format, _texts(spec)) == (SpecFormat.GHERKIN, [SCENARIO])
 
 

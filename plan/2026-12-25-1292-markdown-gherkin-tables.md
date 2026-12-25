@@ -195,7 +195,7 @@ Revert the commit. No data or schema change; stored plans are not re-read.
   Acceptance Criteria section as part of it, also one that itself names
   acceptance or requirements. A scenario block there keeps the old format.
 - A table counts for the format only when it would also be read: not when any
-  section holds bullets.
+  section holds bullets, also inside code, or the text mentions `AC#N:`.
 
 ## Evidence
 
@@ -207,6 +207,10 @@ Revert the commit. No data or schema change; stored plans are not re-read.
 - O2: `pytest tests/test_plan_import_1292.py` → 47 passed
 - O3: `old against new over the repository's documents` → 1276 comparisons, 0 differences
 - O3: `ratchet on the branch` → no changed file regressed
+- 1 red: `pytest tests/test_plan_import_1292.py` with the first and the second round's code → 4 failed, 49 passed; then 2 failed, 53 passed
+- 1: `pytest tests/test_plan_import_1292.py tests/test_spec_sources.py tests/test_plan_import_1279.py` after both reviews → 131 passed
+- O3: `old against new over the repository documents, after both reviews` → 1278 comparisons, 0 differences
+- O3: `pytest -k "plan or ingest or spec"` after both reviews → 1750 passed, 2 skipped
 
 ## Review triage
 
@@ -221,3 +225,6 @@ Revert the commit. No data or schema change; stored plans are not re-read.
 - agy-diff r1 F3 the table-in-code test never reaches the table code => fixed (tests/test_plan_import_1292.py)
 - agy-diff r1 F4 a criteria table that is not read still switches the format => fixed (tests/test_plan_import_1292.py::test_a_table_that_is_not_read_does_not_replace_the_scenarios)
 - agy-diff r1 F5 no test for the AC#N line rule => fixed (tests/test_plan_import_1292.py::test_an_ac_line_keeps_markdown_unless_a_block_may_be_the_criteria)
+- agy-diff r2: 2 findings
+- agy-diff r2 F1 [blocker] a table that is not read because of a bullet in code or an inline AC mention still switches the format => fixed (tests/test_plan_import_1292.py::test_a_table_that_is_not_read_does_not_replace_the_scenarios)
+- agy-diff r2 F2 the evidence still names the first test count => fixed (plan/2026-12-25-1292-markdown-gherkin-tables.md)

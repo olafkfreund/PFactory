@@ -121,10 +121,13 @@ def _stays_markdown(lines: list[str], code: list[bool]) -> bool:
     in_section, depth, name = False, 0, ""
     # Level of the open "Acceptance Criteria" heading; its subheadings stay inside.
     ac_level = 0
-    bullets = ac_bullets = ac_rows = ac_line = False
+    ac_bullets = ac_rows = ac_line = False
+    # parse_markdown reads rows only without these, and it looks inside code too.
+    bullets, inline = False, any(_AC_INLINE.search(ln) for ln in lines)
     # One entry per block that may be the criteria: is it under "acceptance criteria"?
     blocks: set[bool] = set()
     for i, (ln, h) in enumerate(zip(lines, headings, strict=True)):
+        bullets |= bool(in_section and not h and _BULLET.match(ln))
         if h:
             in_section, depth, nested = _ac_section_state(
                 h, in_section=in_section, section_depth=depth, title_may_open=not deeper
@@ -140,12 +143,9 @@ def _stays_markdown(lines: list[str], code: list[bool]) -> bool:
                 blocks.add(bool(ac_level))
         else:
             ac_line |= bool(_AC_INLINE.match(ln.lstrip(" \t-*+")))
-            bullet = in_section and bool(_BULLET.match(ln))
-            bullets |= bullet
-            ac_bullets |= bullet and bool(ac_level)
+            ac_bullets |= bool(ac_level and in_section and _BULLET.match(ln))
             ac_rows |= bool(ac_level and rows.get(i, ("",))[0])
-    # Rows are read only when no section has a bullet.
-    listed = ac_bullets or (ac_rows and not bullets)
+    listed = ac_bullets or (ac_rows and not bullets and not inline)
     return (listed or ac_line) and not (True in blocks if listed else blocks)
 
 
