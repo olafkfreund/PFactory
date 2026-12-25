@@ -140,27 +140,11 @@ None yet.
 
 ## Evidence
 
-Trial on a throwaway copy, not the branch:
-
-| Command | Without the patch | With it |
-|---|---|---|
-| 1 | 34 failed, 22 passed | 56 passed |
-| 2 | 5 failed, 21 passed | 26 passed |
-| 3 | 5 failed, 15 passed | 20 passed |
-
-The failing dev run, with `-n 4` over the 218 files in `tests/` whose text matches
-`secret|review|lens|rules|gate`. The dev log does not record its file order. In
-sorted order the group passes even without the patch (the one failure is the
-unrelated test), so that order proves nothing. With
-`tests/test_visual_inspection_p5.py` moved to the front of the same list:
-
-| Patch | Result |
-|---|---|
-| without | 35 failed, 3872 passed: 34 in `test_pfactory_mcp_tools.py`, as in the dev log, and `test_deploy_trigger_covers_baked_files.py` (that copy had no `.git`) |
-| with | 3907 passed, 0 failed |
-
-`ruff check` on the two files: 57 findings before and after. `ruff format` wants to
-reformat one of them both before and after.
+- 1: `pytest tests/test_visual_inspection_p5.py tests/test_mcp_plan_tools_use_http.py tests/test_pfactory_mcp_tools.py` → 56 passed; 34 failed on dev
+- 1: `pytest tests/test_visual_inspection_p5.py tests/test_mcp_plan_tools_use_http.py tests/test_mcp_project_create.py` → 26 passed; 5 failed on dev
+- 1: `pytest tests/test_mcp_project_create.py tests/test_openai_compatible_providers.py` → 20 passed; 5 failed on dev
+- O1: `pytest` in the bad order, first two commands → 56 and 26 passed
+- O2: `pytest tests/test_mcp_project_create.py tests/test_openai_compatible_providers.py` → 20 passed
 
 ## Review triage
 
