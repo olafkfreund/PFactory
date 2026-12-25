@@ -103,12 +103,12 @@ describe('the reopened plan', () => {
     holdGet = false;
     held[0](json({ detail: 'boom' }, 500));
     await run;
-    const failure = store().error;
+    const failure = store().actionError;
     expect(failure).toBeTruthy();
 
     held[1](json(session('A')));
     await load;
-    expect(store().error).toBe(failure);
+    expect(store().actionError).toBe(failure);
     expect(store().sessionLoading).toBe(false);
   });
 
