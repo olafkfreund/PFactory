@@ -145,3 +145,7 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 2 findings
+- agy-plan r1 F1 name the repository the epic lives in, not the caller's => fixed (apps/backend/plan/service.py)
+- agy-plan r1 F2 the damaged-session test must assert the dry-run error too => fixed (tests/test_emit_dry_run_record.py)
