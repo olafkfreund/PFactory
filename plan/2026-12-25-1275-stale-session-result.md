@@ -165,3 +165,5 @@ Three read-only reviews of the draft and trial patch (not the agy reviews), all 
 
 - agy-plan r1: 1 finding
 - agy-plan r1 F1 a card action should also reset the session of the earlier error => fixed (apps/frontend-web/src/stores/plan-store.ts)
+- agy-diff r1: 1 finding
+- agy-diff r1 F1 no test that an action on another plan keeps the message, and a wrong comment => fixed (apps/frontend-web/src/components/planning/__tests__/planStoreSessionSwitch.test.tsx)

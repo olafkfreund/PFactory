@@ -110,7 +110,7 @@ describe('open session', () => {
     await store().selectSession('B');
     settle(0, { detail: 'boom' }, 500);
     await first;
-    // The row is read again, and the board message names the plan.
+    // The row is read again, and the board keeps the message.
     expect(String(vi.mocked(fetchFn).mock.calls.slice(-1)[0]?.[0])).toMatch(/sessions(\?|$)/);
     expect(store().actionError).toContain('boom');
     await store().selectSession('A');
@@ -127,6 +127,11 @@ describe('open session', () => {
     await store().selectSession('B');
     settle(0, { detail: 'boom' }, 500);
     await run;
+    expect(store().actionError).toMatch(/^Title A: .*boom/);
+    // An action on another plan does not clear it.
+    const other = store().emitCurrentSession({ repo: 'o/r', dry_run: true });
+    settle(1, session('B', 'emitted'));
+    await other;
     expect(store().actionError).toMatch(/^Title A: .*boom/);
   });
 
