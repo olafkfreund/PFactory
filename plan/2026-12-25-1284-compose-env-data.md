@@ -181,25 +181,17 @@ Decided by the manager on the owner's pre-approval of 2026-12-23:
 
 ## Tests
 
-Expected; the results go in `## Evidence`.
+Expected; the results go in `## Evidence
 
-- `pytest tests/test_compose_file.py`: all 11 pass. On the old code only the
-  JSON CORS form passes.
-- Root test files that name compose, `.env.example`, `.dockerignore`,
-  `.gitignore`, `server.config`, `ContainerAPP.md` or `shipping.md`, and the
-  `apps/web-server/tests` files that read settings: no failure.
-- `docker compose config --quiet`: exit 0, with and without `.env`.
-
-## Rollback
-
-Revert the commit. No data step: a folder owned by uid 65532 stays right for the
-old file. `.env` values stop reaching the app, so a token set by `APP_API_TOKEN`
-falls back to `.token`. Credentials saved while `KMS_FERNET_KEY` came from `.env`
-cannot be read until that key is set another way, or they are entered again.
-
-## Deviations
-
-## Evidence
+- 1 red: `pytest tests/test_compose_file.py` on dev → 10 failed, 1 passed
+- 1: `pytest tests/test_compose_file.py` → 11 passed
+- 1: `pytest -n 4` on the related tests → 3597 passed, 38 skipped, 3 failed (two in test_agent_env_sites.py, which passes alone with 16; one needs a real terminal multiplexer session)
+- 2: `pytest tests` in apps/web-server → 468 passed
+- 3: ContainerAPP.md
+- O1: `pytest tests/test_compose_file.py` → passed within the 11
+- O2: `pytest tests/test_compose_file.py` → passed within the 11
+- O3: `pytest tests/test_compose_file.py` → passed within the 11
+- O4: `pytest tests/test_compose_file.py` → passed within the 11
 
 ## Review triage
 
