@@ -98,6 +98,16 @@ None yet.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_plan_discard_expected_status.py` with the code of dev → 14 failed, 4 passed
+- 1: 26207b97
+- 1: `pytest` over all files directly in tests/, in two parts → 6654 passed, 61 skipped, 1 xpassed
+- 2: openapi.yaml
+- 2: CHANGELOG.md
+- O1: `pytest tests/test_plan_discard_expected_status.py` → 18 passed
+- O2: `pytest tests/test_plan_discard_expected_status.py` → 18 passed
+- O3: `pytest tests/test_plan_discard_expected_status.py` → 18 passed
+- O4: `pytest tests/test_plan_discard_expected_status.py` → 18 passed
+
 ## Review triage
 
 - agy-plan r1: 0 findings
