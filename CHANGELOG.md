@@ -4,6 +4,11 @@
 
 ### Bug Fixes
 
+- A repeated emit no longer reuses issues made for another version of the plan or in another
+  repository (#1296). Before, child issues were matched by key alone, so a new plan's child could be
+  skipped and linked to an old issue. Such an emit is now refused and a dry run says why; an
+  interrupted emit of the same plan still resumes without duplicates. A session stored before this
+  change has only its repository checked.
 - **docker compose (#1284):** settings in `.env` now reach the app. A data folder that uid
   65532 cannot write now stops the app with the one `chown` command to run, instead of a
   traceback. No file is re-owned for you. Values in an existing `.env` that were ignored now
