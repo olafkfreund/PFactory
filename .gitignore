@@ -54,6 +54,9 @@ Thumbs.db
 .env.*
 !.env.example
 
+# docker-compose data folder (token, database)
+/data/
+
 # Nix
 result
 result-*
