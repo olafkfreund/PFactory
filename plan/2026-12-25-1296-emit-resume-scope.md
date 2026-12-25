@@ -194,3 +194,6 @@ None yet.
 - agy-plan r1 F1 [blocker] an old session with no emit_repo could be refused on every repository => fixed (plan/2026-12-25-1296-emit-resume-scope.md now says None or empty matches any repository; the tried code in apps/backend/plan/service.py already did this; new test_a_session_with_no_recorded_repository_still_emits in tests/test_emit_resume_scope.py covers None and empty, for a partial resume and an emitted shared-store record)
 - agy-plan r1 F2 Done when misses the dry-run and old-session parts, SSH-host test under the wrong outcome, plan_hash read without .get => fixed (plan/2026-12-25-1296-emit-resume-scope.md)
 - agy-plan r1 F3 a stored github:owner/repo would compare as github/owner/repo => fixed (apps/backend/plan/service.py _other_repo drops a leading github:; the case is added in tests/test_emit_resume_scope.py and the plan's Design says so)
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 no test that a resumed old session stores the plan's hash => fixed (tests/test_emit_resume_scope.py)
+- agy-diff r1 F2 no test of a dry run to another repository => fixed (tests/test_emit_resume_scope.py)
