@@ -139,6 +139,11 @@ Revert the merge commit. No stored data changes shape.
 
 ## Deviations
 
+- Two of the new tests assumed one process without a database: CI's PostgreSQL run
+  gives a fresh copy from `get()` and reloads modules. They now save the changed
+  plan and take `ApprovalError` from the route's module. Checked on a throwaway
+  PostgreSQL: the old plan test fails, both files pass (43).
+
 ## Evidence
 
 - 1 red: `pytest tests/test_plan_approve_once.py tests/test_plan_actions_off_loop.py tests/test_plan_routes_conflict.py` on dev → 8 failed, 65 passed

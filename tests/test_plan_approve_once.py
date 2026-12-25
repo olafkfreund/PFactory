@@ -66,5 +66,7 @@ def test_the_stage_machine_may_apply_an_approval_again():
 
 def test_approve_again_after_the_plan_changed():
     svc, sid = _approved()
-    svc.get(sid).plan.description += "\n\nOne more line."
+    session = svc.get(sid)
+    session.plan.description += "\n\nOne more line."
+    svc._save(session)  # with a shared store, get() returns a fresh copy
     assert svc.approve(sid, approver="second").review.human_approval.approved_by == "second"
