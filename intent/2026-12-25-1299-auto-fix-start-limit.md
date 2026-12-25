@@ -14,6 +14,8 @@ Confirmed on `origin/dev` at 11004b82. The copy is in use:
   switch, `useAutoFix`: a 5-minute timer and Refresh call `POST .../auto-fix/check-new`.
 - `check_new_and_start_all` calls `start_auto_fix` for every new issue, with no limit.
 - The page then calls `POST .../{N}/start` again for each issue the server had just started.
+- The server never reads the switch; only the page does, when it loads. A tab left open keeps
+  polling, and starting, after Auto-Fix is turned off elsewhere.
 - Two polls that overlap (two tabs) list the same issues and start each twice.
 
 What a start costs:
@@ -31,6 +33,7 @@ What a start costs:
 - **O2.** The rest start on later polls, and the number waiting is reported.
 - **O3.** Overlapping polls of one project start no issue twice and share one limit.
 - **O4.** The page starts nothing on its own.
+- **O5.** With Auto-Fix off, a poll starts no new run, also one already under way.
 
 ## Affected users and systems
 

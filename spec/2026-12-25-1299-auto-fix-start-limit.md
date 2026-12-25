@@ -18,13 +18,18 @@ Decided by the manager on the owner's pre-approval of 2026-12-23.
   A second poll returns empty with `busy: true`.
 - A poll of a project whose local folder is missing is refused (`InputRejectedError`, 404). The
   lock must not create the folder: a missing clone could then not be cloned again.
+- With the project's Auto-Fix off, a poll lists no new issues and starts none (`checked: 0`).
+  Delegated tasks still advance. The single-issue start route (the button) is not gated.
+- A round reads the switch again before each start, as a start can take minutes. Off stops the
+  starts still to come (they count as `waiting`); a run already starting is not stopped.
 - The page calls `check-new` only.
 - A GitHub poll reads up to 1000 open issues, else older waiting issues drop out of view.
   GitLab and Azure DevOps stay at 100: a poll cannot start paid work there, and Azure DevOps
   fetches items one by one.
 - The wider list needs two guards. A number repeated by offset paging counts once. An issue a
   task was already made from (`metadata.githubIssueNumber`, `POST /tasks`) is skipped. The
-  `gh`/`mr`/`wi` marker counts only at the start of a spec name.
+  `gh`/`mr`/`wi` marker counts only at the start of a spec name and only with `-` after the
+  number, so a task named `001-gh2fa-setup` does not hide issue 2.
 
 ## Alternatives rejected
 
@@ -51,4 +56,6 @@ Decided by the manager on the owner's pre-approval of 2026-12-23.
 - O1, O2: rounds of 3 then 2, limit 1, 0 and -1, a failed start counts, the oldest beyond 100.
 - O3: two gathered polls start 1-3 once, the second is `busy`; two projects do not block each other.
 - A missing project folder is refused and stays absent; no start.
+- O5: a poll with Auto-Fix off lists and starts nothing, and still advances delegated tasks.
+  Switched off during a round, no further issue starts.
 - O4: a vitest on `useAutoFix`: timer and Refresh never call `startAutoFix`.
