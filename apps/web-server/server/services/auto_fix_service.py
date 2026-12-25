@@ -464,9 +464,13 @@ async def start_auto_fix(project_id: str, issue_number: int) -> dict[str, Any]:
     specs_dir = project_path / ".pfactory" / "specs"
     if specs_dir.exists():
         prefix = _issue_prefix_for(provider_type)
-        marker = rf"\d+-{prefix}{issue_number}-"
         for d in specs_dir.iterdir():
-            if d.is_dir() and re.match(marker, d.name):
+            marker = re.match(r"\d+-(gh|mr|wi)(\d+)-", d.name)
+            if (
+                marker
+                and (marker[1], int(marker[2])) == (prefix, int(issue_number))
+                and d.is_dir()
+            ):
                 spec_id = d.name
                 break
 

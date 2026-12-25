@@ -156,6 +156,9 @@ Specs, comments and assignments already made stay.
 
 ## Deviations
 
+- The folder of an issue is found with a fixed pattern whose parts are compared, not with a
+  pattern built from the issue number (CodeQL).
+
 ## Evidence
 
 - 1 red: `pytest tests/test_auto_fix_round_limit.py` with dev's code → 16 failed, 2 passed
