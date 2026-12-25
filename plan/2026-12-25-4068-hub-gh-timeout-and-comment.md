@@ -26,7 +26,7 @@ Decided by the manager on the owner's pre-approval of 2026-12-23.
   the output open, so the caller could wait for ever. The hub fixed that
   (Factory#4068).
 - The hub's GitLab provider can now change a comment on a merge request
-  (Factory#4070).
+  (Factory#4070, `GitLabProvider.update_pr_comment`).
 - This repository keeps a copy of both files, pinned to a hub commit, so neither
   is here yet.
 
@@ -47,7 +47,7 @@ Decided by the manager on the owner's pre-approval of 2026-12-23.
 - `gh` now starts in its own session, so the time-out can end it with everything
   it started. Ctrl-C in a terminal no longer reaches `gh` by itself; the client
   ends it when its call is cancelled.
-- Users of the client here: `plan/service.py`, `plan/stage_machine.py` and the GitHub providers.
+- Users of the client here: `plan/service.py` and `plan/stage_machine.py`, through `GitHubProvider`.
 - A small test shows that this copy has both fixes; the hub tests every case.
 
 Rejected: a change in this copy only (the next copy would undo it).
@@ -66,7 +66,8 @@ Risk: a write that timed out is still tried again, as before (Factory#4072).
 
 1. Copy the two files, set `HUB_SHA` in `factory-github-drift.yml`, add
    `tests/test_hub_client_copy.py` and one line in `CHANGELOG.md`.
-   Check: `pytest tests/test_hub_client_copy.py tests/test_hub_provider_lists.py tests/test_issue_stage_machine.py tests/test_service_emit_contract.py`; `cmp` with the hub.
+   Check: `pytest tests/test_hub_client_copy.py tests/test_hub_provider_lists.py tests/test_issue_stage_machine.py tests/test_service_emit_contract.py`; `cmp` with the hub, and
+   `git merge-base --is-ancestor` of the pin and the hub's `main`.
    Deps: none
    Traps: never edit or format the copies
    Skills: none
@@ -82,3 +83,8 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 3 findings
+- agy-plan r1 F1 the time-out test may pass before the copy => rejected: tests/test_hub_client_copy.py fails on the old copies (2 failed), seen before the drafts
+- agy-plan r1 F2 only one GitHub provider uses the client => fixed (plan/2026-12-25-4068-hub-gh-timeout-and-comment.md)
+- agy-plan r1 F3 the pin's place on the hub's main has no local check => fixed (plan/2026-12-25-4068-hub-gh-timeout-and-comment.md)
