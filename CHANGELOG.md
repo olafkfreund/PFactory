@@ -4,6 +4,7 @@
 
 ### Bug Fixes
 
+- GitLab lists apply the label and branch filter on the server and read every page up to the limit, so labelled issues behind the first page are found. Azure DevOps work items count as closed in every process, custom states included (the hub's fix, Factory#4062).
 - The Helm chart now has the `extraEnv` value its values file mentions (#1291). Entries are added to
   the app container as written, so secrets can come from `valueFrom`. Before, the value was ignored.
   If your values already hold `extraEnv`, it takes effect now: it must be a list and must not repeat
