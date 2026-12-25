@@ -142,6 +142,16 @@ Revert the commit. No data or schema changes.
 
 ## Evidence
 
+- 1 red: `npx vitest run planStoreSessionSwitch` with the new tests on dev's code → 21 failed, 2 passed (the two guard behaviour that dev already has)
+- 1: `npm test` in `apps/frontend-web` → 582 passed, 6 skipped
+- 1: `npm run typecheck`, `npm run lint`, `npm run build` → exit 0; 2870 lint warnings
+- 1: 85561c9e
+- 2: CHANGELOG.md
+- O1: `npx vitest run planStoreSessionSwitch` → passed as part of `npm test`
+- O2: `npx vitest run planStoreSessionSwitch` → passed as part of `npm test`
+- O3: `npx vitest run planStoreSessionSwitch` → passed as part of `npm test`
+- O4: `npx vitest run planStoreSessionSwitch` → passed as part of `npm test`
+
 ## Review triage
 
 Three read-only reviews of the draft and trial patch (not the agy reviews), all taken:
