@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1278
 intent: intent/2026-12-25-1278-prose-not-a-secret.md
 ---
