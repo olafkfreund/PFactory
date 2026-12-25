@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1284
 spec: spec/2026-12-25-1284-compose-env-data.md
 tiers:
