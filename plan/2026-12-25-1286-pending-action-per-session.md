@@ -141,6 +141,16 @@ Revert the merge commit. No stored data changes shape.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_plan_approve_once.py tests/test_plan_actions_off_loop.py tests/test_plan_routes_conflict.py` on dev → 8 failed, 65 passed
+- 1: `pytest tests/test_plan_approve_once.py tests/test_plan_actions_off_loop.py tests/test_plan_routes_conflict.py` → 73 passed
+- 1: `pytest -n 4` on every test file that names the plan service or an approval → 1857 passed, 43 skipped, 1 xpassed
+- 2 red: `npx vitest run pendingActionSessionSwitch.test.tsx` with the old store → 13 failed, 3 passed
+- 2: `npm test`, `npm run typecheck`, `npm run lint` and `npm run build` in apps/frontend-web → 51 files passed, 0 errors
+- 3: guides/agent-handoff.md
+- O1: `npx vitest run pendingActionSessionSwitch.test.tsx` → 16 passed
+- O2: `pytest tests/test_plan_approve_once.py` → passed within the 73
+- O3: `pytest tests/test_ingest_approved.py tests/test_issue_stage_machine.py` → passed within the 1857
+
 ## Review triage
 
 - agy-plan r1: 2 findings
