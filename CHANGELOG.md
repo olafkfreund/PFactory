@@ -4,6 +4,22 @@
 
 ### Bug Fixes
 
+- Auto-Fix no longer starts a run for every new issue at once (#1299). One poll of a project
+  starts at most 3, oldest first; the rest wait for a later poll, and the log and the `check-new`
+  answer (`waiting`) say how many. Change the limit with `APP_AUTO_FIX_MAX_STARTS_PER_ROUND`
+  (0 starts none). Overlapping polls of one project no longer start an issue twice, and the page
+  no longer sends a second start for each issue the server had just started. Waiting issues start
+  only on a later poll: every 5 minutes while the project's GitHub Issues page is open, on Refresh,
+  or on a direct `check-new` call. On GitHub a poll now reads the newest 1000 open issues (was 100).
+  **This can mean more paid runs than before:** open issues older than the newest 100 are now
+  started too, oldest first, a few per poll, until none are left. If that backlog should not start,
+  turn Auto-Fix off or set `APP_AUTO_FIX_MAX_STARTS_PER_ROUND=0` before upgrading.
+  A poll of a project with Auto-Fix off now starts nothing, also from a tab that was left open or a
+  direct `check-new` call. Switching it off during a round stops the starts still to come; a run
+  already starting is not stopped. GitLab and Azure DevOps still read 100. A poll also skips an issue a task
+  was already made from, and is refused when the project's local folder is missing. Reload open
+  portal tabs after upgrading: an old tab still sends the second start, and on delegated projects
+  that repeats the paid planner run.
 - A repeated emit no longer reuses issues made for another version of the plan or in another
   repository (#1296). Before, child issues were matched by key alone, so a new plan's child could be
   skipped and linked to an old issue. Such an emit is now refused and a dry run says why; an

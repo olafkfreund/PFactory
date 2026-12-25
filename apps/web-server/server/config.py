@@ -92,6 +92,8 @@ class Settings(BaseSettings):
 
     # Task execution
     MAX_CONCURRENT_TASKS: int = 5
+    # Paid runs one Auto-Fix poll of a project may start; the rest wait (#1299).
+    AUTO_FIX_MAX_STARTS_PER_ROUND: int = Field(default=3, ge=0)
 
     # Liveness watchdog (#95) — periodic sweep that flags a silent in-flight
     # stage as `stalled`. OFF by default; opt in with APP_LIVENESS_SWEEP_ENABLED.
