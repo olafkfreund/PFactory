@@ -158,8 +158,16 @@ Specs, comments and assignments already made stay.
 
 ## Evidence
 
-- Planning run, read-only, the poll's field list, `gh issue list --state open --limit 1000`:
-  1000 issues in 9.8 s (`microsoft/vscode`) and 12.5 s (`rust-lang/rust`), under the 30 s timeout.
+- 1 red: `pytest tests/test_auto_fix_round_limit.py` with dev's code → 16 failed, 2 passed
+- 1: `pytest` over the Auto-Fix, setting and delegation tests → 389 passed
+- 1: `python scripts/ratchet_lint.py --base origin/dev` → passed
+- 2: `npx vitest run` → 53 files passed
+- 3: 0f06ff87
+- O1: `pytest tests/test_auto_fix_round_limit.py` → passed
+- O2: `pytest tests/test_auto_fix_round_limit.py` → passed
+- O3: `pytest tests/test_auto_fix_round_limit.py` → passed
+- O4: `npx vitest run useAutoFix.test.ts` → passed
+- O5: `pytest tests/test_auto_fix_round_limit.py` → passed
 
 ## Review triage
 
