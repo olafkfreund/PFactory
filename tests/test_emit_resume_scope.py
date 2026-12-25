@@ -87,6 +87,8 @@ def test_emit_after_a_new_plan_reuses_nothing_and_is_refused(tmp_path, fail_from
 def test_emit_to_another_repository_is_refused(tmp_path):
     svc, sid = _approved(tmp_path)
     _live(svc, sid, _Gh(fail_from=3))
+    preview = svc.emit(sid, repo="acme/other", dry_run=True).emit_result
+    assert any("already created in acme/widget" in e for e in preview["errors"])
     gh = _Gh()
     with pytest.raises(PlanServiceError, match="already created in acme/widget"):
         _live(svc, sid, gh, repo="acme/other")
@@ -123,6 +125,7 @@ def test_an_interrupted_emit_resumes_without_duplicates(tmp_path, stored_hash):
     out = _live(svc, sid, second, repo="Acme/Widget")
     assert out.status == "emitted"
     assert len(first.titles) + len(second.titles) == 1 + len(out.epic.children)
+    assert out.emit_result["plan_hash"]
 
 
 @pytest.mark.parametrize(
