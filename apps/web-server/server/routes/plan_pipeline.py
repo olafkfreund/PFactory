@@ -12,7 +12,7 @@ import logging
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Annotated, Any, cast
+from typing import Annotated, Any, Literal, cast
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
@@ -57,6 +57,7 @@ from plan.service import (  # noqa: E402
     PlanSession,
     SessionNotDeletableError,
     StaleSessionError,
+    StatusMismatchError,
     UserApprovalRequiredError,
 )
 from plan.service_helpers import agent_identity_for  # noqa: E402
@@ -125,11 +126,28 @@ class RejectBody(_StrictBody):
     feedback: str
 
 
+# Every value ``PlanSession.status`` takes.
+KnownStatus = Literal[
+    "ingested",
+    "processing",
+    "reviewing",
+    "processed",
+    "failed",
+    "needs_human",
+    "approved",
+    "rejected",
+    "discarded",
+    "emitted",
+]
+
+
 class DiscardBody(_StrictBody):
-    """Abandon a session (#360). Both fields required — see ``PlanService.discard``."""
+    """Abandon a session (#360). ``actor`` and ``reason`` required — see ``PlanService.discard``."""
 
     actor: str
     reason: str
+    # Set: discard only a session still in this status, else 409 (#1271).
+    expected_status: KnownStatus | None = None
 
 
 class DeleteBody(_StrictBody):
@@ -916,15 +934,30 @@ async def discard(
     works on an ingested session that was never planned — the case that
     previously had no exit at all and left the cockpit's Active list
     accumulating cards no action could clear.
+
+    With ``expected_status``, a session in another status answers 409 with an
+    object detail (``code: status_mismatch``). The other 409s stay plain text.
     """
     await _guard_session(session_id, request, db)
     await db.close()  # free the main-pool connection for the thread
     try:
         return _session_dict(
             await asyncio.to_thread(
-                SERVICE.discard, session_id, actor=body.actor, reason=body.reason
+                SERVICE.discard,
+                session_id,
+                actor=body.actor,
+                reason=body.reason,
+                expected_status=body.expected_status,
             )
         )
+    except StatusMismatchError as exc:
+        detail = {
+            "code": "status_mismatch",
+            "message": client_error(exc),
+            "status": exc.status,
+            "expected_status": exc.expected,
+        }
+        raise HTTPException(status_code=409, detail=detail) from exc
     except EmitInProgressError as exc:  # a run holds the row (#1223)
         raise HTTPException(status_code=409, detail=client_error(exc)) from exc
     except StaleSessionError as exc:  # another replica changed the session (#758)
