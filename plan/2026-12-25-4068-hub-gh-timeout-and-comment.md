@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 4068
 tiers:
   1: "standard - a copy of reviewed hub files, with a new test"
