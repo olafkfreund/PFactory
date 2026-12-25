@@ -106,7 +106,7 @@ per session):
    - `apps/frontend-web/src/stores/plan-store.ts`: give the `create` callback a body holding
      `loadSeq`, `applyResult`, `startState`, `applyFailure` and `processedRow`; use them in the five actions;
      keep the existing `throw err` in apply suggestions and approve; `processCurrentSession`
-     clears `actionBusy` in `finally`; `actOnSession` also sets `actionErrorSessionId`;
+     clears `actionBusy` in `finally`; `actOnSession` also sets `actionErrorSessionId`, and clears it when it starts;
      `selectSession` as in Design; `clearCurrentSession` bumps `loadSeq` and clears
      `sessionLoading`.
    - `SessionDetail.tsx`: derive `actionError` from `actionErrorSessionId === sessionId` and
@@ -152,3 +152,6 @@ Three read-only reviews of the draft and trial patch (not the agy reviews), all 
 - The board message did not name the plan: prefixed with the title.
 - Load guards and other new lines had no test: tests added, each checked by removing the line.
 - The A, B, A limit was understated: restated under Design, not fixed.
+
+- agy-plan r1: 1 finding
+- agy-plan r1 F1 a card action should also reset the session of the earlier error => fixed (apps/frontend-web/src/stores/plan-store.ts)
