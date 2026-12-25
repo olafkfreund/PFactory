@@ -207,3 +207,4 @@ Three draft reviewers (design, operations, proof), all checked and accepted:
 - agy-plan r1 F1 draft plan states pass counts as if already run => fixed (plan/2026-12-25-1284-compose-env-data.md, '## Tests' now lists expected results)
 - agy-plan r1 F2 step 3 omits the APP_DEFAULT_SHELL warning and the compose version floor => fixed (plan/2026-12-25-1284-compose-env-data.md step 3; ContainerAPP.md in the tried fix already had both)
 - agy-plan r1 F3 step 1 points at another repo's test instead of listing the cases => fixed (plan/2026-12-25-1284-compose-env-data.md step 1 lists every check)
+- agy-diff r1: 0 findings
