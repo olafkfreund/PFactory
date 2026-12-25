@@ -61,8 +61,12 @@ Another repository is reachable only for a session with no recorded repository
   re-approval alone does not change it.
 - The repository is already stored in `session.emit_repo`. Both sides are
   compared without case, URL scheme, user, port, `github.com/`, trailing `/` or
-  `.git`, and `host:owner` counts as `host/owner`. Before #1099 the route stored
-  the caller's spelling.
+  `.git`; a leading `github:` is dropped (the qualified spelling `repo_ref.py`
+  reads as GitHub), and any other `host:owner` counts as `host/owner`. Before
+  #1099 the route stored the caller's spelling.
+- A session with no recorded repository (`emit_repo` is `None` or empty, stored
+  before #1775) matches any repository: it resumes, and an `emitted` one on a
+  shared store still returns its record.
 - With a shared store, `emit` returns the stored record of an `emitted` session
   only for the same repository. Another one goes on to `_emit` and is refused.
 - On a mismatch the live emit raises `PlanServiceError` before any issue is
@@ -104,20 +108,22 @@ so a new field on `ChildIssue` does not invalidate stored hashes.
 
 | Outcome | Proven by | When |
 |---|---|---|
-| O1 changed plan is refused | `test_emit_after_a_new_plan_reuses_nothing_and_is_refused`, `test_a_killed_emit_still_records_the_plan_version`, `test_every_text_an_issue_is_written_from_changes_the_hash` | pre-merge |
-| O2 other repository is refused | `test_emit_to_another_repository_is_refused`, `test_an_emitted_session_does_not_move_to_another_repository` | pre-merge |
-| O3 resume makes no duplicates | `test_an_interrupted_emit_resumes_without_duplicates`, `test_an_older_spelling_of_the_same_repository_resumes`, `test_the_ssh_form_of_another_host_is_compared_with_its_host` | pre-merge |
+| O1 changed plan is refused, a dry run says so, and neither changes the stored `plan_hash` | `test_emit_after_a_new_plan_reuses_nothing_and_is_refused` (dry run, then refused live emit), `test_a_killed_emit_still_records_the_plan_version`, `test_every_text_an_issue_is_written_from_changes_the_hash` | pre-merge |
+| O2 other repository is refused | `test_emit_to_another_repository_is_refused`, `test_an_emitted_session_does_not_move_to_another_repository`, `test_the_ssh_form_of_another_host_is_compared_with_its_host` | pre-merge |
+| O3 resume makes no duplicates, also without a stored `plan_hash` or `emit_repo` | `test_an_interrupted_emit_resumes_without_duplicates` (`old-record`: no hash), `test_a_session_with_no_recorded_repository_still_emits`, `test_an_older_spelling_of_the_same_repository_resumes` | pre-merge |
 
 ## Steps
 
 1. `apps/backend/plan/service.py`, with the new `tests/test_emit_resume_scope.py`:
    - Above `_refuse_final` (line 957) add `_other_repo(stored, repo)` (the
-     comparison in Design), `_plan_hash(epic)` (`json.dumps` of
+     comparison in Design; `False` when `stored` is `None` or empty),
+     `_plan_hash(epic)` (`json.dumps` of
      `[epic_title, epic_body]` plus `[key, title, body, acceptance_criteria]` per
      child, SHA-256; `hashlib` and `json` are imported) and
      `_stale_reuse(session, plan_hash, repo) -> str`. It returns a message when
      `_other_repo(session.emit_repo, repo)`, or when
-     `emit_result["plan_hash"]` is neither `None` nor `plan_hash`; else `""`.
+     `(session.emit_result or {}).get("plan_hash")` is neither `None` nor
+     `plan_hash`; else `""`.
      The other-repository message for an `emitted` session does not say to
      discard it.
    - In `emit`, the shared-store early return also needs
@@ -151,15 +157,16 @@ None.
 
 ## Tests
 
-- `pytest tests/test_emit_resume_scope.py`: on the old code 12 fail and 7 pass
-  (the resume and old-spelling cases; 6 of the 12 fail only because the new
-  helpers are absent).
-  On the new code all 19 pass, also with `DATABASE_URL` set to a throwaway
-  SQLite or PostgreSQL database whose name contains `test`. The shared-store case
-  uses `FakeSessionStore`, so it also runs in a default test run.
+- `pytest tests/test_emit_resume_scope.py`: on the old code 12 fail and 12 pass
+  (the resume, old-spelling and no-recorded-repository cases; 6 of the 12 fail
+  only because the new helpers are absent).
+  On the new code all 24 pass. The shared-store cases use `FakeSessionStore`, so
+  they also run in a default test run.
 - `pytest tests/test_emit*.py tests/test_gh_runner.py tests/test_plan_emit_lease.py
-  tests/test_plan_service.py tests/test_plan_row_writes_during_run.py`: all pass,
-  also on PostgreSQL.
+  tests/test_plan_service.py tests/test_plan_row_writes_during_run.py`: all 284
+  pass, by default and with sign-in on (`APP_DISABLE_AUTH=false`) and
+  `DATABASE_URL` set to a throwaway PostgreSQL database whose name contains
+  `test`.
 - `tests/docker` is excluded.
 
 ## Rollback
@@ -173,3 +180,8 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 3 findings
+- agy-plan r1 F1 [blocker] an old session with no emit_repo could be refused on every repository => fixed (plan/2026-12-25-1296-emit-resume-scope.md now says None or empty matches any repository; the tried code in apps/backend/plan/service.py already did this; new test_a_session_with_no_recorded_repository_still_emits in tests/test_emit_resume_scope.py covers None and empty, for a partial resume and an emitted shared-store record)
+- agy-plan r1 F2 Done when misses the dry-run and old-session parts, SSH-host test under the wrong outcome, plan_hash read without .get => fixed (plan/2026-12-25-1296-emit-resume-scope.md)
+- agy-plan r1 F3 a stored github:owner/repo would compare as github/owner/repo => fixed (apps/backend/plan/service.py _other_repo drops a leading github:; the case is added in tests/test_emit_resume_scope.py and the plan's Design says so)
