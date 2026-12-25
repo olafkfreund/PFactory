@@ -114,6 +114,16 @@ None yet.
 
 ## Evidence
 
+- 1: `grep -rnE 'curl ' .github/workflows` → no hub download without --retry; every file parses as YAML
+- 2 red: `pytest tests/test_hub_provider_lists.py` with the old copies → 3 failed
+- 2: `pytest` over the 7 test files that use the providers → 107 passed, 3 skipped
+- 2: `cmp` of both files with the hub at 12f4814103e2 → equal; `git merge-base --is-ancestor` says the pin is on the hub's main
+- 3 red: `pytest tests/test_schema_drift.py` with the old script → 3 failed, 13 passed
+- 3: `pytest tests/test_schema_drift.py` → passed within the run above
+- O1: `grep -rnE 'curl ' .github/workflows` → no hub download without --retry
+- O2: `cmp` with the hub at the pin → equal
+- O3: `pytest tests/test_hub_provider_lists.py` → 3 passed
+
 ## Review triage
 
 - agy-plan r1: 3 findings
