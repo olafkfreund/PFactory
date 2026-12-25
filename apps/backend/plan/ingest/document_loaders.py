@@ -25,8 +25,9 @@ from __future__ import annotations
 import io
 import re
 from pathlib import Path
+from typing import Any
 
-from spec_sources import NormalizedSpec, SpecFormat, ingest
+from spec_sources import NormalizedSpec, SpecFormat, bullet_criteria_rows, ingest
 
 __all__ = [
     "DocumentLoadError",
@@ -108,7 +109,31 @@ _MAX_HEADING_CHARS = 80
 _GROUP_LABEL = re.compile("^[A-Z]{2,}-\\d+\\s*[\u2014\u2013\\-:]\\s*\\S")
 
 
-def _infer_markdown_structure(lines: list[str]) -> list[str]:
+# First-row cells that label a criteria table's columns, so it is not a criterion.
+_COLUMN_LABELS = frozenset(
+    {
+        "#",
+        "id",
+        "no",
+        "ac",
+        "criterion",
+        "criteria",
+        "acceptance criteria",
+        "acceptance criterion",
+        "ac id",
+        "description",
+        "requirement",
+        "requirements",
+        "priority",
+        "status",
+        "notes",
+        "ref",
+        "expected result",
+    }
+)
+
+
+def _infer_markdown_structure(lines: list[str], multi: set[int], wrapped: set[int]) -> list[str]:
     """Re-impose markdown structure on style-less DOCX paragraphs (#717).
 
     :func:`extract_docx_text` reads structure from Word paragraph *styles*. A
@@ -124,7 +149,11 @@ def _infer_markdown_structure(lines: list[str]) -> list[str]:
     document keeps its own structure untouched.
     """
     out: list[str] = []
+    title_at = next((i for i, ln in enumerate(lines) if ln and i not in multi | wrapped), None)
     for i, ln in enumerate(lines):
+        if not ln or i in wrapped or (i in multi and not _CRITERION_LINE.match(ln)):
+            out.append(ln)
+            continue
         heading = _NUMBERED_HEADING.match(ln)
         # A numbered *heading* is a short standalone label ("4. Acceptance
         # Criteria"), not a numbered sentence -- length is what separates them,
@@ -141,22 +170,114 @@ def _infer_markdown_structure(lines: list[str]) -> list[str]:
             # Deeper than the "## <section>" above it, so it subdivides the
             # acceptance-criteria section instead of ending it (#718).
             out.append(f"### {ln}")
-        elif i == 0:
+        elif i == title_at:
             out.append(f"# {ln}")
         else:
             out.append(ln)
     return out
 
 
+def _is_layout(cells: list[Any]) -> bool:
+    """True for a one-cell row holding Word lists or headings."""
+    return len(cells) == 1 and any(
+        p.style and re.match(r"list|heading|title", p.style.name or "", re.IGNORECASE)
+        for p in cells[0].paragraphs
+        if p.text.strip()
+    )
+
+
+def _append_row(
+    cells: list[str], lines: list[str], rows: dict[int, bool], wrapped: set[int]
+) -> None:
+    """Add the lines of a table row: cells joined with "|", no blank lines."""
+    kept = ("\n".join(s.strip() for s in t.splitlines() if s.strip()) for t in cells)
+    parts = " | ".join(kept).split("\n")
+    wrapped.update(range(len(lines) + 1, len(lines) + len(parts)))
+    # an "AC..." line is its own item, as line 1 is
+    for j, s in enumerate(parts[1:], len(lines) + 1):
+        if s[:2].upper() == "AC" and _CRITERION_LINE.match(s):
+            rows[j] = False
+    if len(cells) > 1:  # a data row never holds a heading ("#" column label)
+        parts = [f"\\{s}" if re.match(r"#{1,6}\s", s) else s for s in parts]
+    lines.extend(parts)
+
+
+def _read_body(doc: Any, table_type: type) -> tuple[list[str], dict[int, bool], set[int], set[int]]:
+    """The lines of a DOCX body in document order, and which of them are table rows."""
+    lines: list[str] = []
+    rows: dict[int, bool] = {}  # line index of a table row -> is a column-label row
+    multi: set[int] = set()  # rows of two or more cells: never a heading or title
+    wrapped: set[int] = set()  # later lines of a one-cell row
+
+    def _walk(container: Any) -> None:
+        # Body order: a table belongs to the section it stands in (#1279).
+        for block in container.iter_inner_content():
+            if isinstance(block, table_type):
+                _walk_table(block)
+                continue
+            text = block.text.strip()
+            if not text:
+                continue
+            style = (block.style.name or "").lower() if block.style else ""
+            heading = _HEADING_LEVEL.search(style)
+            if style.startswith("title"):
+                lines.append(f"# {text}")
+            elif heading:
+                level = min(int(heading.group(1)), 6)
+                lines.append(f"{'#' * level} {text}")
+            elif "list" in style:
+                lines.append(f"- {text}")
+            else:
+                lines.append(text)
+
+    def _walk_table(table: Any) -> None:
+        lines.append("")  # a blank line keeps rows out of the bullet above
+        seen: set[Any] = set()
+        for n, row in enumerate(table.rows):
+            # a merged cell is listed once for each column it spans
+            cells = list({c._tc: c for c in row.cells}.values())
+            filled = [c.text for c in cells if c.text.strip()]
+            if _is_layout(cells):  # read as body
+                seen.add(cells[0]._tc)
+                _walk(cells[0])
+                continue
+            if filled:
+                label = n == 0 and all(
+                    " ".join(t.split()).lower() in _COLUMN_LABELS for t in filled
+                )
+                rows[len(lines)] = label
+                if len(filled) > 1:
+                    multi.add(len(lines))
+                _append_row(filled, lines, rows, wrapped)
+            for cell in cells:
+                if cell._tc not in seen:
+                    seen.add(cell._tc)
+                    for nested in cell.tables:
+                        _walk_table(nested)
+        lines.append("")
+
+    _walk(doc)
+    # Beside headings of the document's own, a "# " line in a table
+    # is a code comment. Without them it is kept as typed.
+    table = rows.keys() | wrapped
+    if any(ln.startswith("#") for i, ln in enumerate(lines) if i not in table):
+        for i in table:
+            if re.match(r"#\s", lines[i]):
+                lines[i] = f"\\{lines[i]}"
+    return lines, rows, multi, wrapped
+
+
 def extract_docx_text(data: bytes) -> str:
     """Extract text from DOCX bytes, reconstructing markdown from paragraph styles.
 
-    ``Heading N`` → ``#``×N heading; any ``List*`` style → ``-`` bullet; table
-    cells are appended as plain lines. The result feeds
+    ``Heading N`` → ``#``×N heading; any ``List*`` style → ``-`` bullet; a table
+    row is one ``a | b`` line where the table stands, and a ``-`` bullet inside
+    an acceptance-criteria section. The result feeds
     :func:`spec_sources.parse_markdown`.
     """
     try:
         from docx import Document
+        from docx.table import Table  # noqa: PLC0415 - same lazy import as above
     except ImportError as exc:  # pragma: no cover - environment guard
         raise DocumentLoadError(
             "DOCX ingestion needs the 'python-docx' package (pip install python-docx)."
@@ -167,32 +288,11 @@ def extract_docx_text(data: bytes) -> str:
         # Factory#718: same reasoning as extract_pdf_text -- class name only.
         raise DocumentLoadError(f"could not read DOCX ({type(exc).__name__})") from exc
 
-    lines: list[str] = []
-    for para in doc.paragraphs:
-        text = para.text.strip()
-        if not text:
-            continue
-        style = (para.style.name or "").lower() if para.style else ""
-        heading = _HEADING_LEVEL.search(style)
-        if style.startswith("title"):
-            lines.append(f"# {text}")
-        elif heading:
-            level = min(int(heading.group(1)), 6)
-            lines.append(f"{'#' * level} {text}")
-        elif "list" in style:
-            lines.append(f"- {text}")
-        else:
-            lines.append(text)
-
-    # Table cells carry acceptance criteria too — flatten each row as a line.
-    for table in doc.tables:
-        for row in table.rows:
-            cells = [c.text.strip() for c in row.cells if c.text.strip()]
-            if cells:
-                lines.append(" | ".join(cells))
+    lines, rows, multi, wrapped = _read_body(doc, Table)
 
     if not any(ln.startswith(("#", "- ")) for ln in lines):
-        lines = _infer_markdown_structure(lines)
+        lines = _infer_markdown_structure(lines, multi, wrapped)
+    bullet_criteria_rows(lines, rows)
 
     return "\n".join(lines).strip()
 
@@ -209,7 +309,7 @@ def extract_text(data: bytes, *, filename: str) -> str:
     if suffix == ".docx":
         return extract_docx_text(data)
     if suffix in TEXT_SUFFIXES:
-        return data.decode("utf-8", errors="replace")
+        return data.decode("utf-8-sig", errors="replace")
     raise DocumentLoadError(
         f"unsupported document type: {suffix or '(no extension)'} — "
         f"supported: {', '.join(sorted(DOCUMENT_SUFFIXES | TEXT_SUFFIXES - {''}))}."

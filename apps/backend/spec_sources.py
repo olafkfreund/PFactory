@@ -120,10 +120,96 @@ def _number(criteria: list[str]) -> list[AcceptanceCriterion]:
     ]
 
 
-def _first_h1(text: str, default: str) -> str:
-    for ln in text.splitlines():
+# A fence may open on a list line ("- ```sh"); it never closes on one.
+_FENCE = re.compile(r"^\s*((?:(?:[-*+]|\d+[.)])\s+)?)(`{3,}|~{3,})(.*)$")
+
+
+def fenced_lines(lines: list[str], *, unclosed: bool = True) -> list[bool]:
+    """True for each fence line and each line inside a code fence (#1115).
+
+    A fence opens with three or more backticks or tildes and closes only on a
+    line of the same character, at least as long, with nothing after it. A
+    backtick run does not open a fence when the rest of its line has a backtick.
+    A fence that never closes runs to the end; ``unclosed=False`` reads it as text.
+    """
+    marks: list[bool] = []
+    opening = ""
+    start = 0
+    for i, line in enumerate(lines):
+        match = _FENCE.match(line)
+        if not opening:
+            # CommonMark: a backtick fence's info string has no backtick, so
+            # "```a``` then b" is a code span, not a fence (#1197).
+            if match and (
+                (match.group(2)[0] == "`" and "`" in match.group(3))
+                # "- ``` opens a block" is prose about a fence
+                or (match.group(1) and len(match.group(3).split()) > 1)
+            ):
+                match = None
+            opening = match.group(2) if match else ""
+            start = i
+            marks.append(bool(match))
+        else:
+            marks.append(True)
+            if (
+                match
+                and not match.group(1)
+                and match.group(2)[0] == opening[0]
+                and len(match.group(2)) >= len(opening)
+                and not match.group(3).strip()
+            ):
+                opening = ""
+    if opening and not unclosed:
+        marks[start:] = [False] * (len(marks) - start)
+    return marks
+
+
+def _is_wrapper(lines: list[str]) -> bool:
+    """True when the whole document is one ```markdown (or ```md) fence.
+
+    A block inside it opens with an info string or another fence; the first bare
+    fence that can close the wrapper must be the last line.
+    """
+    first = re.match(r"^\s*(`{3,}|~{3,})\s*(?:markdown|md)\s*$", lines[0], re.IGNORECASE)
+    if not first:
+        return False
+    wrapper, inner = first.group(1), ""
+    for i, line in enumerate(lines[1:], 1):
+        match = _FENCE.match(line)
+        if not match:
+            continue
+        prefix, run, info = match.group(1), match.group(2), match.group(3).strip()
+        closing = inner or wrapper
+        if not prefix and not info and run[0] == closing[0] and len(run) >= len(closing):
+            if not inner:
+                return i == len(lines) - 1
+            inner = ""
+        elif not inner:
+            inner = run
+    return False
+
+
+def markdown_headings(lines: list[str]) -> list[re.Match[str] | None]:
+    """The heading match per line; a "#" line inside a code fence is not one.
+
+    A ```markdown fence around the whole document is not code. Neither are
+    fences that would leave the document with no heading at all.
+    """
+    scan = list(lines)
+    filled = [i for i, ln in enumerate(scan) if ln.strip()]
+    if filled and _is_wrapper([scan[i] for i in filled]):
+        scan[filled[0]] = scan[filled[-1]] = ""
+    code = fenced_lines(scan, unclosed=False)
+    found = [None if c else _HEADING.match(ln) for ln, c in zip(lines, code, strict=True)]
+    return found if any(found) else [_HEADING.match(ln) for ln in lines]
+
+
+def _first_h1(text: str, default: str, *, fences: bool = True) -> str:
+    lines = text.splitlines()
+    headings = markdown_headings(lines) if fences else [_HEADING.match(ln) for ln in lines]
+    for ln, heading in zip(lines, headings, strict=True):
         s = ln.strip()
-        if s.startswith("# "):
+        if heading is not None and s.startswith("# "):
             return s[2:].strip()
     return default
 
@@ -132,6 +218,14 @@ _BULLET = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(.*\S)\s*$")
 _HEADING = re.compile(r"^\s*(#{1,6})\s+(.*\S)\s*$")
 _AC_INLINE = re.compile(r"\bAC\s*#?\s*\d+\s*[:.\-]\s*(.*\S)", re.IGNORECASE)
 _AC_HEADING_WORDS = ("acceptance criteria", "acceptance", "requirements")
+
+
+def _has_deeper_ac_heading(headings: list[re.Match[str] | None]) -> bool:
+    """True when a heading below level 1 names the acceptance criteria."""
+    return any(
+        m and len(m.group(1)) > 1 and any(w in m.group(2).lower() for w in _AC_HEADING_WORDS)
+        for m in headings
+    )
 
 
 def _ac_section_state(
@@ -156,10 +250,24 @@ def _ac_section_state(
     return False, section_depth, False
 
 
+def bullet_criteria_rows(lines: list[str], rows: dict[int, bool]) -> None:
+    """Bullet the table rows that stand under an acceptance-criteria heading."""
+    headings = markdown_headings(lines)
+    deeper = _has_deeper_ac_heading(headings)
+    in_section, depth = False, 0
+    for i, h in enumerate(headings):
+        if h:
+            in_section, depth, _ = _ac_section_state(
+                h, in_section=in_section, section_depth=depth, title_may_open=not deeper
+            )
+        elif in_section and i in rows and not rows[i] and not lines[i].startswith("- "):
+            lines[i] = f"- {lines[i]}"
+
+
 # ── markdown ───────────────────────────────────────────────────────────
 
 
-def parse_markdown(text: str, *, title: str | None = None) -> NormalizedSpec:
+def parse_markdown(text: str, *, title: str | None = None, fences: bool = True) -> NormalizedSpec:
     """Parse acceptance criteria from a markdown doc.
 
     Strategy (first that yields ≥1 criterion wins):
@@ -174,19 +282,18 @@ def parse_markdown(text: str, *, title: str | None = None) -> NormalizedSpec:
     "the factory understood the rest" and "the rest was thrown away".
     """
     lines = text.splitlines()
-    title = title or _first_h1(text, "Untitled spec")
+    # A "#" line inside a code fence is a comment, not a heading (#1279).
+    every = [_HEADING.match(ln) for ln in lines]
+    headings = markdown_headings(lines) if fences else every
+    given_title = title
+    title = title or _first_h1(text, "Untitled spec", fences=fences)
 
     # A document *titled* "… Requirements & Acceptance Criteria" is not one
     # giant acceptance-criteria section: its real AC section is a heading
     # further down. Letting the title open the section swallows every prose
     # line above that heading, because in-section non-bullet text is dropped.
     # Only fall back to the title when nothing deeper opens a section.
-    deeper_ac_heading = any(
-        (m := _HEADING.match(ln))
-        and len(m.group(1)) > 1
-        and any(w in m.group(2).lower() for w in _AC_HEADING_WORDS)
-        for ln in lines
-    )
+    deeper_ac_heading = _has_deeper_ac_heading(headings)
 
     # 1) collect bullets under an acceptance heading; everything else is prose
     criteria: list[str] = []
@@ -195,8 +302,7 @@ def parse_markdown(text: str, *, title: str | None = None) -> NormalizedSpec:
     section_depth = 0  # heading level that opened the AC section
     title_seen = False
     continuing = False  # inside a bullet whose text may wrap onto later lines
-    for ln in lines:
-        h = _HEADING.match(ln)
+    for ln, h in zip(lines, headings, strict=True):
         if h:
             # Real specs group their criteria by requirement -- "### PROF-001 —
             # Display Name" under "## Acceptance Criteria". Every heading used
@@ -235,6 +341,13 @@ def parse_markdown(text: str, *, title: str | None = None) -> NormalizedSpec:
                 criteria[-1] = f"{criteria[-1]} {ln.strip()}"
             continue
         prose.append(ln)
+
+    if not criteria and any(
+        e and not h and any(w in e.group(2).lower() for w in _AC_HEADING_WORDS)
+        for e, h in zip(every, headings, strict=True)
+    ):
+        # The criteria section itself is fenced; read it as before.
+        return parse_markdown(text, title=given_title, fences=False)
 
     # 2) fall back to inline AC#N markers. Those lines stay in the prose too:
     # duplicating them costs nothing, whereas a second exclusion pass would
@@ -370,7 +483,8 @@ def ingest(
 
     ``fmt`` forces a format; otherwise it is auto-detected.
     """
-    if not text or not text.strip():
+    text = (text or "").removeprefix("\ufeff")  # a BOM hides a heading on line 1
+    if not text.strip():
         raise SpecSourceError("empty source.")
     fmt = fmt or detect_format(text, filename=filename)
     return _PARSERS[fmt](text, title=title)

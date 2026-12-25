@@ -4,6 +4,7 @@
 
 ### Bug Fixes
 
+- Plan import keeps every acceptance criterion: a `#` line inside a code fence is no longer a heading, DOCX tables stay where they stand (rows under an acceptance or requirements heading are criteria), and a UTF-8 byte-order mark no longer hides the first line (#1279).
 - The plan pane no longer goes blank, or shows another plan's error, when an action or a load for a plan you have left finishes. Re-process is off while another plan action runs (#1275).
 - Discard takes an optional `expected_status`. A session in another status is kept and the answer is 409 with `code: status_mismatch`, so an approval made after the caller read the session is not undone. Without the field nothing changes. The stale-ingest sweep now sends it, so a session approved during a sweep is kept (#1271).
 - GitLab: an `/approve` comment counts only from a current member. Before, a blocked, unconfirmed or expired member whom GitLab still lists could approve a stage (#1265).
