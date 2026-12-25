@@ -233,7 +233,7 @@ jobs:
           base="https://raw.githubusercontent.com/olafkfreund/Factory/${HUB_SHA}/standards"
           fail=0
           for f in ruff.toml mypy.ini .editorconfig coding-standards.md; do
-            if ! curl -fsSL "${base}/${f}" -o "/tmp/hub-${f}"; then
+            if ! curl -fsSL --retry 5 --retry-delay 5 "${base}/${f}" -o "/tmp/hub-${f}"; then
               echo "::error::could not fetch ${f} from the hub at ${HUB_SHA}."
               echo "The drift check cannot run, so it fails rather than passing"
               echo "(rule 4.7). If this is a transient GitHub error, re-run the job;"
