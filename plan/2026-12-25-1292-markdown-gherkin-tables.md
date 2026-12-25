@@ -195,6 +195,15 @@ None yet.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_plan_import_1292.py` with dev's code → 18 failed, 29 passed (the 29 pin today's results)
+- 1: `pytest tests/test_plan_import_1292.py` → 47 passed
+- 2: `pytest -k "plan or ingest or spec"` over the suite without the docker, helm, postgres and rmux folders → 1742 passed, 2 skipped
+- 3: 2c04d16a
+- O1: `pytest tests/test_plan_import_1292.py` → 47 passed
+- O2: `pytest tests/test_plan_import_1292.py` → 47 passed
+- O3: `old against new over the repository's documents` → 1276 comparisons, 0 differences
+- O3: `ratchet on the branch` → no changed file regressed
+
 ## Review triage
 
 - agy-plan r1: 4 findings
