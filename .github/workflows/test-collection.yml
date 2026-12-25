@@ -122,7 +122,7 @@ jobs:
           mkdir -p /tmp/hub-gate
           base="https://raw.githubusercontent.com/olafkfreund/Factory/${HUB_PIN_SHA}/scripts"
           for f in check_test_collection.py gate_evidence.py; do
-            curl -fsSL "${base}/${f}" -o "/tmp/hub-gate/${f}"
+            curl -fsSL --retry 5 --retry-delay 5 "${base}/${f}" -o "/tmp/hub-gate/${f}"
           done
 
       - name: Prove the gate can fail
