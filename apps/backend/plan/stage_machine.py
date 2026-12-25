@@ -323,6 +323,7 @@ def render_stage_plan(  # noqa: PLR0913 - template renderer options
 
 def approve_stage_markdown(markdown: str) -> str:
     """Flip frontmatter `status: draft` to `status: approved`."""
+    markdown = markdown.removeprefix("\ufeff")  # or it ends up mid-file (#1279)
     if not markdown.startswith("---\n"):
         return f"---\nstatus: approved\n---\n\n{markdown}"
     end = markdown.find("\n---", 4)

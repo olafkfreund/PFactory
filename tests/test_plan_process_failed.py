@@ -14,7 +14,7 @@ if str(_BACKEND) not in sys.path:
 pytest.importorskip("pydantic")
 pytest.importorskip("yaml")
 
-from plan.service import PlanService  # noqa: E402
+from plan.service import PlanService, PlanServiceError  # noqa: E402
 
 _PLAN = "# Refund API\nAdd a refund endpoint.\n## Acceptance Criteria\n- Refunds work\n"
 
@@ -53,7 +53,7 @@ def test_reprocessing_a_failed_session_clears_the_error(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("terminal", ["emitted", "discarded"])
-def test_failed_reprocess_keeps_a_terminal_status(tmp_path, monkeypatch, terminal):
+def test_reprocess_of_a_terminal_session_is_refused(tmp_path, monkeypatch, terminal):
     svc = PlanService(store_dir=tmp_path, persist=True)
     sid = svc.ingest_text(_PLAN, title="Refund API").session_id
     session = svc.get(sid)
@@ -61,24 +61,24 @@ def test_failed_reprocess_keeps_a_terminal_status(tmp_path, monkeypatch, termina
     svc._save(session)  # with a session store, get() returns a fresh copy
     monkeypatch.setattr(svc, "_decompose", _boom)
 
-    with pytest.raises(ValueError):
+    with pytest.raises(PlanServiceError, match="no longer apply"):
         svc.process(sid)
 
     assert svc.get(sid).status == terminal
     assert svc.get(sid).process_error is None
 
 
-def test_failed_reprocess_keeps_the_previous_results(tmp_path, monkeypatch):
+def test_refused_reprocess_keeps_the_previous_results(tmp_path, monkeypatch):
     svc = PlanService(store_dir=tmp_path, persist=True)
     sid = svc.ingest_text(_PLAN, title="Refund API").session_id
     session = svc.process(sid)
     epic, review = session.epic, session.review
     session.status = "emitted"
     svc._save(session)
-    # The last pipeline step fails, after epic and review were rebuilt.
+    # Refused before the pipeline, so the failing step is never reached (#1274).
     monkeypatch.setattr("plan.service.annotate_plan", _boom)
 
-    with pytest.raises(ValueError):
+    with pytest.raises(PlanServiceError, match="no longer apply"):
         svc.process(sid)
 
     session = svc.get(sid)

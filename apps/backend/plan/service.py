@@ -93,8 +93,8 @@ SessionStatus = str
 # Statuses only a run in progress has (#1223).
 _TRANSIENT = frozenset({"processing", "reviewing"})
 
-# Terminal statuses a failed re-process leaves in place (#862).
-_KEEP_ON_FAILED_PROCESS = frozenset({"emitted", "discarded"})
+# A plan with one of these statuses is published or abandoned: nothing re-opens it (#1274).
+_FINAL_STATUSES = frozenset({"emitted", "discarded"})
 
 # The board-column projection, env plumbing, RFC-0011 tier routing and the
 # additive RFC-0013/#E review-finding seams now live in ``plan.service_helpers``
@@ -948,6 +948,22 @@ def _parse_criteria(criteria: list[dict[str, str]]) -> list[Criterion]:
 
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
+
+
+class SessionFinalError(PlanServiceError):
+    """The session is emitted or discarded and the action would change it (#1274)."""
+
+
+def _refuse_final(
+    session: PlanSession, what: str, statuses: frozenset[str] = _FINAL_STATUSES
+) -> None:
+    if session.status in statuses:
+        raise SessionFinalError(
+            f"session '{session.session_id}' is {session.status}; {what} no longer apply"
+        )
+
+
+_DISCARDED = frozenset({"discarded"})
 
 
 def _one_action_at_a_time(
@@ -2021,10 +2037,7 @@ class PlanService:
         session = self.get(session_id)
         if session.source_artifacts is not None:
             raise ArtifactSessionError("artifact session: re-submit instead")
-        if session.status in {"emitted", "discarded"}:
-            raise PlanServiceError(
-                f"session '{session_id}' is {session.status}; edits no longer apply"
-            )
+        _refuse_final(session, "edits")
         # Validate everything before writing anything (#1209).
         if title is not None and not title.strip():
             raise PlanInputError("title cannot be empty")
@@ -2176,12 +2189,14 @@ class PlanService:
         ):
             self._mirror(session)
             return session
+        if session.status in _FINAL_STATUSES:
+            self._mirror(session)  # a granted row goes back to what the session says
+            _refuse_final(session, "runs")
         session._run_base_tokens = session.usage.total_tokens  # ceiling is per run
         session.usage.route = ""  # a run names its own route; totals stay cumulative
         # Transient sub-states so a background-run session animates on the board:
         # in-progress while we detect/enrich/decompose/synthesize, AI-review while
         # the gates run. (Synchronous callers just see the final "processed".)
-        prior_status = session.status
         try:
             session.status = "processing"
 
@@ -2207,10 +2222,6 @@ class PlanService:
             raise  # a conflict (#758) or a lost write (#1246), not a failed run
         except Exception as exc:
             logger.exception("process() failed for session %s", session_id)
-            if prior_status in _KEEP_ON_FAILED_PROCESS:
-                # A failed re-run must not erase an emitted/discarded record (#862).
-                session.status = prior_status
-                raise
             session.status = "failed"
             session.process_error = type(exc).__name__
             # StaleSessionError: another run or edit owns the plan now.
@@ -2390,6 +2401,8 @@ class PlanService:
         session = await asyncio.to_thread(self.get, session_id)  # may wait on the store (#1258)
         if session.source_artifacts is not None:
             raise ArtifactSessionError("artifact session: re-submit instead")
+        if _SETUP_RUN.get() is None:  # a stage setup drops its plan quietly in process()
+            _refuse_final(session, "runs")
         if self._job_store is not None:
             return await self._durable_admit(session_id, external_runner=external_runner, llm=llm)
         sem = self._admission_semaphore()
@@ -2534,7 +2547,7 @@ class PlanService:
                 # row failed (terminal, off `running`) with a reason so the cap
                 # frees and never-overclaim holds. Best-effort; re-raise the
                 # original error so the caller's contract is unchanged.
-                if operation is not None:
+                if operation is not None or isinstance(exc, SessionFinalError):
                     raise
                 try:
                     await asyncio.to_thread(
@@ -2971,6 +2984,7 @@ class PlanService:
         session = self.get(session_id)
         self._refuse_before_bootstrap(session)
         with self._holding_row(session):
+            _refuse_final(session, "re-gates", _DISCARDED)
             if session.review is None or session.epic is None:
                 raise PlanServiceError("process the plan before re-running the readiness gate")
             return self._refresh_readiness(session)
@@ -2997,6 +3011,7 @@ class PlanService:
         with self._holding_row(session) if _save else nullcontext():
             if session.source_artifacts is not None and session.status == "emitted":
                 raise ArtifactSessionError("artifact session already emitted")
+            _refuse_final(session, "approvals")
             if (
                 session.issue_stage_requested or session.stage_state
             ) and auth_kind != "provider_review":
@@ -3039,6 +3054,7 @@ class PlanService:
         session = self.get(session_id)
         self._refuse_before_bootstrap(session)
         with self._holding_row(session):
+            _refuse_final(session, "waivers", _DISCARDED)
             if session.review is None:
                 raise PlanServiceError("process the plan before waiving")
             # #450: waive against the CURRENT verdict. Waiving a stale failure would
@@ -3060,6 +3076,7 @@ class PlanService:
     def reject(self, session_id: str, *, approver: str, feedback: str) -> PlanSession:
         session = self.get(session_id)
         with self._holding_row(session):
+            _refuse_final(session, "rejections")
             if session.review is None:
                 raise PlanServiceError("process the plan before rejecting")
             reject_review(session.review, session.plan, approver=approver, feedback=feedback)
@@ -3085,9 +3102,9 @@ class PlanService:
           into ``session.review``, so it REQUIRES a processed session, and it
           leaves the card in ``human_review`` awaiting that edit.
         * ``discard`` means *this was never real work* — a mis-ingested probe, a
-          duplicate, an experiment. It is valid from ANY status, which is the
-          whole point: it works precisely where ``reject`` cannot, on a session
-          that was ingested and never planned.
+          duplicate, an experiment. It is valid from any status except
+          ``emitted``, and that is the point: it works precisely where ``reject``
+          cannot, on a session that was ingested and never planned.
 
         Before this existed such a session could not be cleared at all: ``reject``
         refused for want of a review, no delete route existed, and the only
@@ -3127,6 +3144,7 @@ class PlanService:
                     return session
                 if session.status != expected_status:
                     raise StatusMismatchError(session_id, session.status, expected_status)
+            _refuse_final(session, "discards", frozenset({"emitted"}))
             # Captured BEFORE the mutation below — board_state() is derived from
             # status, so reading it afterwards would report "done" for every discard
             # and lose the only interesting part of the record.
@@ -3364,6 +3382,7 @@ class PlanService:
                 raise PlanServiceError("staged plans emit only through the stage handoff")
             with self._holding_row(first):
                 current = self.get(session_id)
+                _refuse_final(current, "emits", _DISCARDED)
                 # Under the lease, read what the last holder left. A partial emit
                 # (#119) is not "emitted", so it still resumes.
                 if (
@@ -3385,6 +3404,7 @@ class PlanService:
                     "staged plans emit only after PR approval in the stage machine"
                 )
             with self._holding_row(first):
+                _refuse_final(self.get(session_id), "emits", _DISCARDED)
                 return self._emit_contract(session_id, **kwargs)
 
     def bootstrap_issue_stage(
@@ -3530,11 +3550,15 @@ class PlanService:
         ):
             session = self.get(session_id)
             raw = session.stage_state
-            if not raw or (
-                raw.get("current_stage") not in {"intent", "spec", "plan"}
-                and not (
-                    raw.get("current_stage") == "approved"
-                    and raw.get("stage_status") == "handoff_pending"
+            if (
+                session.status == "discarded"
+                or not raw
+                or (
+                    raw.get("current_stage") not in {"intent", "spec", "plan"}
+                    and not (
+                        raw.get("current_stage") == "approved"
+                        and raw.get("stage_status") == "handoff_pending"
+                    )
                 )
             ):
                 return session
@@ -3549,8 +3573,18 @@ class PlanService:
             )
             provider = provider or get_provider(state.provider, state.repo)
 
+            # Read the stored status, not `session`: a discard may land during a
+            # provider call. `session` keeps its version, so a late save still refuses.
+            def discarded() -> bool:
+                return self.get(session_id).status == "discarded"
+
+            def refuse_discarded() -> None:
+                _refuse_final(self.get(session_id), "stage changes", _DISCARDED)
+
             def needs_human(message: str) -> PlanSession:
                 held.enter_context(self._holding_row(session))
+                if discarded():
+                    return self.get(session_id)
                 state.current_stage = "needs_human"
                 state.stage_status = "failed"
                 session.status = "needs_human"
@@ -3568,6 +3602,8 @@ class PlanService:
                 return needs_human("Stage PR target branch changed; human review is required.")
             if pr.state != "open":
                 held.enter_context(self._holding_row(session))
+                if discarded():
+                    return self.get(session_id)
                 state.current_stage = "needs_human"
                 state.stage_status = "failed"
                 session.status = "discarded"
@@ -3595,6 +3631,8 @@ class PlanService:
                 raise PlanServiceError("could not verify the live PR head")
             if state.stage_status in {"advance_pending", "handoff_pending"}:
                 held.enter_context(self._holding_row(session))  # no run from here (#1223)
+                if discarded():
+                    return self.get(session_id)
                 if state.plan_hash and state.plan_hash != session.plan.compute_hash():
                     return needs_human("Pending stage plan changed; human review is required.")
                 if state.current_stage == "approved":
@@ -3606,11 +3644,13 @@ class PlanService:
                     policy = load_stage_policy(state.repo, state.base_ref)
 
                     def record_pending_head(sha: str) -> None:
+                        refuse_discarded()  # right before the push
                         state.pending_head_sha = sha
                         session.stage_state = asdict(state)
                         self._save(session)
 
                     def record_recovery_publication(at: str) -> None:
+                        refuse_discarded()  # before the labels and comment
                         state.last_comment_since = at
                         state.pending_published_at = at
                         session.stage_state = asdict(state)
@@ -3628,6 +3668,8 @@ class PlanService:
                             ),
                             context=copy_context(),
                         )
+                    except SessionFinalError:
+                        return self.get(session_id)
                     except ValueError:
                         return needs_human("Stage artifact changed; human review is required.")
                 elif state.pending_head_sha and live_sha == state.pending_head_sha:
@@ -3680,6 +3722,8 @@ class PlanService:
                 state.last_comment_since = datetime.now(UTC).isoformat()
                 state.approvals = [a for a in state.approvals if a.stage != state.current_stage]
                 with self._holding_row(session):
+                    if discarded():
+                        return self.get(session_id)
                     session.stage_state = asdict(state)
                     self._save(session)
                 return session
@@ -3705,6 +3749,8 @@ class PlanService:
                 if approval is None:
                     if len(state.consumed_comment_ids) != before:
                         with self._holding_row(session):
+                            if discarded():
+                                return self.get(session_id)
                             session.stage_state = asdict(state)
                             self._save(session)
                             if hasattr(provider, "add_comment"):
@@ -3745,11 +3791,18 @@ class PlanService:
                         title=session.plan.title,
                     )
                     with self._holding_row(session):
+                        if discarded():
+                            return self.get(session_id)
                         session.plan = _carry_tier(plan, session.plan.autonomy_tier)
                         self._save(session)
-                    runner.run(self.process_async(session_id))
+                    try:
+                        runner.run(self.process_async(session_id))
+                    except SessionFinalError:  # discarded before the run could start
+                        return self.get(session_id)
                     session = self.get(session_id)
                 held.enter_context(self._holding_row(session))  # no run from here (#1223)
+                if discarded():
+                    return self.get(session_id)
                 if approval.stage == "plan":
                     if not state.plan_hash or state.plan_hash != session.plan.compute_hash():
                         return needs_human("Reviewed plan changed; human review is required.")
@@ -3783,6 +3836,7 @@ class PlanService:
                     state: StageJobState = state,
                     session: PlanSession = session,
                 ) -> None:
+                    refuse_discarded()  # right before the push
                     state.pending_head_sha = sha
                     session.stage_state = asdict(state)
                     self._save(session)
@@ -3793,6 +3847,7 @@ class PlanService:
                     state: StageJobState = state,
                     session: PlanSession = session,
                 ) -> None:
+                    refuse_discarded()  # before the labels and comment
                     state.last_comment_since = at
                     state.pending_published_at = at
                     session.stage_state = asdict(state)
@@ -3816,6 +3871,8 @@ class PlanService:
                     )
                     if isinstance(exc, (StaleSessionError, SessionStoreError)):
                         raise
+                    if discarded():
+                        return self.get(session_id)
                     if not isinstance(exc, ValueError):
                         return self.get(session_id)
                     state.current_stage = "needs_human"
@@ -3876,6 +3933,8 @@ class PlanService:
             )
         except (StaleSessionError, EmitInProgressError, SessionStoreError):
             raise  # nothing was sent: the stored stage stays as it was (#1234)
+        except SessionFinalError:
+            return self.get(session_id)  # discarded: nothing sent, nothing stored
         except Exception as exc:  # noqa: BLE001 - leave an approved handoff retryable
             logger.warning("stage handoff pending for %s (%s)", session_id, type(exc).__name__)
             self._save(session)
@@ -4226,6 +4285,8 @@ class PlanService:
         def on_signed(contract: dict[str, Any]) -> dict[str, Any] | None:
             nonlocal digest
             self._confirm_emit_lease(session_id)
+            # Last look before the POST: a discard may have landed (#1274).
+            _refuse_final(self.get(session_id), "contract emits", _DISCARDED)
             digest = hashlib.sha256(
                 _canonical(
                     {"contract": contract, "base_url": base.rstrip("/"), "project_id": pid}
@@ -4382,6 +4443,7 @@ class PlanService:
         session = self.get(session_id)
         self._refuse_before_bootstrap(session)
         with self._holding_row(session):
+            _refuse_final(session, "access approvals", _DISCARDED)
             block = ((session.contract_result or {}).get("contract") or {}).get("access") or {}
             req = next(
                 (r for r in (block.get("requirements") or []) if r.get("resource") == resource),
