@@ -25,8 +25,11 @@ overkill for the demo workflow this powers).
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import logging
+import re
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -45,6 +48,7 @@ if str(_BACKEND_PATH) not in sys.path:
     sys.path.insert(0, str(_BACKEND_PATH))
 
 from client_errors import InputRejectedError  # noqa: E402  (after sys.path insert)
+from server.config import get_settings  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -143,6 +147,8 @@ def _existing_issue_numbers(project_path: Path) -> set[int]:
 
     Spec dirs follow the pattern ``NNN-gh{ISSUE}-{slug}`` where ISSUE
     is the integer issue/MR/work-item number from the source provider.
+    A task made from an issue (``POST /tasks``) has no such marker; its number
+    is ``metadata.githubIssueNumber`` in ``requirements.json``.
     """
     specs_dir = project_path / ".pfactory" / "specs"
     if not specs_dir.exists():
@@ -151,24 +157,15 @@ def _existing_issue_numbers(project_path: Path) -> set[int]:
     for d in specs_dir.iterdir():
         if not d.is_dir():
             continue
-        # Match "NNN-gh{ISSUE}-..." or "NNN-mr{N}-..." (GitLab/ADO future-proof)
-        name = d.name
-        for prefix in ("-gh", "-mr", "-wi"):  # gh=github, mr=gitlab MR, wi=ado work item
-            if prefix not in name:
-                continue
-            tail = name.split(prefix, 1)[1]
-            digits = ""
-            for ch in tail:
-                if ch.isdigit():
-                    digits += ch
-                else:
-                    break
-            if digits:
-                try:
-                    out.add(int(digits))
-                except ValueError:
-                    pass
-                break
+        # Missed here, an issue already planned that way is paid for twice (#1299).
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+            req = json.loads((d / "requirements.json").read_text())
+            number = req["metadata"]["githubIssueNumber"]
+            if type(number) is int:
+                out.add(number)
+        # Anchored: a slug may hold "-gh2-" too. gh=github, mr=gitlab, wi=ado.
+        if marker := re.match(r"\d+-(?:gh|mr|wi)(\d+)-", d.name):
+            out.add(int(marker[1]))
     return out
 
 
@@ -376,7 +373,12 @@ async def check_new_issues(project_id: str) -> list[dict[str, Any]]:
     provider = _provider_for(project_id)
     cfg = get_config(project_id) or {}
     label_filter = cfg.get("labels") or []
-    filters = IssueFilters(state="open", labels=label_filter)
+    # Lists are newest first and include imported issues, so read past 100 or an
+    # old waiting issue drops out of view (#1299). GitHub only: a poll cannot start
+    # paid work on GitLab, and Azure DevOps fetches items one by one.
+    # shortcut: newest 1000 open issues; page further if a repo outgrows that.
+    limit = 1000 if provider_type == "github" else 100
+    filters = IssueFilters(state="open", labels=label_filter, limit=limit)
     issues = await provider.fetch_issues(filters)
 
     new: list[dict[str, Any]] = []
@@ -395,6 +397,9 @@ async def check_new_issues(project_id: str) -> list[dict[str, Any]]:
                 "provider": provider_type,
             }
         )
+
+    # A list paged by offset repeats an issue when one is opened mid-read (#1299).
+    new = list({i["number"]: i for i in new}.values())
 
     logger.info(
         "[auto_fix] check_new_issues project=%s provider=%s existing=%d new=%d",
@@ -459,9 +464,9 @@ async def start_auto_fix(project_id: str, issue_number: int) -> dict[str, Any]:
     specs_dir = project_path / ".pfactory" / "specs"
     if specs_dir.exists():
         prefix = _issue_prefix_for(provider_type)
-        marker = f"-{prefix}{issue_number}-"
+        marker = rf"\d+-{prefix}{issue_number}-"
         for d in specs_dir.iterdir():
-            if d.is_dir() and marker in d.name:
+            if d.is_dir() and re.match(marker, d.name):
                 spec_id = d.name
                 break
 
@@ -623,7 +628,7 @@ async def _pull_clone_if_any(project_id: str) -> None:
 
 
 async def check_new_and_start_all(project_id: str) -> dict[str, Any]:
-    """Manual-poll convenience: find new issues + start each one.
+    """Manual-poll convenience: find new issues + start the oldest few.
 
     Also advances delegated tasks (#94): for items already in
     ``status="delegated"``, scan the provider for Copilot's resulting PR
@@ -639,14 +644,61 @@ async def check_new_and_start_all(project_id: str) -> dict[str, Any]:
     if not cfg:
         raise InputRejectedError(f"Project {project_id} not found")
 
+    from server.routes.projects import load_projects  # noqa: PLC0415
+
+    # One round per project at a time (#1299): two tabs would list the same
+    # issues and start each of them twice. Closing the file frees the lock.
+    project_path = _project_path(load_projects(), project_id)
+    # Never create the project folder here: a missing clone could then not be cloned again.
+    if not project_path.is_dir():
+        raise InputRejectedError(f"Project {project_id}: its local folder is missing")
+    state_dir = project_path / ".pfactory"
+    state_dir.mkdir(exist_ok=True)
+    with (state_dir / "auto_fix.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            logger.info(
+                "[auto_fix] a poll is already running project=%s",
+                sanitize_log(project_id),
+            )
+            return {
+                "checked": 0,
+                "started": [],
+                "waiting": 0,
+                "errors": [],
+                "delegation": {},
+                "busy": True,  # nothing was listed: waiting=0 says nothing
+            }
+        return await _run_round(project_id, bool(cfg["enabled"]))
+
+
+async def _run_round(project_id: str, enabled: bool) -> dict[str, Any]:
+    """One poll; the caller holds the project's round lock."""
     # Fast-forward portal-managed clones before we look for new issues.
     await _pull_clone_if_any(project_id)
 
-    new_issues = await check_new_issues(project_id)
+    # Off means no new runs, also for a tab that still polls; delegated tasks below still advance.
+    new_issues = await check_new_issues(project_id) if enabled else []
     started: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
 
-    for iss in new_issues:
+    # Every start is a paid run: take the oldest few, the rest wait (#1299).
+    limit = get_settings().AUTO_FIX_MAX_STARTS_PER_ROUND
+    batch = sorted(new_issues, key=lambda i: i["number"])[:limit]
+    waiting = len(new_issues) - len(batch)
+    if waiting:
+        logger.info(
+            "[auto_fix] project=%s: %s new issue(s) wait for a later poll (limit %s)",
+            sanitize_log(project_id),
+            waiting,
+            limit,
+        )
+
+    for iss in batch:
+        # A start can take minutes: switching Auto-Fix off stops the rest of the round.
+        if not (get_config(project_id) or {}).get("enabled"):
+            break
         try:
             result = await start_auto_fix(project_id, iss["number"])
             started.append({**iss, **result})
@@ -680,6 +732,7 @@ async def check_new_and_start_all(project_id: str) -> dict[str, Any]:
     return {
         "checked": len(new_issues),
         "started": started,
+        "waiting": len(new_issues) - len(started) - len(errors),
         "errors": errors,
         "delegation": delegation_summary,
     }
