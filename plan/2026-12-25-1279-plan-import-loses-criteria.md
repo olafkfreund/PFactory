@@ -233,3 +233,7 @@ Revert the commit. No data or schema changes. Plans already imported are not re-
 - agy-plan r1 F2 one-cell DOCX `# ` escaping loses H1 titles and H1 section closers => fixed (apps/backend/plan/ingest/document_loaders.py `_read_body`: a one-cell `# ` line is escaped only when the document has a heading outside its tables; the remaining case is a known limit in the plan)
 - agy-plan r1 F3 `AC#N:` lines in one unstyled cell collapse into one criterion => fixed (apps/backend/plan/ingest/document_loaders.py `_append_row`: a later `AC` id line is its own row, in one-cell and multi-cell rows). The side note on a whole spec in one unstyled cell is rejected as a regression: the old code gave that multi-line cell no inference after line 1 either (read from the code, not run); it is a known limit in the plan
 - agy-plan r1 F4 tier 3 says three BOM read points, step 3 has five => fixed (plan/2026-12-25-1279-plan-import-loses-criteria.md, tiers)
+- agy-diff r1: 3 findings
+- agy-diff r1 F1 the wrapper check takes a code span or a prose line for a fence => fixed (apps/backend/spec_sources.py)
+- agy-diff r1 F2 the second test case does not exercise the wrapper check => fixed (tests/test_plan_import_1279.py)
+- agy-diff r1 F3 a line such as #123 counts as a heading => fixed (apps/backend/plan/ingest/document_loaders.py)
