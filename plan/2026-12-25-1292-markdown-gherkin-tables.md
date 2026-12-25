@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1292
 tiers:
   1: "standard — format detection for Markdown with code blocks, with regression tests"
