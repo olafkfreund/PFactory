@@ -184,6 +184,23 @@ Optional operator secrets (see comments in `charts/pfactory/values.yaml`):
 `claude-remote-credentials` (Remote Control), `pfactory-mcp-credentials`
 (MCP cloud-provider creds), `pfactory-metrics` (scrape bearer token).
 
+### Emitting again
+
+A live emit reuses the epic and child issues this session already created and
+creates only the missing ones. A dry run, or a live emit refused by governance,
+does not change that record.
+
+A session that lost its child numbers to a dry run or a refused emit before #1273
+cannot emit its issues again: a dry run shows an error that names the epic, and a
+live emit is refused with it (a hosted session already `emitted` just returns its
+stored record). Search the repository for `Part of #<epic>` and create by hand
+only a child issue that is missing.
+
+GitHub can hold an issue whose number PFactory never saved: the emit was
+interrupted, a create call failed or timed out after GitHub accepted it, or the
+plan could not be saved. The next emit creates it again, so check the repository
+before emitting after any of these.
+
 ### Running more than one replica
 
 Plan sessions live in the shared Postgres store (`DATABASE_URL`), so every

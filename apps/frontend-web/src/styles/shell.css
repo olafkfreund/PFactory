@@ -524,9 +524,9 @@
   color: var(--f-text-secondary); font-weight: 600;
 }
 .f-strip {
-  display: flex; align-items: center;
-  gap: var(--f-space-2); height: 64px;
-  min-height: 64px; padding: 0 var(--f-space-4);
+  display: flex; flex-wrap: wrap; align-items: center;
+  gap: var(--f-space-2);
+  min-height: 64px; padding: var(--f-space-2) var(--f-space-4);
   flex: none; overflow: visible;
   border-bottom: 1px solid var(--f-border-subtle); background: color-mix(in oklch, var(--f-surface-1) 60%, var(--f-bg));
 }
@@ -675,8 +675,10 @@ button.f-strip__fail:hover {
   border-color: var(--f-danger);
 }
 .f-strip__connector {
-  flex: 0 1 64px;
+  /* Basis 0: the strip wraps only when stages do not fit, not for connector length. */
+  flex: 1 1 0;
   min-width: 16px;
+  max-width: 64px;
   height: 2px;
   border-radius: 2px;
   background: var(--f-border-subtle);
@@ -1501,6 +1503,8 @@ button.f-card__title:hover,
   white-space: normal;
 }
 .f-topbar__status:not([open]) > .f-topbar__status-content { display: none; }
-.f-strip { flex-wrap: wrap; height: auto; padding-block: var(--f-space-2); }
 .f-strip__connector { display: none; }
+/* A stage wider than a phone wraps: the failure pill drops below, then long names break. */
+.f-strip__item { flex: 0 1 auto; flex-wrap: wrap; row-gap: var(--f-space-1); }
+.f-strip__label, .f-strip__service { overflow-wrap: anywhere; }
 }

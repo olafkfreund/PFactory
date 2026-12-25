@@ -22,7 +22,7 @@ interface Props {
 export function PlanEditor({ session, onUpdated }: Props) {
   const { t } = useTranslation('common');
   const store = usePlanStore();
-  const { sessionLoading, error } = store;
+  const { sessionLoading, actionBusy, error } = store;
 
   const [title, setTitle] = useState(session.plan.title);
   const [description, setDescription] = useState(session.plan.description);
@@ -183,7 +183,8 @@ export function PlanEditor({ session, onUpdated }: Props) {
         </Button>
         <Button
           onClick={handleReprocess}
-          disabled={sessionLoading}
+          // The store drops a save while another action runs, so do not offer it.
+          disabled={sessionLoading || actionBusy !== null}
           data-testid="reprocess-btn"
           aria-label={t('planEditor.reprocessAria')}
         >
