@@ -3929,7 +3929,7 @@ class PlanService:
             raise lost
         return result
 
-    def _emit(
+    def _emit(  # noqa: PLR0912, PLR0915 - one guarded emit path
         self,
         session_id: str,
         *,
@@ -3974,6 +3974,19 @@ class PlanService:
         prior = session.emit_result or {}
         existing_epic = session.emitted_issue_number or prior.get("epic_number")
         existing_children = prior.get("child_numbers") or {}
+        # An epic with no record beside it: a dry run before #1273 overwrote it.
+        record_lost = existing_epic is not None and prior.get("epic_number") is None
+        lost = ""
+        if record_lost and session.epic.children:
+            lost = (
+                f"epic #{existing_epic} exists, but this session's record of its child "
+                "issues was lost, so a live emit could create them again. Search "
+                f"{session.emit_repo or repo} for 'Part of #{existing_epic}' and create "
+                "by hand only a child issue that is missing; this session cannot emit "
+                "its issues again."
+            )
+            if not dry_run:
+                raise PlanServiceError(lost)
 
         def _save_progress(epic_number: int, child_numbers: dict[str, int]) -> None:
             # Persist each number as its issue appears, so a kill mid-emit leaves
@@ -3998,7 +4011,15 @@ class PlanService:
             existing_child_numbers=existing_children if not dry_run else None,
             on_progress=None if dry_run else _save_progress,
         )
-        session.emit_result = result.model_dump()
+        if lost:  # a dry run: say so in the preview, before a live emit is tried
+            result.errors.append(lost)
+        record = result.model_dump()
+        if result.epic_number is None:
+            # A dry run or a refusal created nothing: keep what a live emit made
+            # (#1273). Taken from `prior` only, so a lost record stays visible.
+            record["epic_number"] = prior.get("epic_number")
+            record["child_numbers"] = existing_children
+        session.emit_result = record
         # Persist the epic number as soon as it exists — even on a PARTIAL emit
         # (some children failed). This is what makes a retry idempotent: the next
         # emit reuses this epic rather than spawning a duplicate (#119).
