@@ -197,6 +197,21 @@ A live emit reuses the epic and child issues this session already created and
 creates only the missing ones. A dry run, or a live emit refused by governance,
 does not change that record.
 
+What was created is only reused for the same plan and the same repository
+(#1296). A live emit is refused, and a dry run shows the same error, when:
+
+- the session already created issues in another repository. Emit to that
+  repository, or discard the session and submit the plan again. A session that
+  is already `emitted` cannot be discarded: submit the plan as a new session.
+- the plan was edited or processed again and now gives a different epic or child
+  issues. Close the issues the earlier version created, discard the session,
+  then submit the plan again.
+
+A hosted session already `emitted` still just returns its stored record, for the
+same repository. An older spelling of it (a URL, `.git`) counts as the same. A
+session stored before #1296 has no note of the plan version: the repository is
+checked, and the issues are taken to belong to the current plan.
+
 A session that lost its child numbers to a dry run or a refused emit before #1273
 cannot emit its issues again: a dry run shows an error that names the epic, and a
 live emit is refused with it (a hosted session already `emitted` just returns its

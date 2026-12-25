@@ -955,6 +955,60 @@ class SessionFinalError(PlanServiceError):
     """The session is emitted or discarded and the action would change it (#1274)."""
 
 
+def _plan_hash(epic: EpicPlan) -> str:
+    """Names the issues an emit creates from ``epic``, to tell plan versions apart (#1296)."""
+    text = [epic.epic_title, epic.epic_body] + [
+        [c.key, c.title, c.body, c.acceptance_criteria] for c in epic.children
+    ]
+    return hashlib.sha256(json.dumps(text).encode()).hexdigest()
+
+
+def _other_repo(stored: str | None, repo: str) -> bool:
+    """Whether ``repo`` is not the ``stored`` one (#1296).
+
+    Older emits stored the caller's spelling: a URL, ``github.com/o/n`` or ``.git``.
+    A record with no repository (None or empty) matches any.
+    """
+
+    def key(value: str) -> str:
+        text = value.strip().casefold().removeprefix("github:")
+        # A URL may carry a port; "host:owner/name" is the SSH short form.
+        sep = r"^([^/:]+):\d+/" if "://" in text else r"^([^/:]+):"
+        text = re.sub(r"^(?:[a-z+]+://)?(?:[^/@]*@)?", "", text)
+        text = re.sub(sep, r"\1/", text)
+        text = re.sub(r"^(?:www\.)?github\.com/", "", text)
+        return text.rstrip("/").removesuffix(".git")
+
+    return stored is not None and stored != "" and key(stored) != key(repo)
+
+
+def _stale_reuse(session: PlanSession, plan_hash: str, repo: str) -> str:
+    """Why the issues this session already created cannot be reused, or "" (#1296).
+
+    Child keys (C1, C2...) repeat between plans. A record from before #1296 has no
+    hash and is taken to be this plan's.
+    """
+    epic = f"epic #{session.emitted_issue_number or (session.emit_result or {}).get('epic_number')}"
+    if _other_repo(session.emit_repo, repo):
+        # An emitted session cannot be discarded (#1274).
+        again = (
+            "submit the plan as a new session"
+            if session.status == "emitted"
+            else "discard this session and submit the plan again"
+        )
+        return (
+            f"{epic} was already created in {session.emit_repo}; this session cannot emit "
+            f"to {repo}. Emit to {session.emit_repo}, or {again}."
+        )
+    if (session.emit_result or {}).get("plan_hash") not in (None, plan_hash):
+        return (
+            f"{epic} in {session.emit_repo or repo} and its child issues were created from "
+            "an earlier version of this plan. Close them there, discard this session and "
+            "submit the plan again."
+        )
+    return ""
+
+
 def _refuse_final(
     session: PlanSession, what: str, statuses: frozenset[str] = _FINAL_STATUSES
 ) -> None:
@@ -3406,6 +3460,8 @@ class PlanService:
                     and self._session_store is not None
                     and current.status == "emitted"
                     and current.emitted_issue_number is not None
+                    # Another repository goes on to _emit, which refuses it (#1296).
+                    and not _other_repo(current.emit_repo, kwargs["repo"])
                 ):
                     return current
                 return self._emit(session_id, **kwargs)
@@ -4063,14 +4119,18 @@ class PlanService:
             if not dry_run:
                 raise PlanServiceError(lost)
 
+        plan_hash = _plan_hash(session.epic)
+        stale = "" if existing_epic is None else _stale_reuse(session, plan_hash, repo)
+        if stale and not dry_run:
+            raise PlanServiceError(stale)
+
         def _save_progress(epic_number: int, child_numbers: dict[str, int]) -> None:
             # Persist each number as its issue appears, so a kill mid-emit leaves
             # the #119 resume path something to resume from (#725).
             session.emitted_issue_number = epic_number
             session.emit_repo = repo
-            session.emit_result = EmitResult(
-                dry_run=False, epic_number=epic_number, child_numbers=child_numbers
-            ).model_dump()
+            made = EmitResult(dry_run=False, epic_number=epic_number, child_numbers=child_numbers)
+            session.emit_result = {**made.model_dump(), "plan_hash": plan_hash}
             self._save(session, strict=False)  # the next write carries every number
 
         result = emit_to_github(
@@ -4086,14 +4146,15 @@ class PlanService:
             existing_child_numbers=existing_children if not dry_run else None,
             on_progress=None if dry_run else _save_progress,
         )
-        if lost:  # a dry run: say so in the preview, before a live emit is tried
-            result.errors.append(lost)
-        record = result.model_dump()
+        # A dry run: say so in the preview, before a live emit is tried.
+        result.errors.extend(e for e in (lost, stale) if e)
+        record = {**result.model_dump(), "plan_hash": plan_hash}
         if result.epic_number is None:
             # A dry run or a refusal created nothing: keep what a live emit made
             # (#1273). Taken from `prior` only, so a lost record stays visible.
             record["epic_number"] = prior.get("epic_number")
             record["child_numbers"] = existing_children
+            record["plan_hash"] = prior.get("plan_hash")
         session.emit_result = record
         # Persist the epic number as soon as it exists — even on a PARTIAL emit
         # (some children failed). This is what makes a retry idempotent: the next
