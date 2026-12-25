@@ -114,8 +114,7 @@ def test_cors_origins_from_env_take_both_documented_forms(tmp_path: Path, raw: s
         [
             sys.executable,
             "-c",
-            "import json; from server.config import Settings; "
-            "print(json.dumps(Settings().CORS_ORIGINS))",
+            "import json\nfrom server.config import Settings\nprint(json.dumps(Settings().CORS_ORIGINS))",
         ],
         cwd=tmp_path,
         env={
