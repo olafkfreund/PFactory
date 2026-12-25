@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1295
 tiers:
   1: "standard — a small change in error flow in the plan store and its callers, with page regression tests"
