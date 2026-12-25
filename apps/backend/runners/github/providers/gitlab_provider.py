@@ -39,6 +39,9 @@ logger = logging.getLogger(__name__)
 _COMMENT_PAGE_SIZE = 100
 _COMMENT_MAX_PAGES = 20
 
+# The same per-page cap applies to the issue and merge request lists.
+_LIST_PAGE_SIZE = 100
+
 
 @dataclass
 class GitLabProvider(FanoutCommentsMixin):
@@ -163,40 +166,28 @@ class GitLabProvider(FanoutCommentsMixin):
     async def fetch_prs(self, filters: PRFilters | None = None) -> list[PRData]:
         """Fetch merge requests list with optional filters."""
         filters = filters or PRFilters()
-        params: dict[str, Any] = {"per_page": filters.limit}
+        params: dict[str, Any] = {}
 
         if filters.state == "open":
             params["state"] = "opened"
         elif filters.state in ("closed", "merged"):
             params["state"] = filters.state
 
+        # Filtered by GitLab, so the limit counts matching rows only.
+        if filters.labels:
+            params["labels"] = ",".join(filters.labels)
+        if filters.base_branch:
+            params["target_branch"] = filters.base_branch
+        if filters.head_branch:
+            params["source_branch"] = filters.head_branch
+
         async with self._client() as client:
-            resp = await client.get(
-                f"/api/v4/projects/{self._project_id}/merge_requests", params=params
+            mr_list = await self._list_up_to(
+                client, "merge_requests", params, filters.limit
             )
-            resp.raise_for_status()
-            mr_list = resp.json()
 
             results = []
             for mr in mr_list:
-                # Apply labels filter
-                if filters.labels:
-                    mr_labels = mr.get("labels") or []
-                    if not all(label in mr_labels for label in filters.labels):
-                        continue
-
-                # Apply branch filter
-                if (
-                    filters.base_branch
-                    and mr.get("target_branch") != filters.base_branch
-                ):
-                    continue
-                if (
-                    filters.head_branch
-                    and mr.get("source_branch") != filters.head_branch
-                ):
-                    continue
-
                 # Fetch full MR details (including diffs) for conformance
                 try:
                     full_pr = await self.fetch_pr(mr["iid"])
@@ -368,30 +359,54 @@ class GitLabProvider(FanoutCommentsMixin):
     ) -> list[IssueData]:
         """Fetch issues with optional filters."""
         filters = filters or IssueFilters()
-        params: dict[str, Any] = {"per_page": filters.limit}
+        params: dict[str, Any] = {}
 
         if filters.state == "open":
             params["state"] = "opened"
         elif filters.state == "closed":
             params["state"] = "closed"
 
+        # Filtered by GitLab, so the limit counts matching issues only.
+        if filters.labels:
+            params["labels"] = ",".join(filters.labels)
+
         async with self._client() as client:
+            issues = await self._list_up_to(client, "issues", params, filters.limit)
+        return [self._parse_issue_data(issue) for issue in issues]
+
+    async def _list_up_to(
+        self,
+        client: httpx.AsyncClient,
+        resource: str,
+        params: dict[str, Any],
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        """Read up to ``limit`` rows of a project list, following ``x-next-page``.
+
+        Reads one row past the limit where there is one, so a cut is logged.
+        Rows are keyed by ``iid``: a new item shifts the pages and repeats a row.
+        """
+        if limit <= 0:
+            return []
+        rows: dict[int, dict[str, Any]] = {}
+        page: str | None = "1"
+        while page and len(rows) <= limit:
             resp = await client.get(
-                f"/api/v4/projects/{self._project_id}/issues", params=params
+                f"/api/v4/projects/{self._project_id}/{resource}",
+                params={**params, "per_page": _LIST_PAGE_SIZE, "page": page},
             )
             resp.raise_for_status()
-            issues_list = resp.json()
-
-            results = []
-            for issue in issues_list:
-                # Labels filter
-                if filters.labels:
-                    issue_labels = issue.get("labels") or []
-                    if not all(label in issue_labels for label in filters.labels):
-                        continue
-
-                results.append(self._parse_issue_data(issue))
-            return results
+            seen = len(rows)
+            rows.update((row["iid"], row) for row in resp.json())
+            # A page with nothing new ends the read: a repeating server must not loop.
+            page = resp.headers.get("x-next-page") if len(rows) > seen else None
+        if len(rows) > limit:
+            logger.warning(
+                "GitLab %s list cut at limit=%d; more match the filters",
+                resource,
+                limit,
+            )
+        return list(rows.values())[:limit]
 
     async def create_issue(
         self,
