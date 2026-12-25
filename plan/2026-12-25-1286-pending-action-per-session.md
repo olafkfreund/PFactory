@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1286
 spec: spec/2026-12-25-1286-pending-action-per-session.md
 tiers:
