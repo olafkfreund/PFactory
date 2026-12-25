@@ -86,7 +86,7 @@ def test_policy_reads_base_clone_only(monkeypatch, tmp_path: Path):
     (base / "CODEOWNERS").write_text("/intent/ @old\n/intent/*.md @bob\n")
 
     @contextmanager
-    def fake_clone(repo, ref):
+    def fake_clone(repo, ref, **_):
         assert (repo, ref) == ("org/repo", "dev")
         yield CloneResult(ok=True, path=base, commit="a" * 40)
 
@@ -116,7 +116,7 @@ def test_policy_rejects_symlinked_codeowners_and_nonstring_lanes(monkeypatch, tm
     (base / "CODEOWNERS").symlink_to(tmp_path / "other")
 
     @contextmanager
-    def fake_clone(_repo, _ref):
+    def fake_clone(_repo, _ref, **_):
         yield CloneResult(ok=True, path=base, commit="a" * 40)
 
     monkeypatch.setattr("plan.stage_policy.clone_for_recon", fake_clone)
@@ -199,6 +199,62 @@ async def test_bound_approval_gitlab_exact_member_lookup_and_fallback():
     comment = Comment("1", "alice", "/approve intent", now, {"author": {"id": 7}})
     assert await verify_bound_approval(state, policy, comment, provider, "abc", now)
     assert provider.endpoints == ["/api/v4/projects/org%2Frepo/members/all/7"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("owners", "role", "accepted"),
+    [
+        ({}, "write", True),
+        ({}, "admin", True),
+        ({}, "read", False),
+        ({}, "none", False),
+        ({"intent": ("@alice",)}, "read", True),
+        ({"intent": ("@alice",)}, "none", False),
+        ({"intent": ("@bob",)}, "admin", False),
+    ],
+)
+async def test_gitlab_approval_needs_a_current_member(owners, role, accepted):
+    """The fake lists access level 30, as GitLab does for an expired member (#1265)."""
+    now = datetime.now(UTC)
+    state = StageJobState(
+        "tenant", "gitlab", "org/repo", 1, artifact_slug="slug", pr_number=2, head_sha="abc"
+    )
+    policy = StagePolicy("base", ("intent",), owners, ())
+    comment = Comment("1", "alice", "/approve intent", now, {"author": {"id": 7}})
+    provider = Provider(permission=role)
+    approval = await verify_bound_approval(state, policy, comment, provider, "abc", now)
+    assert (approval is not None) is accepted
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owners", [{}, {"intent": ("@alice",)}])
+async def test_a_failed_gitlab_role_lookup_accepts_nothing(owners):
+    class Refusing(Provider):
+        async def check_permissions(self, _username):
+            raise OSError("down")
+
+    now = datetime.now(UTC)
+    state = StageJobState(
+        "tenant", "gitlab", "org/repo", 1, artifact_slug="slug", pr_number=2, head_sha="abc"
+    )
+    policy = StagePolicy("base", ("intent",), owners, ())
+    comment = Comment("1", "alice", "/approve intent", now, {"author": {"id": 7}})
+    assert await verify_bound_approval(state, policy, comment, Refusing(), "abc", now) is None
+    assert "1" in state.consumed_comment_ids
+
+
+@pytest.mark.asyncio
+async def test_a_named_github_approver_needs_no_role_lookup():
+    now = datetime.now(UTC)
+    state = StageJobState(
+        "tenant", "github", "org/repo", 1, artifact_slug="slug", pr_number=2, head_sha="abc"
+    )
+    policy = StagePolicy("base", ("intent",), {"intent": ("@alice",)}, ())
+    provider = Provider()
+    provider.check_permissions = None  # calling it would fail and reject
+    comment = Comment("1", "alice", "/approve intent", now, {"user": {"id": 7}})
+    assert await verify_bound_approval(state, policy, comment, provider, "abc", now)
 
 
 @pytest.mark.asyncio
@@ -522,7 +578,7 @@ async def test_bootstrap_reconciles_existing_exact_branch_and_pr(monkeypatch, tm
     )
 
     @contextmanager
-    def fake_clone(_repo, ref):
+    def fake_clone(_repo, ref, **_):
         assert ref == "factory/1096-fix"
         yield CloneResult(ok=True, path=tmp_path, commit="expected-sha")
 
@@ -550,6 +606,104 @@ async def test_bootstrap_reconciles_existing_exact_branch_and_pr(monkeypatch, tm
     )
     assert (result.pr_number, result.head_sha, result.stage_status) == (77, "expected-sha", "draft")
     assert not provider.created_prs
+
+
+def _stale_intent(monkeypatch, tmp_path, *, commit="abcdef1234567890", branch="factory/1096-fix"):
+    """A ``bootstrap_pending`` state whose pushed branch holds the old text."""
+    (tmp_path / "intent").mkdir()
+    (tmp_path / "intent" / "slug.md").write_text("old text\n")
+    remote = {branch: CloneResult(ok=True, path=tmp_path, commit=commit)}
+
+    @contextmanager
+    def fake_clone(_repo, ref, **_):
+        yield remote.get(ref, CloneResult(ok=False, path=None, commit=None))
+
+    monkeypatch.setattr("plan.stage_machine.clone_for_recon", fake_clone)
+    state = StageJobState(
+        "tenant",
+        "gitlab",
+        "org/repo",
+        1096,
+        base_ref="dev",
+        source_branch=branch,
+        artifact_slug="slug",
+        stage_status="bootstrap_pending",
+        pending_head_sha="abcdef1234567890",
+    )
+    return state, remote
+
+
+def _setup(state, provider, git, **kwargs):
+    return bootstrap_intent_pr(
+        state,
+        provider,
+        "Fix",
+        title="Fix",
+        intent_markdown="changed text\n",
+        git_runner=git,
+        **kwargs,
+    )
+
+
+def _pushes(git):
+    return [cmd for cmd in git.commands if cmd[0] == "push"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("branch", ["factory/1096-fix", "factory/1096-fix-11111111"])
+async def test_bootstrap_uses_a_new_branch_when_the_text_changed(monkeypatch, tmp_path, branch):
+    state, _ = _stale_intent(monkeypatch, tmp_path, branch=branch)
+    git = FakeGitWorkspace()
+    result = await _setup(state, StageProviderFake(), git)
+    assert result.source_branch == "factory/1096-fix-abcdef12"
+    assert _pushes(git) == [["push", "-u", "origin", "factory/1096-fix-abcdef12"]]
+    assert result.pr_number
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_refuses_a_foreign_commit_with_old_text(monkeypatch, tmp_path):
+    state, _ = _stale_intent(monkeypatch, tmp_path, commit="someone-else")
+    git = FakeGitWorkspace()
+    with pytest.raises(ValueError, match="not the pending commit"):
+        await _setup(state, StageProviderFake(), git)
+    assert not git.commands
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_retry_reuses_the_new_branch(monkeypatch, tmp_path):
+    state, remote = _stale_intent(monkeypatch, tmp_path)
+    git = FakeGitWorkspace()
+
+    class FlakyProvider(StageProviderFake):
+        failed = False
+
+        async def create_pr(self, *args, **kwargs):
+            if not self.failed:
+                self.failed = True
+                raise RuntimeError("PR API down")
+            return await super().create_pr(*args, **kwargs)
+
+        async def fetch_prs(self, _filters):
+            return []
+
+    saved = []
+
+    def remember(sha):  # the service saves the whole state here
+        saved.append(state.source_branch)
+        state.pending_head_sha = sha
+
+    provider = FlakyProvider()
+    with pytest.raises(RuntimeError, match="PR API down"):
+        await _setup(state, provider, git, before_push=remember)
+    assert saved == ["factory/1096-fix-abcdef12"]
+    (tmp_path / "intent" / "slug.md").write_text("changed text\n")
+    remote["factory/1096-fix-abcdef12"] = CloneResult(
+        ok=True, path=tmp_path, commit=state.pending_head_sha
+    )
+    result = await _setup(state, provider, git, before_push=remember)
+    assert result.source_branch == "factory/1096-fix-abcdef12"
+    assert result.pr_number
+    assert len(_pushes(git)) == 1
 
 
 @pytest.mark.asyncio
@@ -940,7 +1094,7 @@ def test_spec_approval_reprocesses_exact_reviewed_spec(monkeypatch, tmp_path):
     )
 
     @contextmanager
-    def fake_clone(_repo, ref):
+    def fake_clone(_repo, ref, **_):
         assert ref == "factory/1096-fix"
         yield CloneResult(ok=True, path=tmp_path, commit="spec-sha")
 

@@ -15,7 +15,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import cast
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse
@@ -82,8 +82,8 @@ from .websockets import (
 # level until v3.0.1). Module-level setup_logging() was an import-
 # side-effect that clobbered pytest's caplog handler whenever this
 # module was imported during a test session, breaking ~7 unrelated
-# stdlib-logging tests. Moving the call inside the factory means
-# importing this module is a pure operation.
+# stdlib-logging tests. Importing is still not side-effect free:
+# ``app = create_app()`` below runs at import, logging setup included.
 logger = logging.getLogger(__name__)
 
 
@@ -541,6 +541,14 @@ def create_app() -> FastAPI:
     app.include_router(plan_intake_routes.router)
     app.include_router(plan_pipeline_routes.router)
     app.include_router(plan_meta_routes.router)
+
+    from plan.service import SessionStoreError  # noqa: PLC0415
+
+    @app.exception_handler(SessionStoreError)
+    async def _session_store_failed(_request: Request, exc: SessionStoreError) -> JSONResponse:
+        # #1246: the plan was not saved; no route turns this into a 4xx.
+        return JSONResponse(status_code=503, content={"detail": exc.client_message})
+
     # Inbound RFC-0001 completion events from AIFactory/TFactory (#65 child 9).
     app.include_router(contract_events_routes.router)
 

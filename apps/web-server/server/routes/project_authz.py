@@ -5,7 +5,7 @@ from __future__ import annotations
 import contextlib
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Annotated, Any
 from urllib.parse import urlsplit
 
@@ -86,6 +86,8 @@ class ProjectAccess:
     org_id: str | None
     role: str
     user_id: str
+    # #1224: a visible registry record that is not a `plan-session` one matched the repo.
+    configured: bool = False
 
 
 def scope_role_ceiling(principal: dict[str, Any]) -> str | None:
@@ -307,7 +309,15 @@ async def require_repo_project_role(  # noqa: PLR0913 - provider is part of repo
     visible = await visible_project_ids(principal, db)
     for pid in matches:
         if pid in visible:
-            return await require_project_role(principal, pid, min_role, db=db)
+            access = await require_project_role(principal, pid, min_role, db=db)
+            # `plan-session` records are made from typed input (ensure_tracked_project).
+            # Only the authorised project's org counts: that is where `min_role` was checked.
+            org = projects[pid].get("org_id")
+            configured = any(
+                projects[p].get("org_id") == org and projects[p].get("source") != "plan-session"
+                for p in matches
+            )
+            return replace(access, configured=configured)
     if matches:
         await _audit_denial(
             audit_service.ACTION_AUTHZ_DENIED,

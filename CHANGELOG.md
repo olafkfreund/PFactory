@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+## 0.9.13 — a plan is discarded only in the state you saw (2026-12-25)
+
+- Discard takes an optional `expected_status`. A session in another status is kept and the answer is 409 with `code: status_mismatch`, so an approval made after the caller read the session is not undone. Without the field nothing changes. The stale-ingest sweep now sends it, so a session approved during a sweep is kept (#1271).
+- GitLab: an `/approve` comment counts only from a current member. Before, a blocked, unconfirmed or expired member whom GitLab still lists could approve a stage (#1265).
+- GitLab: a person's access is read from the exact user name and that user's own membership. Before, it came from the first hit of a search, which could be somebody else. Inactive, expired and unclear memberships count as no access (#1264).
+- The image build stops when the rmux download, its checksum or its unpacking fails, and it tries the download again after a temporary refusal. Before, a wrong checksum printed an error and the archive was installed anyway (#1260).
+- **plan API (#1258):** a slow plan store no longer stops the whole replica. Approve, reject, discard, re-gate, edit, delete, ingest and the plan reads now run the store call in a worker thread. Within a replica, actions on one plan still run one at a time.
+- A repository clone, fetch or pull no longer opens the desktop's password window: the askpass program from the environment or from git's `core.askPass` is not started. SSH key passphrases are no longer asked in a window either; load the key into `ssh-agent`. A configured git credential helper still runs (#1259).
+- An action that holds a plan (waive, approve, emit and the like) no longer takes one of the `PFACTORY_MAX_CONCURRENT_PLANS` slots; a waive, re-gate or access approval refused before the first stage setup names that setup and says to retry only when the stage poller will run it; the waive and access approval routes run off the event loop (#1237).
+- A plan change the shared session store did not take now answers 503 instead of success. An emit or handoff still finishes, and the error names the issues, PR or task it created (#1246).
+- Issue staging reads the base-branch policy and its own intent branch without checking out the whole repository, so a large repository no longer blocks setup; a setup that still cannot go on logs why (#1250).
+- Plan session rows and completion events now carry `repo`, the target repository, when it matches a configured project, and null otherwise (#1224).
+- An edited plan whose old intent branch was already pushed is published on a new branch; the old branch is left in place (#1245).
+- Removed the unused `plan.agent_api.plan_process`, which ran a plan without holding its row (#1244).
+
 ## 0.9.12 — a replaced run writes nothing (2026-12-23)
 
 - **A run that another run replaced no longer writes the plan (#1238).** Its save is refused, and its setup opens no pull request.

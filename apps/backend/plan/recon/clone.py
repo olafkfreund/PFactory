@@ -30,7 +30,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -135,6 +135,9 @@ def _hardened_env(home: str, token: str = "") -> dict[str, str]:
     out of the child's argv (PFactory#615).
     """
     env = dict(os.environ)
+    env.pop("SSH_ASKPASS", None)
+    # Empty, not dropped: git then skips core.askPass from any config file too (#1259).
+    env["GIT_ASKPASS"] = ""
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["GIT_TERMINAL_PROMPT"] = "0"  # never block on a credential prompt
     env["GIT_ALLOW_PROTOCOL"] = "https"  # no file://, ext::, ssh shell-outs
@@ -182,13 +185,33 @@ def _within_limits(root: Path) -> str | None:
     return None
 
 
+def _sparse_patterns(paths: Sequence[str]) -> list[str]:
+    """Sparse-checkout patterns for ``paths``, keeping a symlinked ancestor visible."""
+    patterns: list[str] = []
+    for path in paths:
+        parts = path.split("/")
+        for depth in range(1, len(parts)):
+            parent = "/".join(parts[:depth])
+            if f"/{parent}" not in patterns:
+                # The entry itself (so a symlink is seen and refused), none of its files.
+                patterns += [f"/{parent}", f"!/{parent}/*"]
+        patterns.append(f"/{path}")
+    return patterns
+
+
 @contextlib.contextmanager
-def clone_for_recon(repo: str, base_ref: str | None = None) -> Iterator[CloneResult]:
+def clone_for_recon(
+    repo: str, base_ref: str | None = None, *, only: Sequence[str] = ()
+) -> Iterator[CloneResult]:
     """Context manager yielding a read-only checkout of ``repo`` at ``base_ref``.
 
     Shallow, single-branch, blobless-history clone (only the working tree we
     parse). The temp dir is always removed on exit. Never raises — failures are
     reported on the yielded :class:`CloneResult`.
+
+    ``only`` checks out just those files (those that exist), so a large
+    repository can be asked what a few files hold (#1250). The limits apply to
+    what is checked out.
 
     Usage::
 
@@ -208,11 +231,24 @@ def clone_for_recon(repo: str, base_ref: str | None = None) -> Iterator[CloneRes
     env = _hardened_env(home=tmp, token=_recon_token() if url.startswith(_CRED_PREFIX) else "")
     try:
         args = ["clone", "--depth", "1", "--single-branch", "--filter=blob:none"]
+        if only:
+            args.append("--no-checkout")
         if base_ref:
             args += ["--branch", base_ref]
         args += [url, str(work)]
         try:
             _run_git(args, cwd=tmp, env=env)
+            if only:
+                patterns = _sparse_patterns(only)
+                _run_git(["sparse-checkout", "set", "--no-cone", *patterns], cwd=str(work), env=env)
+                _run_git(["checkout"], cwd=str(work), env=env)
+                # A file the branch has but the checkout lacks must not read as absent.
+                listed = _run_git(
+                    ["ls-tree", "--name-only", "HEAD", "--", *only], cwd=str(work), env=env
+                ).stdout.splitlines()
+                if not all(os.path.lexists(work / name) for name in listed):
+                    yield CloneResult(ok=False, error="clone is missing a requested file")
+                    return
         except subprocess.TimeoutExpired:
             yield CloneResult(ok=False, error="clone timed out")
             return

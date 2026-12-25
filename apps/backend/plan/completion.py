@@ -152,6 +152,8 @@ def build_completion_event(session: PlanSession, *, now: str | None = None) -> d
         "correlation_key": session.correlation_key or correlation_key_for(session),
         "service": SERVICE_NAME,
         "task_id": session.session_id,
+        # #1224: null unless the repo matched a configured project.
+        "repo": session.target_repo,
         "status": status,
         "phase": _PHASE_BY_STATUS.get(status, status),
         "updated_at": now or _now_iso(),

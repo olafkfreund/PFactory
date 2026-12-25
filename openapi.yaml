@@ -183,6 +183,43 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/PlanSession' }
 
+  /api/plan/sessions/{session_id}/discard:
+    post:
+      tags: [Plan Pipeline]
+      summary: Abandon the session
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [actor, reason]
+              additionalProperties: false
+              properties:
+                actor: { type: string }
+                reason: { type: string }
+                expected_status:
+                  type: string
+                  nullable: true
+                  description: >-
+                    Discard only a session that still has this status. An
+                    already discarded session stays a 200 no-op.
+                  enum: [ingested, processing, reviewing, processed, failed, needs_human, approved, rejected, discarded, emitted]
+      responses:
+        '200':
+          description: The session is discarded.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PlanSession' }
+        '409':
+          description: >-
+            With expected_status and another status, `detail` is an object
+            {code: status_mismatch, message, status, expected_status}. When the
+            session is held by a run or an emit, or changed meanwhile, `detail`
+            is a string; retry.
+
   /api/plan/sessions/{session_id}/emit:
     post:
       tags: [Plan Pipeline]
@@ -372,6 +409,12 @@ components:
           type: array
           items: { type: object }
           description: Decomposed epics + child issues.
+        repo:
+          type: string
+          nullable: true
+          description: >-
+            Target repository (owner/name, or provider:path off GitHub) that matched a
+            configured project of the authorized organization at intake; null otherwise (#1224).
 
     EmitResult:
       type: object

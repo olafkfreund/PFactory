@@ -29,6 +29,7 @@ from plan.stage_policy import (
     BoundApproval,
     StageJobState,
     StagePolicy,
+    StageSetupError,
     load_stage_policy,
     parse_approval,
     provider_user_id,
@@ -484,65 +485,81 @@ async def bootstrap_intent_pr(  # noqa: PLR0912, PLR0913, PLR0915 - staged git a
     )
     run_git = git_runner or _run_git
     if state.stage_status == "bootstrap_pending":
-        with clone_for_recon(state.repo, source_branch) as existing:
+        # Only our own file: the lookup must not depend on the repository's size (#1250).
+        intent_file = f"intent/{artifact_slug}.md"
+        with clone_for_recon(state.repo, source_branch, only=(intent_file,)) as existing:
             if existing.ok and existing.path is not None and existing.commit:
                 if existing.commit != state.pending_head_sha:
-                    raise ValueError("existing stage branch is not the pending commit")
-                prior = _read_stage_file(existing.path, "intent", artifact_slug)
-                if prior != markdown:
-                    raise ValueError("existing stage branch does not contain the expected intent")
-                prs = await provider.fetch_prs(
-                    PRFilters(state="open", base_branch=base_ref, head_branch=source_branch)
-                )
-                if len(prs) > 1:
-                    raise ValueError("multiple stage PRs exist for the branch")
-                if prs:
-                    pr_number, pr_url = prs[0].number, prs[0].url
+                    raise StageSetupError(
+                        f"existing stage branch is not the pending commit: check what "
+                        f"{source_branch} holds, then delete or rename it"
+                    )
+                if _read_stage_file(existing.path, "intent", artifact_slug) != markdown:
+                    # The text changed after our push: publish on a new branch and leave
+                    # the old one (#1245). Named from the old commit, so it never grows.
+                    source_branch = assert_safe_git_ref(
+                        f"factory/{state.issue_number}-{short_slug}-{existing.commit[:8]}",
+                        "source_branch",
+                    )
+                    state.source_branch = source_branch
                 else:
-                    if before_push:  # saves under the run's grant: a replaced one stops here
-                        before_push(existing.commit)
-                    with tempfile.TemporaryDirectory(prefix="pfactory-stage-") as recovery_tmp:
-                        url = _git_url(state.repo)
-                        env = _hardened_env(
-                            home=recovery_tmp,
-                            token=_recon_token() if url.startswith(_CRED_PREFIX) else "",
-                        )
-                        pr_number, pr_url = await _open_draft_pr(
-                            state=state,
-                            provider=provider,
-                            base_ref=base_ref,
-                            source_branch=source_branch,
-                            title=f"feat(#{state.issue_number}): {resolved_title}",
-                            body=f"Staged artifact workflow for #{state.issue_number}.",
-                            cwd=recovery_tmp,
-                            env=env,
-                            gh_runner=gh_runner,
-                        )
-                state.base_ref = base_ref
-                state.source_branch = source_branch
-                state.artifact_slug = artifact_slug
-                state.pr_number = pr_number
-                state.pr_url = pr_url
-                state.current_stage = "intent"
-                state.stage_status = "draft"
-                state.head_sha = existing.commit
-                state.pending_head_sha = None
-                state.last_comment_since = state.pending_published_at or (
-                    prs[0].created_at.isoformat() if prs else datetime.now(UTC).isoformat()
-                )
-                state.pending_published_at = None
-                await sync_stage_label(provider, state.issue_number, "intent")
-                return state
+                    prs = await provider.fetch_prs(
+                        PRFilters(state="open", base_branch=base_ref, head_branch=source_branch)
+                    )
+                    if len(prs) > 1:
+                        raise ValueError("multiple stage PRs exist for the branch")
+                    if prs:
+                        pr_number, pr_url = prs[0].number, prs[0].url
+                    else:
+                        if before_push:  # saves under the run's grant: a replaced one stops here
+                            before_push(existing.commit)
+                        with tempfile.TemporaryDirectory(prefix="pfactory-stage-") as recovery_tmp:
+                            url = _git_url(state.repo)
+                            env = _hardened_env(
+                                home=recovery_tmp,
+                                token=_recon_token() if url.startswith(_CRED_PREFIX) else "",
+                            )
+                            pr_number, pr_url = await _open_draft_pr(
+                                state=state,
+                                provider=provider,
+                                base_ref=base_ref,
+                                source_branch=source_branch,
+                                title=f"feat(#{state.issue_number}): {resolved_title}",
+                                body=f"Staged artifact workflow for #{state.issue_number}.",
+                                cwd=recovery_tmp,
+                                env=env,
+                                gh_runner=gh_runner,
+                            )
+                    state.base_ref = base_ref
+                    state.source_branch = source_branch
+                    state.artifact_slug = artifact_slug
+                    state.pr_number = pr_number
+                    state.pr_url = pr_url
+                    state.current_stage = "intent"
+                    state.stage_status = "draft"
+                    state.head_sha = existing.commit
+                    state.pending_head_sha = None
+                    state.last_comment_since = state.pending_published_at or (
+                        prs[0].created_at.isoformat() if prs else datetime.now(UTC).isoformat()
+                    )
+                    state.pending_published_at = None
+                    await sync_stage_label(provider, state.issue_number, "intent")
+                    return state
     tmp = tempfile.mkdtemp(prefix="pfactory-stage-")
     work = Path(tmp) / "repo"
     url = _git_url(state.repo)
     env = _hardened_env(home=tmp, token=_recon_token() if url.startswith(_CRED_PREFIX) else "")
     try:
-        run_git(
-            ["clone", "--depth", "1", "--single-branch", "--branch", base_ref, url, str(work)],
-            cwd=tmp,
-            env=env,
-        )
+        try:
+            run_git(
+                ["clone", "--depth", "1", "--single-branch", "--branch", base_ref, url, str(work)],
+                cwd=tmp,
+                env=env,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise StageSetupError(
+                "base branch clone timed out; the repository may be too large for staged setup"
+            ) from exc
         base_sha = (
             run_git(["rev-parse", "HEAD"], cwd=str(work), env=env).stdout.strip() or state.base_sha
         )
@@ -565,7 +582,15 @@ async def bootstrap_intent_pr(  # noqa: PLR0912, PLR0913, PLR0915 - staged git a
         head_sha = run_git(["rev-parse", "HEAD"], cwd=str(work), env=env).stdout.strip()
         if before_push is not None:
             before_push(head_sha)
-        run_git(["push", "-u", "origin", source_branch], cwd=str(work), env=env)
+        try:
+            run_git(["push", "-u", "origin", source_branch], cwd=str(work), env=env)
+        except subprocess.CalledProcessError as exc:
+            # Never forced. Git's own text is remote-controlled, so it is not repeated.
+            raise StageSetupError(
+                f"push of {source_branch} was refused and will be retried; if it keeps failing, "
+                "check the token may push, and check what the branch holds before you "
+                "delete or rename it"
+            ) from exc
         published_at = datetime.now(UTC).isoformat()
         if after_push is not None:
             after_push(published_at)

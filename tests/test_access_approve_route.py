@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import sys
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -44,7 +45,7 @@ def test_route_delegates_to_service(monkeypatch):
 
     monkeypatch.setattr(pp.SERVICE, "approve_access", fake_approve)
     body = pp.ApproveAccessBody(resource="web", approved_by="olaf", scope="staging")
-    out = asyncio.run(pp.approve_access("s1", body, None, None))
+    out = asyncio.run(pp.approve_access("s1", body, None, AsyncMock()))
 
     assert out == {"ok": True, "resource": "web", "state": "curated"}
     assert seen == {
@@ -62,5 +63,5 @@ def test_route_maps_service_error_to_400(monkeypatch):
     monkeypatch.setattr(pp.SERVICE, "approve_access", boom)
     body = pp.ApproveAccessBody(resource="x", approved_by="o", scope="s")
     with pytest.raises(HTTPException) as ei:
-        asyncio.run(pp.approve_access("s1", body, None, None))
+        asyncio.run(pp.approve_access("s1", body, None, AsyncMock()))
     assert ei.value.status_code == 400

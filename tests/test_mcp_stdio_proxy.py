@@ -815,6 +815,9 @@ def test_artifact_approval_looks_up_display_name(monkeypatch):
             assert user_id == "user-1"
             return SimpleNamespace(name="A User", email="user@example.com")
 
+        async def close(self):
+            pass
+
         async def commit(self):
             pass
 

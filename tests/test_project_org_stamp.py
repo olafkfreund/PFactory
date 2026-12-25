@@ -20,6 +20,9 @@ if str(_WEB_SERVER_DIR) not in sys.path:
 
 from fastapi import HTTPException, UploadFile  # noqa: E402
 
+# Import here, not in a test: the first import runs setup_logging(), which
+# removes the root handlers, caplog's among them (#1256).
+from server import main  # noqa: E402
 from server.database.models import Organization, OrgMember  # noqa: E402
 from server.routes import projects  # noqa: E402
 
@@ -108,8 +111,6 @@ def test_ensure_tracked_project_stamps_org_and_is_visible_under_enforce(env):
 
 
 def test_backfill_only_single_org_and_idempotent(env, monkeypatch):
-    from server import main  # noqa: PLC0415 - defer app initialization until test execution
-
     monkeypatch.setattr(main, "async_session_factory", env.session_local)
     pid = projects.ensure_tracked_project("acme/legacy")
     assert env.run(env.pa.resolve_default_org_id) is None
@@ -148,8 +149,6 @@ def test_backfill_only_single_org_and_idempotent(env, monkeypatch):
 
 
 def test_backfill_skips_missing_registry_and_unavailable_db(env, monkeypatch, caplog):
-    from server import main
-
     def unavailable():
         raise RuntimeError("database unavailable")
 
@@ -164,8 +163,6 @@ def test_backfill_skips_missing_registry_and_unavailable_db(env, monkeypatch, ca
 
 
 def test_backfill_repairs_legacy_default_and_logs(env, monkeypatch, caplog):
-    from server import main
-
     monkeypatch.setattr(main, "async_session_factory", env.session_local)
     projects.save_projects({"legacy": {"path": "", "org_id": "default"}})
     with caplog.at_level(logging.WARNING, logger=main.logger.name):
@@ -181,7 +178,6 @@ def test_backfill_repairs_legacy_default_and_logs(env, monkeypatch, caplog):
 
 
 def test_backfill_zero_orgs_and_invalid_registry_continue(env, monkeypatch, caplog):
-    from server import main
     from server.services import project_paths
 
     monkeypatch.setattr(main, "async_session_factory", env.session_local)
