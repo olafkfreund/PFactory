@@ -111,6 +111,13 @@ docker exec pfactory cat /home/nonroot/.pfactory/.token
 - URL: `http://localhost:${HOST_PORT:-3114}`
 - Data (token, projects DB) persists in `${PFACTORY_DATA_DIR:-./data}`,
   mounted at `/home/nonroot/.pfactory`.
+- Settings in `.env` next to `docker-compose.yml` reach the app (Docker Compose
+  2.24.0+ or `podman-compose` 1.2.0+).
+- Upgrading an existing install: check `.env` first
+  ([what now applies](../ContainerAPP.md#environment-variables)), then run
+  `docker compose up -d --build`.
+- On Linux a new data folder needs one `chown`; the app log prints the command.
+  See [ContainerAPP.md](../ContainerAPP.md#data-folder).
 
 ---
 

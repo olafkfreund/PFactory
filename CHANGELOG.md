@@ -4,6 +4,13 @@
 
 ### Bug Fixes
 
+- **docker compose (#1284):** settings in `.env` now reach the app. A data folder that uid
+  65532 cannot write now stops the app with the one `chown` command to run, instead of a
+  traceback. No file is re-owned for you. Values in an existing `.env` that were ignored now
+  apply, so check it before upgrading (triager write flags, API keys and paths included), then
+  run `docker compose up -d --build`. Images built earlier may contain `./data`: do not share
+  them. Needs Docker Compose 2.24.0+ or `podman-compose` 1.2.0+.
+  A comma-separated `APP_CORS_ORIGINS` no longer stops the server at startup.
 - Ordinary wording such as "Password: at least 12 characters" or "{token: <jwt>}" is no longer reported as a hardcoded secret, so such a plan can be approved. A value that looks like a secret, or a doubtful one, is still reported, also when such a value follows later in the same paragraph or list item. A plan that was already blocked keeps its stored review until you re-process it (#1278).
 - A dry run, or a live emit refused by governance, keeps the epic and child issue numbers an earlier live emit recorded, so the next live emit reuses them. Before, it dropped the child numbers and the next live emit created those issues again. A session that already lost them cannot emit its issues again: a dry run shows an error naming the epic and a live emit is refused with it; create only a missing child by hand (a hosted session already `emitted` returns its record) (#1273).
 - The plan pane no longer goes blank, or shows another plan's error, when an action or a load for a plan you have left finishes. Re-process is off while another plan action runs (#1275).
