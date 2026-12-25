@@ -102,3 +102,8 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 3 findings
+- agy-plan r1 F1 a six-character secret with punctuation at its edge falls under the length limit; the placeholder rule is worded two ways => rejected: within the accepted miss of values under six characters; the pattern in the spec is the rule
+- agy-plan r1 F2 a test must name the real secret, not the sentence before it; lint covers the edited files too => fixed (tests/test_secret_scan.py)
+- agy-plan r1 F3 keep the scan linear and closed on a missing value => fixed (apps/backend/plan/review/secret_scan.py)
