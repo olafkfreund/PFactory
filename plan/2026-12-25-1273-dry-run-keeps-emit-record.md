@@ -144,6 +144,16 @@ None yet.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_emit_dry_run_record.py` on dev's code → 4 failed, 1 passed (7 issues instead of 6, and 11 instead of 6)
+- 1: `pytest tests/test_emit_dry_run_record.py` → 5 passed
+- 1: `pytest` on the 75 test files that name the plan service, emit or completion → 1284 passed
+- 1: c08ef464
+- 2: CHANGELOG.md
+- 2: guides/shipping.md
+- O1: `pytest tests/test_emit_dry_run_record.py` → 5 passed, with test_live_emit_after_a_dry_run_creates_no_duplicates
+- O2: `pytest tests/test_emit_dry_run_record.py` → 5 passed, with test_a_refused_live_emit_keeps_the_record
+- O3: `pytest tests/test_emit_dry_run_record.py` → 5 passed, with test_live_emit_is_refused_when_an_older_dry_run_lost_the_record
+
 ## Review triage
 
 - agy-plan r1: 2 findings
