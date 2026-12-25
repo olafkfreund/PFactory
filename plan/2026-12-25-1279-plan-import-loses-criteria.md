@@ -4,7 +4,7 @@ issue: 1279
 tiers:
   1: "standard — parser change for code fences, with regression tests"
   2: "standard — DOCX reading order and table rows, with regression tests"
-  3: "light — byte-order mark at three read points, with a test"
+  3: "light — byte-order mark at five read points, with a test"
   4: "light — one changelog line"
 reviewers:
   - agy (plan)  # look for an import that loses or gains criteria compared with today
@@ -62,9 +62,10 @@ back. Three changes:
 One helper, `markdown_headings(lines)`, gives the heading match per line. It is used by
 `parse_markdown`, `_first_h1`, `bullet_criteria_rows` and the spec-kit readers.
 
-- A fence labelled `markdown` or `md` that wraps the whole document is not code. A bare
-  ` ``` ` wrapper is left as a fence, because a document may start and end with two
-  separate code blocks.
+- A fence labelled `markdown` or `md` (any case) that wraps the whole document is not
+  code. `_is_wrapper` tracks the inner blocks: the first bare fence that can close the
+  wrapper must be the last filled line, so a document that starts and ends with two
+  separate blocks is left alone. A bare ` ``` ` wrapper is left as a fence.
 - If fences would leave no heading at all, the document is read without them. A spec
   wrapped in a bare fence keeps its title and sections.
 - Fenced lines are otherwise treated as today (kept in the description or on the
@@ -79,17 +80,22 @@ One helper, `markdown_headings(lines)`, gives the heading match per line. It is 
 already required) in a new `_read_body`, and recurse into tables inside cells. A blank
 line goes before and after each table, so a row is never glued onto a bullet.
 
-- A row with two or more cells is one line, `a | b`. White space inside a cell is
-  collapsed, so a blank line in a cell cannot cut a criterion. In unstyled documents such
-  a line never becomes a heading or the title; `AC...` rows still become bullets.
+- A row with two or more cells is `a | b`. In unstyled documents its first line never
+  becomes a heading or the title; `AC...` lines still become criteria.
 - A single-cell row with Word list, heading or title styles is page layout. It is walked
   like the body, so each list item stays its own criterion.
-- Another row with one filled cell keeps its lines, without blank ones. Its
-  first line is read like a paragraph (title and heading inference as today); later
-  lines are not.
-- In a multi-cell row, a line that looks like a `#` heading is written `\#` (a `#` column
-  label). In a one-cell row only a `# ` line that does not name acceptance or requirements
-  is escaped (a code comment). Other typed headings stay headings, as today.
+- Every other row, with one filled cell or several, goes through one helper
+  (`_append_row`). It drops blank lines inside a cell, so a blank line cannot cut a
+  criterion, and keeps the other line breaks. A one-cell row's first line is read like a
+  paragraph (title and heading inference as today). Later lines get no inference and are
+  never the title. A later line starting with an `AC` id (`AC#2:`, `AC-X-1`) is a row of
+  its own, so it is its own criterion. A `- ` or numbered line stays its own bullet. Any
+  other later line continues the line above it.
+- In a row with two or more cells, a line that looks like a `#` heading is written `\#`
+  (a `#` column label, a code comment).
+- In a one-cell row, a `# ` line is written `\#` when the document has a heading outside
+  its tables (Word style or typed `#`): it is then a code comment. Without such a heading
+  it stays as typed, so a document laid out in a table keeps its headings.
 - A merged cell is read once per row, and its nested tables once.
 - After structure is known, `bullet_criteria_rows` (same section rules as
   `parse_markdown`) turns rows under an acceptance heading into `- ` bullets. A first row
@@ -112,8 +118,17 @@ plan reader.
   Sign-off"), every row of every table is a criterion, including an unrelated table's
   header row. It is visible at review; today's fault is silent.
 - A column-label row with other wording becomes a criterion.
-- A one-cell table without Word styles under the criteria heading is one criterion, also
-  when it holds several plain lines or a code block (shown with `\#`).
+- A one-cell table without Word styles under the criteria heading is one criterion when it
+  holds several lines without `AC` ids, also a code block (shown with `\#`).
+- In a document with headings of its own, a `# ` line typed in a one-cell table is not a
+  heading, also `# Acceptance Criteria`. `##` and deeper stay headings, so a `##` code
+  comment in a one-cell table can still close a section.
+- In a document with no heading outside its tables, a `# ` code comment in a one-cell
+  table is still a heading, as today.
+- A code line escaped this way under an acceptance heading is a table row, so it is a
+  criterion and is shown with `\#`.
+- An unstyled one-cell table holding a whole spec gets no heading inference after its
+  first line, as today.
 - In a styled one-cell table, a plain paragraph is prose, as in the body.
 - A fenced block under a bullet is glued onto that criterion.
 - A stray fence that pairs with a later one hides what is between them, as CommonMark does.
@@ -124,10 +139,12 @@ plan reader.
 - Headings inside a fence no longer open a section. If a document has
   criteria both inside a fence and under a real heading, only the real ones are read.
   The retry without fences runs only when the section pass found nothing.
-- A bare-fence wrapper with inner code fences is not recognised as a wrapper.
+- A wrapper is not recognised when it is bare, has an unlabelled inner block, or has text
+  before or after it. A wrapper with labelled inner blocks and such text can lose its
+  title (`Untitled spec`); the criteria are the same as today.
 
 **Changes to other imports.** A horizontally merged cell is no longer repeated (`a | a` is
-now `a`). Line breaks inside a cell of a multi-cell row become spaces.
+now `a`). Blank lines inside a table cell are dropped.
 
 ## Done when
 
@@ -153,8 +170,8 @@ now `a`). Line breaks inside a cell of a multi-cell row become spaces.
    Traps: speckit keeps its own `_HEADING` regex (its group 1 is the title); use
    `markdown_headings` only to decide which lines count.
    Skills: none
-2. DOCX in `document_loaders.py`: body-order walk in `_read_body`, multi-cell and wrapped
-   line indexes passed to `_infer_markdown_structure`, the title taken from the first line
+2. DOCX in `document_loaders.py`: body-order walk in `_read_body`, `_append_row` for table
+   rows, multi-cell and wrapped line indexes passed to `_infer_markdown_structure`, the title taken from the first line
    that is not a multi-cell row, and `bullet_criteria_rows`.
    → verify by the DOCX tests and `tests/test_document_loaders.py`.
    Deps: 1
@@ -199,3 +216,9 @@ Revert the commit. No data or schema changes. Plans already imported are not re-
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 4 findings
+- agy-plan r1 F1 [blocker] markdown wrapper check can invert the fences of two separate blocks => fixed (apps/backend/spec_sources.py `_is_wrapper`; tests/test_plan_import_1279.py `test_only_a_whole_document_fence_is_unwrapped`)
+- agy-plan r1 F2 one-cell DOCX `# ` escaping loses H1 titles and H1 section closers => fixed (apps/backend/plan/ingest/document_loaders.py `_read_body`: a one-cell `# ` line is escaped only when the document has a heading outside its tables; the remaining case is a known limit in the plan)
+- agy-plan r1 F3 `AC#N:` lines in one unstyled cell collapse into one criterion => fixed (apps/backend/plan/ingest/document_loaders.py `_append_row`: a later `AC` id line is its own row, in one-cell and multi-cell rows). The side note on a whole spec in one unstyled cell is rejected as a regression: the old code gave that multi-line cell no inference after line 1 either (read from the code, not run); it is a known limit in the plan
+- agy-plan r1 F4 tier 3 says three BOM read points, step 3 has five => fixed (plan/2026-12-25-1279-plan-import-loses-criteria.md, tiers)
