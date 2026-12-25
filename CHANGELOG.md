@@ -4,6 +4,7 @@
 
 ### Bug Fixes
 
+- Approve, Reject, Apply suggestions and Send stay busy when you leave a plan and come back while the request still runs. A second approve of an approved, unchanged plan is refused with 409 and the first approver and time are kept; a signed-in user can still approve after a token approval. A second reject of a rejected plan is refused with 409 too. If a request never answers, reload the page (#1286).
 - An emitted or discarded plan is final (#1274). Approve, reject and process are refused like an
   edit is, over REST and MCP, so a published plan is no longer marked rejected or planned again.
   An emitted plan cannot be discarded. A discarded plan also refuses waive, re-gate, access

@@ -260,6 +260,10 @@ _PAIRS = {
         lambda s, i: s.approve(i, approver="a"),
         lambda s, i: s.approve(i, approver="a"),
     ),
+    "reject-reject": (
+        lambda s, i: s.reject(i, approver="a", feedback="no"),
+        lambda s, i: s.reject(i, approver="a", feedback="no"),
+    ),
     "re_gate-approve": (
         lambda s, i: s.re_gate(i),
         lambda s, i: s.approve(i, approver="a"),
@@ -291,6 +295,11 @@ def test_actions_on_one_plan_run_one_at_a_time(monkeypatch, make, kind, pair):
         # Never approved text that was not reviewed.
         assert (session.status, session.review) == ("ingested", None)
         assert all("process the plan" in str(e) for e in errors.values())
+    elif pair == "approve-approve":
+        assert ["already approved" in str(e) for e in errors.values()] == [True]  # #1286
+    elif pair == "reject-reject":
+        assert ["already rejected" in str(e) for e in errors.values()] == [True]
+        assert len(notified) == 1
     else:
         assert not errors  # the same answers as when the loop ran them in turn
     if pair == "discard-discard":

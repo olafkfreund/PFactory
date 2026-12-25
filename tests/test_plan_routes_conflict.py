@@ -28,6 +28,7 @@ from fastapi import HTTPException  # noqa: E402
 
 from plan.annotate.models import AnnotationResult, SuggestedEdit  # noqa: E402
 from plan.annotate.remediate import with_replacements  # noqa: E402
+from plan.review.approval import ApprovalError  # noqa: E402
 from plan.service import PlanService  # noqa: E402
 from server.routes import plan_pipeline as pp  # noqa: E402
 from tests.conftest import persist  # noqa: E402
@@ -389,3 +390,10 @@ def test_mcp_task_contract_during_a_run_says_to_retry(monkeypatch):
 
     with pytest.raises(mcp_rpc._ToolError, match="retry"):
         mcp_rpc._tool_get_task_contract({})
+
+
+def test_a_repeat_reject_is_409(monkeypatch):
+    monkeypatch.setattr(pp, "SERVICE", _RaisingService(ApprovalError("already rejected")))
+    with pytest.raises(HTTPException) as err:
+        _call("reject")
+    assert err.value.status_code == 409
