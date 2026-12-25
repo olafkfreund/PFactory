@@ -5,6 +5,12 @@
 ### Bug Fixes
 
 - Approve, Reject, Apply suggestions and Send stay busy when you leave a plan and come back while the request still runs. A second approve of an approved, unchanged plan is refused with 409 and the first approver and time are kept; a signed-in user can still approve after a token approval. A second reject of a rejected plan is refused with 409 too. If a request never answers, reload the page (#1286).
+- The Helm chart now has the `extraEnv` value its values file mentions (#1291). Entries are added to
+  the app container as written, so secrets can come from `valueFrom`. Before, the value was ignored.
+  If your values already hold `extraEnv`, it takes effect now: it must be a list and must not repeat
+  a variable the chart sets. Agent sessions see such a variable only if it is allowlisted or named
+  in `PFACTORY_AGENT_ENV_EXTRA`. The values file no longer says Azure managed identity works through
+  `AZURE_USE_MSI`: it is not supported for the sandboxed agent yet.
 - An emitted or discarded plan is final (#1274). Approve, reject and process are refused like an
   edit is, over REST and MCP, so a published plan is no longer marked rejected or planned again.
   An emitted plan cannot be discarded. A discarded plan also refuses waive, re-gate, access
