@@ -13,6 +13,7 @@ the worktree model in CLAUDE.md).
 from __future__ import annotations
 
 import json
+import importlib
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -35,7 +36,7 @@ if isinstance(sys.modules.get("claude_agent_sdk"), MagicMock):
 # this module cached with the mocked ``tool`` decorator (#1285).
 sys.modules.pop("agents.tools_pkg.tools.task_control", None)
 # Load the real SDK now, so that a later file cannot put its mock in its place.
-import claude_agent_sdk  # noqa: E402,F401
+importlib.import_module("claude_agent_sdk")
 
 
 def _get_project_create_tool():
