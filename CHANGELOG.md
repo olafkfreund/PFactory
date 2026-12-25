@@ -4,6 +4,8 @@
 
 ### Bug Fixes
 
+- A `gh` call that runs out of time now ends in time, also when something it started
+  still holds its output (Factory#4068).
 - A repeated emit no longer reuses issues made for another version of the plan or in another
   repository (#1296). Before, child issues were matched by key alone, so a new plan's child could be
   skipped and linked to an old issue. Such an emit is now refused and a dry run says why; an

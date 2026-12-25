@@ -16,6 +16,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
+import signal
 from dataclasses import dataclass
 from datetime import UTC
 from pathlib import Path
@@ -46,6 +48,23 @@ class PRTooLargeError(Exception):
     """Raised when PR diff exceeds GitHub's 20,000 line limit."""
 
     pass
+
+
+# How long to wait for a killed gh before giving up on it: a child that left the
+# process group can hold the pipes open, and wait() waits for the pipes too.
+_REAP_SECONDS = 5.0
+
+
+def _kill_group(proc: asyncio.subprocess.Process) -> None:
+    """SIGKILL gh and everything it started. gh leads its own session."""
+    try:
+        # A mocked pid converts to 1, and killpg(1) signals every process.
+        if os.name == "posix" and isinstance(proc.pid, int) and proc.pid > 1:
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.kill()
+    except (ProcessLookupError, PermissionError):
+        pass  # already gone, or nothing left that we may signal
 
 
 @dataclass
@@ -157,6 +176,7 @@ class GHClient:
                     cwd=self.project_dir,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
+                    start_new_session=True,  # so _kill_group reaches gh's children
                 )
 
                 # Wait for completion with timeout
@@ -164,11 +184,19 @@ class GHClient:
                     stdout, stderr = await asyncio.wait_for(
                         proc.communicate(), timeout=timeout
                     )
+                except asyncio.CancelledError:
+                    _kill_group(proc)  # Ctrl-C no longer reaches gh by itself
+                    raise
                 except TimeoutError:
                     # Kill the hung process
                     try:
-                        proc.kill()
-                        await proc.wait()
+                        _kill_group(proc)
+                        await asyncio.wait_for(proc.wait(), _REAP_SECONDS)
+                    except TimeoutError:
+                        logger.warning(
+                            "gh was killed, but a child that was not killed still holds "
+                            f"its pipes; stopped waiting after {_REAP_SECONDS:g} s"
+                        )
                     except Exception as e:
                         logger.warning(f"Failed to kill hung process: {e}")
 

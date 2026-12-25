@@ -482,6 +482,19 @@ class GitLabProvider(FanoutCommentsMixin):
             issue_resp.raise_for_status()
             return issue_resp.json()["id"]
 
+    async def update_pr_comment(
+        self, pr_number: int, comment_id: int | str, body: str
+    ) -> None:
+        """Rewrite one note of a merge request; an issue's notes are not reachable."""
+        iid = as_issue_int(pr_number, "GitLab")
+        note_id = as_issue_int(comment_id, "GitLab")  # nothing else in the path
+        async with self._client() as client:
+            resp = await client.put(
+                f"/api/v4/projects/{self._project_id}/merge_requests/{iid}/notes/{note_id}",
+                json={"body": body},
+            )
+            resp.raise_for_status()
+
     async def fetch_comments(
         self, issue_number: IssueRef, since: datetime | None = None
     ) -> list[IssueComment]:
