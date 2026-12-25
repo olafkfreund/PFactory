@@ -175,3 +175,4 @@ Specs, comments and assignments already made stay.
 - agy-plan r1 F1 [blocker] Auto-Fix off does not stop server polls from open tabs => fixed (apps/web-server/server/services/auto_fix_service.py: with Auto-Fix off a poll lists and starts nothing, delegated tasks still advance, and a round already running stops before its next start; tests test_a_poll_with_auto_fix_off_starts_none and test_switching_auto_fix_off_stops_the_rest_of_a_round in tests/test_auto_fix_round_limit.py; spec, plan, intent O5 and CHANGELOG.md updated)
 - agy-plan r1 F2 root .env.example misses the new setting => fixed (.env.example, in the plan's files: and step 3)
 - agy-plan r1 F3 marker match without a trailing boundary hides an issue for a task named gh2fa => fixed (apps/web-server/server/services/auto_fix_service.py: the match needs '-' after the number; case 005-gh2fa-setup in tests/test_auto_fix_round_limit.py; spec and plan)
+- agy-diff r1: 0 findings
