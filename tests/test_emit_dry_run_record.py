@@ -79,6 +79,7 @@ def test_a_refused_live_emit_keeps_the_record(tmp_path, monkeypatch):
         refused = _live(svc, sid, _Gh()).emit_result
     assert refused["errors"]
     assert refused["child_numbers"] == before["child_numbers"]
+    assert refused["epic_number"] == before["epic_number"]
 
 
 def test_live_emit_is_refused_when_an_older_dry_run_lost_the_record(tmp_path):
@@ -89,8 +90,9 @@ def test_live_emit_is_refused_when_an_older_dry_run_lost_the_record(tmp_path):
     session.emit_result = {"dry_run": True, "child_numbers": {}, "errors": []}
     svc._save(session)
 
-    preview = svc.emit(sid, repo="acme/widget", dry_run=True).emit_result
+    preview = svc.emit(sid, repo="acme/other", dry_run=True).emit_result
     assert "Part of #101" in preview["errors"][0]  # the preview says it too
+    assert "acme/widget" in preview["errors"][0]  # where the epic lives
     gh = _Gh()
     with pytest.raises(PlanServiceError, match="#101"):
         _live(svc, sid, gh)

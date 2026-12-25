@@ -159,3 +159,6 @@ None yet.
 - agy-plan r1: 2 findings
 - agy-plan r1 F1 name the repository the epic lives in, not the caller's => fixed (apps/backend/plan/service.py)
 - agy-plan r1 F2 the damaged-session test must assert the dry-run error too => fixed (tests/test_emit_dry_run_record.py)
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 the refusal test does not pin the epic number => fixed (tests/test_emit_dry_run_record.py)
+- agy-diff r1 F2 the repository name in the message is not tested => fixed (tests/test_emit_dry_run_record.py)
