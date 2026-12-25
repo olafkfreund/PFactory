@@ -4,6 +4,13 @@
 
 ### Bug Fixes
 
+- **docker compose (#1284):** settings in `.env` now reach the app. A data folder that uid
+  65532 cannot write now stops the app with the one `chown` command to run, instead of a
+  traceback. No file is re-owned for you. Values in an existing `.env` that were ignored now
+  apply, so check it before upgrading (triager write flags, API keys and paths included), then
+  run `docker compose up -d --build`. Images built earlier may contain `./data`: do not share
+  them. Needs Docker Compose 2.24.0+ or `podman-compose` 1.2.0+.
+  A comma-separated `APP_CORS_ORIGINS` no longer stops the server at startup.
 - GitLab lists apply the label and branch filter on the server and read every page up to the limit, so labelled issues behind the first page are found. Azure DevOps work items count as closed in every process, custom states included (the hub's fix, Factory#4062).
 - Approve, Reject, Apply suggestions and Send stay busy when you leave a plan and come back while the request still runs. A second approve of an approved, unchanged plan is refused with 409 and the first approver and time are kept; a signed-in user can still approve after a token approval. A second reject of a rejected plan is refused with 409 too. If a request never answers, reload the page (#1286).
 - The Helm chart now has the `extraEnv` value its values file mentions (#1291). Entries are added to
@@ -12,6 +19,11 @@
   a variable the chart sets. Agent sessions see such a variable only if it is allowlisted or named
   in `PFACTORY_AGENT_ENV_EXTRA`. The values file no longer says Azure managed identity works through
   `AZURE_USE_MSI`: it is not supported for the sandboxed agent yet.
+- A refused or failed Send (emit) or Re-process keeps the server's reason on the page, and the typed
+  edit stays marked unsaved unless the server saved it first. Before, the reason vanished at once and
+  the edit looked saved. After any refused action on a plan, waivers included, the page reads the plan
+  and the board again. A refused action or a refused new plan no longer replaces the planning page
+  with the error and a Retry button (#1295).
 - An emitted or discarded plan is final (#1274). Approve, reject and process are refused like an
   edit is, over REST and MCP, so a published plan is no longer marked rejected or planned again.
   An emitted plan cannot be discarded. A discarded plan also refuses waive, re-gate, access

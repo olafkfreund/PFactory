@@ -64,7 +64,7 @@ export function PlanEditor({ session, onUpdated }: Props) {
         onUpdated?.(updated);
       }
     } catch {
-      // error surfaced via store.error
+      // the store keeps the reason; SessionDetail shows it
     }
   };
 

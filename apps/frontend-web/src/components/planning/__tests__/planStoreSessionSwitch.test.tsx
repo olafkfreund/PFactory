@@ -121,26 +121,73 @@ describe('open session', () => {
     expect(store().actionErrorSessionId).toBeNull();
   });
 
-  it('the board message names the plan that failed', async () => {
-    usePlanStore.setState({ sessions: [{ ...row('A'), title: 'Title A' }, row('B')] });
+  it('a late re-read of the failed plan A does not replace B', async () => {
+    const run = store().emitCurrentSession({ repo: 'o/r', dry_run: true });
+    holdGets = true;
+    settle(0, { detail: 'boom' }, 500);
+    await expect(run).rejects.toThrow('boom');
+    expect(held[1]?.url).toContain('sessions/A'); // the re-read of A is now held
+    holdGets = false;
+    await store().selectSession('B');
+    await act(async () => {
+      settle(1, session('A', 'failed'));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(store().currentSession?.session_id).toBe('B');
+  });
+
+  it('of two re-reads of A, the newer one wins', async () => {
+    const first = store().emitCurrentSession({ repo: 'o/r', dry_run: true }).catch(() => {});
+    const second = store().approveCurrentSession({ approver: 'me' }).catch(() => {});
+    holdGets = true;
+    settle(0, { detail: 'boom' }, 500);
+    await first;
+    settle(1, { detail: 'boom' }, 500);
+    await second;
+    const reads = held.filter((h) => h.url.endsWith('sessions/A'));
+    expect(reads).toHaveLength(2);
+    // The older read answers first; it must not keep the newer one out.
+    await act(async () => {
+      reads[0].resolve(json(session('A', 'ingested')));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      reads[1].resolve(json(session('A', 'failed')));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(store().currentSession?.status).toBe('failed');
+  });
+
+  it('keeps the reason of another plan until that plan is acted on', async () => {
     const run = store().emitCurrentSession({ repo: 'o/r', dry_run: true });
     await store().selectSession('B');
     settle(0, { detail: 'boom' }, 500);
-    await run;
-    expect(store().actionError).toMatch(/^Title A: .*boom/);
+    await expect(run).rejects.toThrow('boom');
+    expect(store().actionError).toContain('boom');
     // An action on another plan does not clear it.
     const other = store().emitCurrentSession({ repo: 'o/r', dry_run: true });
     settle(1, session('B', 'emitted'));
     await other;
-    expect(store().actionError).toMatch(/^Title A: .*boom/);
+    expect(store().actionError).toContain('boom');
+  });
+
+  it('a later action clears the reason of a refused new plan', async () => {
+    const run = store().ingestTextPlan({ text: 'x' } as never);
+    settle(0, { detail: 'boom' }, 500);
+    await expect(run).rejects.toThrow('boom');
+    expect(store().actionError).toContain('boom');
+    expect(store().actionErrorSessionId).toBeNull();
+    const next = store().approveCurrentSession({ approver: 'me' });
+    settle(1, session('A', 'approved'));
+    await next;
+    expect(store().actionError).toBeNull();
   });
 
   it('a failure of the open session stays in its pane', async () => {
     const run = store().approveCurrentSession({ approver: 'me' });
     settle(0, { detail: 'boom' }, 500);
     await expect(run).rejects.toThrow('boom');
-    expect(store().error).toContain('boom');
-    expect(store().actionError).toBeNull();
+    expect(store().actionError).toContain('boom');
+    expect(store().actionErrorSessionId).toBe('A');
+    expect(store().error).toBeNull();
     expect(store().sessionLoading).toBe(false);
   });
 
@@ -150,7 +197,7 @@ describe('open session', () => {
     const b = store().selectSession('B');
     settle(0, { detail: 'boom' }, 500);
     holdGets = false;
-    await run;
+    await expect(run).rejects.toThrow('boom');
     settle(1, session('B'));
     await b;
     expect(store().error).toBeNull();

@@ -133,7 +133,7 @@ export function AnnotationPanel({ session }: { session: PlanSession }) {
       });
       setAccepted({});
     } catch {
-      // surfaced via store.error
+      // the store keeps the reason; SessionDetail shows it
     }
   };
 

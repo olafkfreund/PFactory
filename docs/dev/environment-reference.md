@@ -78,7 +78,7 @@ pydantic `Settings`, prefix `APP_`. Read in `apps/web-server/server/config.py`.
 | `APP_MIGRATIONS_AUTO_APPLY` | `true` | No | On: run `alembic upgrade head` at boot. Off: only verify schema is at head (use with an out-of-band Helm migration Job). |
 | `APP_PROJECTS_DATA_DIR` | data dir | No | Directory for project metadata + the SQLite DB. Defaults to the platform data dir (`~/.pfactory`). |
 | `APP_BACKEND_PATH` | `../backend` | No | Path to `apps/backend` (auto-derived from the web-server location). |
-| `APP_CORS_ORIGINS` | localhost set | No | Extra allowed CORS origins. Comma-separated string or JSON list. |
+| `APP_CORS_ORIGINS` | localhost set | No | CORS origins; replaces the localhost defaults. Comma-separated string or JSON list. |
 | `APP_DEFAULT_SHELL` | `/bin/bash` | No | Shell for new PTY terminals. |
 | `APP_MAX_TERMINALS` | `20` | No | Max concurrent PTY terminals. |
 | `APP_MAX_CONCURRENT_TASKS` | `5` | No | Max concurrently executing tasks in the web server. |

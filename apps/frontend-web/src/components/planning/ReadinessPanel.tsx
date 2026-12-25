@@ -27,7 +27,7 @@ import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Textarea } from '../ui/textarea';
 import { cn } from '../../lib/utils';
-import { waiveChecks } from '../../lib/planning-api';
+import { usePlanStore } from '../../stores/plan-store';
 import type { PlanSession, ReadinessCheck, ReadinessWaiver } from '../../shared/types/plan';
 
 // ── Helpers ───────────────────────────────────────────────────────────────
@@ -95,7 +95,7 @@ function WaiverForm({ checkId, sessionId, onSuccess, onCancel }: WaiverFormProps
     setError(null);
     setSubmitting(true);
     try {
-      const updated = await waiveChecks(sessionId, {
+      const updated = await usePlanStore.getState().waiveSessionChecks(sessionId, {
         check_ids: [checkId],
         reason: reason.trim(),
         waived_by: effectiveWaivedBy,
