@@ -175,3 +175,4 @@ Sessions already damaged by this bug and partial emits (#119) are not repaired.
 - agy-plan r1 F2 ReadinessPanel and gates-warning tests pass on the old code => fixed (apps/frontend-web/src/components/planning/__tests__/finalSession.test.tsx: opens the row and uses failed gates)
 - agy-plan r1 F3 no test for the missing completion event or the route status codes => fixed (tests/test_plan_final_sessions.py: notify_completion not called; approve and reject 400, process 404; MCP proxies the same route functions)
 - agy-plan r1 F4 manual-only suggestions on a final plan point at disabled controls => fixed (apps/frontend-web/src/components/planning/AnnotationPanel.tsx)
+- agy-diff r1: 0 findings
