@@ -392,7 +392,4 @@ def test_mcp_task_contract_during_a_run_says_to_retry(monkeypatch):
 
 
 def test_a_repeat_reject_is_409(monkeypatch):
-    monkeypatch.setattr(pp, "SERVICE", _RaisingService(pp.ApprovalError("already rejected")))
-    with pytest.raises(HTTPException) as err:
-        _call("reject")
-    assert err.value.status_code == 409
+    assert _status(monkeypatch, "reject", pp.ApprovalError("already rejected")) == 409

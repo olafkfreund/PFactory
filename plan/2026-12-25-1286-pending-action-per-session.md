@@ -140,9 +140,10 @@ Revert the merge commit. No stored data changes shape.
 ## Deviations
 
 - Two of the new tests assumed one process without a database: CI's PostgreSQL run
-  gives a fresh copy from `get()` and reloads modules. They now save the changed
-  plan and take `ApprovalError` from the route's module. Checked on a throwaway
-  PostgreSQL: the old plan test fails, both files pass (43).
+  gives a fresh copy from `get()` and has sign-in on. The approve test now saves
+  the changed plan (it fails the old way on a throwaway PostgreSQL). The reject
+  test now replaces the access check like the other route tests: with sign-in on,
+  that check called the fake service. Both files pass (43), also with sign-in on.
 
 ## Evidence
 
