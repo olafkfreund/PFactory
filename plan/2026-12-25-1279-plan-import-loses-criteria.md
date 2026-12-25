@@ -215,6 +215,17 @@ Revert the commit. No data or schema changes. Plans already imported are not re-
 
 ## Evidence
 
+- 1 red: `pytest tests/test_plan_import_1279.py` on dev → 27 failed, 20 passed
+- 1: `pytest tests/test_plan_import_1279.py` → passed within the 1353
+- 2: `pytest -n 4` on the related import and plan tests → 1353 passed
+- 2: `ratchet_lint.py --base origin/dev` → no changed file regressed
+- 3: `pytest tests/test_plan_import_1279.py` → passed
+- 4: CHANGELOG.md
+- O1: `pytest tests/test_plan_import_1279.py` → passed
+- O2: `pytest tests/test_plan_import_1279.py` → passed
+- O3: `pytest tests/test_plan_import_1279.py` → passed
+- O4: `pytest -n 4` on the existing import tests → passed within the 1353
+
 ## Review triage
 
 - agy-plan r1: 4 findings
