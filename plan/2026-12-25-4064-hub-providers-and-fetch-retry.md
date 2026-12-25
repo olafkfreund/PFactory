@@ -3,7 +3,7 @@ status: draft
 issue: 4064
 tiers:
   1: "standard - mechanical, but in more than two workflow files"
-  2: "standard - a copy of reviewed hub files, used by issue import and intake"
+  2: "standard - a copy of reviewed hub files, with a new test"
   3: "standard - new retry logic with tests"
 reviewers:
   - agy (plan)   # the copy may meet a caller that relied on the old lists
@@ -21,6 +21,7 @@ files:
   - apps/backend/runners/github/providers/gitlab_provider.py
   - scripts/check_schema_drift.py
   - tests/test_schema_drift.py
+  - tests/test_hub_provider_lists.py
   - plan/2026-12-25-4064-hub-providers-and-fetch-retry.md
 dependencies: []
 ---
@@ -44,7 +45,9 @@ Decided by the manager on the owner's pre-approval of 2026-12-23.
   address still fails at once.
 - **O2.** The provider files equal the hub's at the pinned commit, which is on
   the hub's `main`.
-- **O3.** Existing callers of the providers keep working.
+- **O3.** Through this copy, a labelled GitLab issue behind the first page is
+  found, and an Azure DevOps item in a custom finished state counts as closed;
+  the callers' tests still pass.
 
 ## Design
 
@@ -56,7 +59,10 @@ Decided by the manager on the owner's pre-approval of 2026-12-23.
 - The two provider files are copied unchanged from the hub at
   `12f4814103e24a1490d9aa89bc1a4d77eff2bf62`; `HUB_SHA` moves there from `2b8c9b8446f5`.
   Nothing else under the hub's `shared/factory-github` changed in between.
-- PFactory uses these providers for its review pull requests; the list calls change for every caller.
+- Callers here: the plan stages (`stage_machine`), `routes/github.py`, `auto_fix_service` and the delegation tracker.
+  GitLab matched every given label before too, so which issues match does not
+  change; issues behind the first page are now found.
+- A small test shows that this copy has the fix; the hub tests every case.
 
 Rejected: a cache of the hub files (a second copy to keep right); a retry of
 whole jobs (hides real failures and is slow).
@@ -69,8 +75,8 @@ fails.
 | Outcome | Proven by | When |
 |---|---|---|
 | O1 downloads are repeated | no hub `curl` without the flag; new tests in tests/test_schema_drift.py | pre-merge |
-| O2 the copy equals the hub | `cmp` with the hub at the new pin; the drift check in CI | pre-merge |
-| O3 callers keep working | the provider tests | pre-merge |
+| O2 the copy equals the hub | `cmp` with the hub at the new pin; the pin is an ancestor of the hub's `main`; the drift check in CI | pre-merge |
+| O3 the fix works here | `tests/test_hub_provider_lists.py`, red before; the tests of the callers | pre-merge |
 
 ## Steps
 
@@ -83,9 +89,11 @@ fails.
    Skills: none
 2. Copy `azure_devops_provider.py` and `gitlab_provider.py` from the hub's
    `shared/factory-github/providers`, and set `HUB_SHA` in
-   `factory-github-drift.yml`.
-   Check: `tests/test_azure_devops_wiql.py tests/test_git_provider_base_url_guard.py tests/test_schema_drift.py` pass; `cmp` with the hub.
-   Deps: none
+   `factory-github-drift.yml`. New test `tests/test_hub_provider_lists.py`.
+   `CHANGELOG.md`: one line.
+   Check: `tests/test_azure_devops_wiql.py tests/test_git_provider_base_url_guard.py tests/test_schema_drift.py` and
+   `tests/test_hub_provider_lists.py` pass; `cmp` with the hub.
+   Deps: 1 (same workflow file)
    Traps: never edit the copies; do not format them
    Skills: none
 3. `scripts/check_schema_drift.py`: `_read_url` with the retry. Tests in
@@ -107,3 +115,8 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 3 findings
+- agy-plan r1 F1 [blocker] no check exercises the changed behaviour => fixed (tests/test_hub_provider_lists.py)
+- agy-plan r1 F2 no step owns the changelog => fixed (plan/2026-12-25-4064-hub-providers-and-fetch-retry.md, step 2)
+- agy-plan r1 F3 the tree already holds the changes => rejected: they were uncommitted trials; the code is committed after this approval
