@@ -1,0 +1,84 @@
+---
+status: draft
+issue: 4068
+tiers:
+  1: "standard - a copy of reviewed hub files, with a new test"
+reviewers:
+  - agy (plan)   # the copy may meet a caller that relied on the old behaviour
+  - agy (diff)   # the implementer's blind spots
+files:
+  - .github/workflows/factory-github-drift.yml
+  - CHANGELOG.md
+  - apps/backend/runners/github/gh_client.py
+  - apps/backend/runners/github/providers/gitlab_provider.py
+  - tests/test_hub_client_copy.py
+  - plan/2026-12-25-4068-hub-gh-timeout-and-comment.md
+dependencies: []
+---
+
+# Plan: take the hub's fixes for gh time-outs and GitLab comments (Factory#4068, Factory#4070)
+
+Decided by the manager on the owner's pre-approval of 2026-12-23.
+
+## Why
+
+- A `gh` call that runs out of time was killed alone. A child it had started kept
+  the output open, so the caller could wait for ever. The hub fixed that
+  (Factory#4068).
+- The hub's GitLab provider can now change a comment on a merge request
+  (Factory#4070).
+- This repository keeps a copy of both files, pinned to a hub commit, so neither
+  is here yet.
+
+## Proposed outcome
+
+- **O1.** A `gh` call that runs out of time ends in time here, also when a child
+  still holds its output.
+- **O2.** The GitLab provider here can change a merge request comment.
+- **O3.** The copied files equal the hub's at the pinned commit, which is on the
+  hub's `main`.
+
+## Design
+
+- `gh_client.py` and `providers/gitlab_provider.py` are copied unchanged from the
+  hub at `2c2ca201c309f400fd5acd18e59e9713c56dee7b`; `HUB_SHA` moves there from
+  `12f4814103e24a1490d9aa89bc1a4d77eff2bf62`. Nothing else that is copied changed
+  between the two commits.
+- `gh` now starts in its own session, so the time-out can end it with everything
+  it started. Ctrl-C in a terminal no longer reaches `gh` by itself; the client
+  ends it when its call is cancelled.
+- Users of the client here: `plan/service.py`, `plan/stage_machine.py` and the GitHub providers.
+- A small test shows that this copy has both fixes; the hub tests every case.
+
+Rejected: a change in this copy only (the next copy would undo it).
+
+Risk: a write that timed out is still tried again, as before (Factory#4072).
+
+## Done when
+
+| Outcome | Proven by | When |
+|---|---|---|
+| O1 a call ends in time | `tests/test_hub_client_copy.py`, red before | pre-merge |
+| O2 a comment can be changed | `tests/test_hub_client_copy.py`, red before | pre-merge |
+| O3 the copy equals the hub | `cmp` with the hub at the new pin; the pin is an ancestor of the hub's `main`; the drift check in CI | pre-merge |
+
+## Steps
+
+1. Copy the two files, set `HUB_SHA` in `factory-github-drift.yml`, add
+   `tests/test_hub_client_copy.py` and one line in `CHANGELOG.md`.
+   Check: `pytest tests/test_hub_client_copy.py tests/test_hub_provider_lists.py tests/test_issue_stage_machine.py tests/test_service_emit_contract.py`; `cmp` with the hub.
+   Deps: none
+   Traps: never edit or format the copies
+   Skills: none
+
+## Rollback
+
+Revert the commit.
+
+## Deviations
+
+None yet.
+
+## Evidence
+
+## Review triage
