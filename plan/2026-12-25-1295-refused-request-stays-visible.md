@@ -191,6 +191,15 @@ Revert the commit.
 
 ## Evidence
 
+- 1 red: `npx vitest run src/components/planning` with dev's page → 18 failed, 137 passed
+- 1: `npx vitest run` → 627 passed, 6 skipped; typecheck, lint (0 errors) and build pass
+- 1: 47877f17
+- O1: `npx vitest run src/components/planning` → passed
+- O2: `npx vitest run src/components/planning` → passed
+- O3: `npx vitest run src/components/planning` → passed
+- O4: `npx vitest run src/components/planning` → passed
+- O5: `npx vitest run src/components/planning` → passed
+
 ## Review triage
 
 - agy-plan r1: 5 findings
