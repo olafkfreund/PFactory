@@ -114,6 +114,7 @@ __all__ = [
     "SessionStatus",
     "SessionStoreError",
     "StaleSessionError",
+    "StatusMismatchError",
     "board_state",
 ]
 
@@ -530,6 +531,15 @@ class StaleSessionError(PlanServiceError):
     this copy was read, so saving it would silently undo that write. Routes
     answer 409; the caller reloads and retries.
     """
+
+
+class StatusMismatchError(PlanServiceError):
+    """The session does not have the status the caller expected (#1271). Routes answer 409."""
+
+    def __init__(self, session_id: str, status: str, expected: str) -> None:
+        super().__init__(f"session {session_id!r} is {status!r}, not {expected!r}")
+        self.status = status
+        self.expected = expected
 
 
 class SessionStoreError(Exception):
@@ -3063,7 +3073,9 @@ class PlanService:
         return session
 
     @_one_action_at_a_time
-    def discard(self, session_id: str, *, actor: str, reason: str) -> PlanSession:
+    def discard(
+        self, session_id: str, *, actor: str, reason: str, expected_status: str | None = None
+    ) -> PlanSession:
         """Abandon a session outright — "this should not exist" (#360).
 
         Deliberately NOT the same thing as :meth:`reject`, and deliberately not
@@ -3091,13 +3103,30 @@ class PlanService:
         Discarding an already-discarded session is a no-op rather than an error —
         the caller's intent is satisfied, and a cleanup action that fails on a
         retry invites exactly the double-click that would otherwise 400.
+
+        ``expected_status`` (#1271): discard only a session that still has this
+        status, else :class:`StatusMismatchError`. Approve shares this method's
+        action lock. Emit does not, so its lock is taken too.
         """
+        held = nullcontext() if expected_status is None else self._emit_lock(session_id)
+        with held:
+            return self._discard(session_id, actor, reason, expected_status)
+
+    def _discard(
+        self, session_id: str, actor: str, reason: str, expected_status: str | None
+    ) -> PlanSession:
         session = self.get(session_id)
         if session.status == "discarded":
             # A re-run may hold a discarded plan.
             self._refuse_while_running(session_id, fail_closed=True)
             return session
         with self._holding_row(session):
+            if expected_status is not None:
+                session = self.get(session_id)  # what the last holder of the row left
+                if session.status == "discarded":  # another replica got there first
+                    return session
+                if session.status != expected_status:
+                    raise StatusMismatchError(session_id, session.status, expected_status)
             # Captured BEFORE the mutation below — board_state() is derived from
             # status, so reading it afterwards would report "done" for every discard
             # and lose the only interesting part of the record.
@@ -3148,6 +3177,7 @@ class PlanService:
                     sid,
                     actor="system:stale-ingest-sweep",
                     reason=f"ingested {age / 3600:.0f}h ago and never processed (#808)",
+                    expected_status="ingested",  # it may move on after the check (#1271)
                 )
             except (PlanServiceError, SessionStoreError, ValueError, TypeError) as exc:
                 logger.warning("failed to discard stale ingested session %s: %s", sid, exc)
