@@ -20,7 +20,12 @@ if str(_BACKEND) not in sys.path:
 pytest.importorskip("pydantic")
 pytest.importorskip("yaml")
 
-from plan.service import PlanService, PlanServiceError, StaleSessionError  # noqa: E402
+from plan.service import (  # noqa: E402
+    PlanService,
+    PlanServiceError,
+    SessionStoreError,
+    StaleSessionError,
+)
 from tests.fake_session_store import FakeSessionStore  # noqa: E402
 
 _PLAN = "# Refund API\nAdd a refund endpoint.\n## Acceptance Criteria\n- Refunds work\n"
@@ -100,14 +105,15 @@ def test_a_session_listed_without_a_version_never_overwrites():
     assert store.rows[sid] == before
 
 
-def test_other_store_errors_are_still_swallowed(caplog):
+def test_other_store_errors_are_raised(caplog):
     store = FakeSessionStore()
     svc = PlanService(session_store=store)
     sid = svc.ingest_text(_PLAN, title="Refund API").session_id
     store.upsert_error = ConnectionError("db down")
 
-    with caplog.at_level(logging.WARNING, logger="plan.service"):
-        svc._save(svc._sessions[sid])  # must not raise
+    log = caplog.at_level(logging.WARNING, logger="plan.service")
+    with log, pytest.raises(SessionStoreError):
+        svc._save(svc._sessions[sid])  # #1246: a lost write is not success
 
     assert any("shared plan-session write failed" in r.getMessage() for r in caplog.records)
 

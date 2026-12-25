@@ -19,5 +19,5 @@ Quick Start:
 See README.md for full documentation.
 """
 
-__version__ = "0.9.12"
+__version__ = "0.9.13"
 __author__ = "PFactory Team"

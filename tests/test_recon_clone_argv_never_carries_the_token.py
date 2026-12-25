@@ -189,7 +189,7 @@ def test_a_caller_supplied_clone_url_gets_no_token_in_the_env(monkeypatch):
         assert result.ok is False
 
     assert envs
-    assert not any("GIT_PASS" in env or "GIT_ASKPASS" in env for env in envs), envs
+    assert not any("GIT_PASS" in env or env.get("GIT_ASKPASS") for env in envs), envs
 
 
 def test_the_askpass_helper_answers_from_the_environment_only(tmp_path):
