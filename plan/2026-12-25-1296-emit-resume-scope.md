@@ -179,6 +179,15 @@ None yet.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_emit_resume_scope.py` with dev's code → 12 failed, 12 passed
+- 1: `pytest` over the planning and emit tests → 2844 passed, 9 skipped
+- 1: `pytest tests/test_emit_resume_scope.py tests/test_plan_emit_lease.py` with sign-in on → 37 passed
+- 1: `python scripts/ratchet_lint.py --base origin/dev` → passed
+- 2: 836b1530
+- O1: `pytest tests/test_emit_resume_scope.py` → 24 passed
+- O2: `pytest tests/test_emit_resume_scope.py` → 24 passed
+- O3: `pytest tests/test_emit_resume_scope.py` → 24 passed
+
 ## Review triage
 
 - agy-plan r1: 3 findings
