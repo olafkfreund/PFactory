@@ -198,7 +198,8 @@ def parse_spec(text: str, *, feature: str) -> NormalizedSpec:
     flows (decomposition then synthesizes a single feature).
     """
     try:
-        spec = parse_markdown(text, title=None)
+        # A data table (Key Entities) under Requirements is not a criteria list.
+        spec = parse_markdown(text, title=None, any_table=False)
         criteria = spec.criteria
         title = spec.title
     except Exception:  # noqa: BLE001 — a spec with no parseable ACs is criteria-less, not fatal
