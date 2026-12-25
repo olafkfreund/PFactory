@@ -84,8 +84,12 @@ export const usePlanStore = create<PlanState>((set, get) => {
   // Only the latest session load may write; an older one is dropped (#1275).
   let loadSeq = 0;
 
+  // Sessions with a request still running; reopening one shows it as busy (#1286).
+  const pending = new Set<string>();
+
   // An action's result takes the pane only while its session is still open.
   const applyResult = (updated: PlanSession, row: Partial<SessionSummary>) => {
+    pending.delete(updated.session_id);
     set((state) => ({
       ...(state.currentSession?.session_id === updated.session_id
         ? { currentSession: updated, sessionLoading: false }
@@ -98,15 +102,19 @@ export const usePlanStore = create<PlanState>((set, get) => {
 
   // A failure of a session no longer open goes to `actionError`, not to the open one.
   // A new action replaces the message an earlier failed one left for this session.
-  const startState = (sessionId: string): Partial<PlanState> => ({
-    sessionLoading: true,
-    error: null,
-    ...(get().actionErrorSessionId === sessionId
-      ? { actionError: null, actionErrorSessionId: null }
-      : {}),
-  });
+  const startState = (sessionId: string): Partial<PlanState> => {
+    pending.add(sessionId);
+    return {
+      sessionLoading: true,
+      error: null,
+      ...(get().actionErrorSessionId === sessionId
+        ? { actionError: null, actionErrorSessionId: null }
+        : {}),
+    };
+  };
 
   const applyFailure = (sessionId: string, err: unknown) => {
+    pending.delete(sessionId);
     const message = err instanceof Error ? err.message : String(err);
     if (get().currentSession?.session_id === sessionId) {
       set({ sessionLoading: false, error: message });
@@ -220,13 +228,19 @@ export const usePlanStore = create<PlanState>((set, get) => {
       sessionLoading: true,
       error: null,
     }));
+    const wasPending = pending.has(sessionId);
     try {
-      const session = await getSession(sessionId, opts);
-      if (seq === loadSeq) set({ currentSession: session, sessionLoading: false });
+      let session = await getSession(sessionId, opts);
+      // The request answered during this load, so the record may be older than it (#1286).
+      // Read again here: calling selectSession would clear that request's error.
+      if (wasPending && !pending.has(sessionId)) session = await getSession(sessionId, opts);
+      if (seq !== loadSeq) return;
+      set({ currentSession: session, sessionLoading: pending.has(sessionId) });
     } catch (err) {
       if (seq !== loadSeq) return;
       set({
-        sessionLoading: false,
+        // A plan that never loaded shows its error; it has no buttons to disable.
+        sessionLoading: get().currentSession !== null && pending.has(sessionId),
         error: err instanceof Error ? err.message : String(err),
       });
     }
@@ -352,6 +366,7 @@ export const usePlanStore = create<PlanState>((set, get) => {
       applyResult(updated, { status: updated.status });
     } catch (err) {
       applyFailure(currentSession.session_id, err);
+      throw err;
     }
   },
 

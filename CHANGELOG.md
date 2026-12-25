@@ -11,12 +11,29 @@
   run `docker compose up -d --build`. Images built earlier may contain `./data`: do not share
   them. Needs Docker Compose 2.24.0+ or `podman-compose` 1.2.0+.
   A comma-separated `APP_CORS_ORIGINS` no longer stops the server at startup.
+- GitLab lists apply the label and branch filter on the server and read every page up to the limit, so labelled issues behind the first page are found. Azure DevOps work items count as closed in every process, custom states included (the hub's fix, Factory#4062).
+- Approve, Reject, Apply suggestions and Send stay busy when you leave a plan and come back while the request still runs. A second approve of an approved, unchanged plan is refused with 409 and the first approver and time are kept; a signed-in user can still approve after a token approval. A second reject of a rejected plan is refused with 409 too. If a request never answers, reload the page (#1286).
+- The Helm chart now has the `extraEnv` value its values file mentions (#1291). Entries are added to
+  the app container as written, so secrets can come from `valueFrom`. Before, the value was ignored.
+  If your values already hold `extraEnv`, it takes effect now: it must be a list and must not repeat
+  a variable the chart sets. Agent sessions see such a variable only if it is allowlisted or named
+  in `PFACTORY_AGENT_ENV_EXTRA`. The values file no longer says Azure managed identity works through
+  `AZURE_USE_MSI`: it is not supported for the sandboxed agent yet.
 - An emitted or discarded plan is final (#1274). Approve, reject and process are refused like an
   edit is, over REST and MCP, so a published plan is no longer marked rejected or planned again.
   An emitted plan cannot be discarded. A discarded plan also refuses waive, re-gate, access
   approval, emit and stage polling. The portal hides or disables these actions and says why. A
   rejected plan can still be processed again. Sessions already moved off emitted or discarded are
   not repaired.
+- A Markdown plan with a `gherkin` code block (or a code block full of "shall" lines) is read as
+  Markdown when it has bullets or table rows under an **Acceptance Criteria** heading, or a line
+  starting `AC#N:`, outside the block. The scenarios in the block are then not criteria.
+  Otherwise it imports as before, also with bullets or tables under other headings. So does a
+  plan whose Acceptance Criteria section itself holds the `Scenario:` or "shall" block.
+- Rows of a Markdown table under an acceptance or requirements heading are now criteria when the
+  document has no bullets there and no `AC#N:` lines, one per row with the cells joined by `|`. A
+  document that has either is read as before and its tables add nothing. A spec-kit `spec.md`
+  reads only tables with a Criterion or Criteria column (#1292).
 - Plan import keeps every acceptance criterion: a `#` line inside a code fence is no longer a heading, DOCX tables stay where they stand (rows under an acceptance or requirements heading are criteria), and a UTF-8 byte-order mark no longer hides the first line (#1279).
 - Ordinary wording such as "Password: at least 12 characters" or "{token: <jwt>}" is no longer reported as a hardcoded secret, so such a plan can be approved. A value that looks like a secret, or a doubtful one, is still reported, also when such a value follows later in the same paragraph or list item. A plan that was already blocked keeps its stored review until you re-process it (#1278).
 - A dry run, or a live emit refused by governance, keeps the epic and child issue numbers an earlier live emit recorded, so the next live emit reuses them. Before, it dropped the child numbers and the next live emit created those issues again. A session that already lost them cannot emit its issues again: a dry run shows an error naming the epic and a live emit is refused with it; create only a missing child by hand (a hosted session already `emitted` returns its record) (#1273).
