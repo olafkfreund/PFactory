@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1275
 tiers:
   1: "standard — async ordering inside one browser store; no server or shared data, and deterministic tests check it"
