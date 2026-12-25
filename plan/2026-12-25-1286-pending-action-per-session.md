@@ -35,6 +35,8 @@ All decisions: decided by the manager on the owner's pre-approval of 2026-12-23.
 - Portal: `selectSession` clears the one `sessionLoading` flag, so a running Approve, Reject,
   Apply or Send is forgotten. The store remembers the ids of running requests and
   `selectSession` restores the flag. No component changes.
+  `rejectCurrentSession` also rethrows, as approve does: otherwise `ApprovalPanel` reloads the
+  plan and the new 409 is cleared before the user reads it.
 - Server: a second Send is already refused (`_emit_lock`, 409) or returns the stored record.
   A second Approve or Reject is accepted and overwrites the first record. Only those two are
   added. A second Apply suggestions is left out (see the spec's Risks).
@@ -100,16 +102,24 @@ after "process the plan before approving". In `reject`, its `_refuse_final(sessi
 
    - `plan_pipeline.py`: import `ApprovalError`; the reject route maps it to 409.
 2. Portal, test first.
-   - New `pendingActionSessionSwitch.test.tsx` (14 cases). Among them: a first load that fails
+   - New `pendingActionSessionSwitch.test.tsx` (16 cases). Among them: a first load that fails
      shows its error and is not loading, also after the request answers; a failed reload of the
-     open plan stays busy until the answer; a reload keeps the failure of the request it waited for.
+     open plan stays busy until the answer; a reload keeps the failure of the request it waited for; another plan opened during the second
+     read is not overwritten.
+     Through `SessionDetail`: a reject answered 409 stays on screen.
+   - `plan-store.ts`: in `rejectCurrentSession`, `throw err;` after `applyFailure` (its only UI
+     caller, `ApprovalPanel.handleReject`, already catches it).
    - `plan-store.ts`: `const pending = new Set<string>();` above `applyResult`;
      `pending.delete` as the first line of `applyResult` and `applyFailure`; `startState` adds the
      id. `selectSession` ends with `sessionLoading: pending.has(sessionId)` on success and
      `get().currentSession !== null && pending.has(sessionId)` on a failed load (a plan that
      never loaded must show its error, not a spinner). If the id was pending when the load
      started and is not when it answers, call `getSession` once more. Do not call
-     `selectSession` again: that clears the request's error.
+     `selectSession` again: that clears the request's error. Check `seq !== loadSeq` after the
+     last `await`, so a plan opened during the second read stays (the `catch` already checks it).
+   - No in-flight guard in the four actions: each is called only from a button disabled on
+     `sessionLoading`, and React applies a click's update before the next click. A guard that
+     returns early would also tell the panel the request succeeded.
 3. Documentation: one paragraph in `guides/agent-handoff.md` after the `$PF` line under the
    curl example, and one bullet under `## Unreleased` / `### Bug Fixes` in `CHANGELOG.md`. The
    OpenAPI shape does not change.
@@ -132,3 +142,7 @@ Revert the merge commit. No stored data changes shape.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 2 findings
+- agy-plan r1 F1 no in-flight guard on approve, reject, emit and apply => rejected: not reachable. The only callers are button clicks in ApprovalPanel, EmitPanel and AnnotationPanel, each disabled on sessionLoading, which the fix keeps true after switching plans. React 19 applies a click's update before the next click: the reviser's temporary test double-clicked Approve and one request was sent. An early-return guard would also make the panel treat the ignored call as a success. The reason is written in the plan and spec.
+- agy-plan r1 F2 plan does not say to check seq again after the second read => fixed (plan/2026-12-25-1286-pending-action-per-session.md step 2 and the spec design; the code already checked it; a case in apps/frontend-web/src/components/planning/__tests__/pendingActionSessionSwitch.test.tsx fails when the check is removed)
