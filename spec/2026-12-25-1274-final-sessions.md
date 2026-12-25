@@ -31,7 +31,12 @@ Concurrency:
   session they loaded just before it. emit and emit_contract load it again. A run or an emit that
   holds the row already refuses them. If another replica saved in between, the version check on
   save refuses (#758), so that caller gets the stale-session error, not the final-status one.
-- poll stage checks at its start and again after it takes the row, before it changes the status.
+- poll stage checks at its start. A discard can land during its provider calls, so it checks
+  again after it takes the row, before every post outside and every store: the five places that
+  take the row, both stage pushes, and the contract POST (`on_signed`). A discarded plan is
+  returned as stored. A spec revision's run that refuses a just-discarded plan is caught, and
+  the stored session is returned. The check reads the stored status only. It does not reload the session, so a
+  save over another replica's change is still refused (#758).
 - The MCP task-contract tool catches the new error by name, so the caller sees the reason.
 - `process_async` checks before it takes a slot, except in a stage setup run, which drops its
   plan quietly as today. `process` checks again after the grant, because an
@@ -62,18 +67,18 @@ action.
 
 - A caller that discarded emitted sessions to clear them now gets 400. They are already `done` on
   the board.
-- A process with no job store (single-pod development) does not stop a discard or reject that lands
-  during a run, an emit or a stage poll's
-  provider calls after the row is taken. Deployments with `DATABASE_URL` do.
-- The guard keys on the current status only. Not covered: sessions already moved off `emitted` or
-  `discarded` by this bug (they keep their issue numbers and can be processed, emitted and deleted),
-  and a partial emit (#119), which stays `approved` with real child issues and can be rejected.
-  No migration: the changelog tells the operator not to re-run such a session.
+- A process with no job store (single-pod development) does not close every race between a
+  discard and work in flight. Deployments with `DATABASE_URL` do.
+- Not repaired: sessions already moved off `emitted` or `discarded` by this bug, and partial emits
+  (#119). No migration. The changelog says so.
 
 ## Verification
 
 - O1: `tests/test_plan_final_sessions.py`, approve, reject, process, `process_async`, with and
-  without the shared session store; the row and the refusal after the grant.
-- O2: the same file, discard of emitted and the five actions on discarded.
+  without the shared session store; the row, the refusal after the grant, no completion event, and
+  the REST codes. MCP proxies the same route functions.
+- O2: the same file, discard of emitted, the five actions on discarded, and a discard during a
+  stage poll (at each guard: the row holds, both stage pushes, the revision run, the contract
+  POST).
 - O3: the same file, `test_a_rejected_session_can_be_processed_again`.
 - O4: `apps/frontend-web/src/components/planning/__tests__/finalSession.test.tsx`, all five portal components.

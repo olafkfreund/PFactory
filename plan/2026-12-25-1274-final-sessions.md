@@ -48,8 +48,8 @@ All decisions: decided by the manager on the owner's pre-approval of 2026-12-23.
 - The refusal is a `PlanServiceError` with the text edits use today. Each route keeps its own
   mapping: process and apply-suggestions 404, the others 400.
 - Emitted stays open to the contract emit and to what it needs (#317).
-- Leave #1273 (emit after a dry run, inside `_emit`) and #1275 (plan pane, `SessionDetail.tsx`,
-  `plan-store.ts`) alone.
+- #1273 and #1275 are merged on `dev`. Build on `origin/dev` (`24592579` or later) and keep their
+  code: in `PlanEditor`, `reprocess-btn` keeps the `actionBusy` condition.
 
 ## Done when
 
@@ -62,11 +62,15 @@ All decisions: decided by the manager on the owner's pre-approval of 2026-12-23.
 
 ## Steps
 
-1. Service, test first. Line numbers are `a2cf65bf`.
+1. Service, test first. Line numbers are `a2cf65bf`; on `origin/dev` they have moved.
    - Add `tests/test_plan_final_sessions.py`. It uses the `svc`, `store`, `url` and `shared`
      fixtures and `_processed`, `_approve` of `tests/test_plan_row_writes_during_run.py`. It
-     checks each refused action, that the session and job row do not change, a refusal that comes
-     after the slot grant, that a discarded session is not polled, and the re-run of a rejected plan. See it fail first.
+     checks each refused action, that the session and job row do not change and no completion event
+     is sent, a refusal that comes after the slot grant, the REST codes of approve, reject and
+     process, that a discarded session is not polled, a discard during a poll (needs a human,
+     closed PR, moved head, pending handoff, while the comments are read, around a spec revision,
+     around each stage push, a failed push, just before the contract POST), and the re-run of a
+     rejected plan. See it fail first.
    - `apps/backend/plan/service.py:96`: rename `_KEEP_ON_FAILED_PROCESS` to `_FINAL_STATUSES`.
    - Before `_one_action_at_a_time` (953): add `SessionFinalError(PlanServiceError)`,
      `_refuse_final(session, what, statuses=_FINAL_STATUSES)` and `_DISCARDED`.
@@ -84,8 +88,19 @@ All decisions: decided by the manager on the owner's pre-approval of 2026-12-23.
    - `emit` (after `current = self.get`) and `emit_contract` (inside `_holding_row`, on a fresh
      `get`): refuse discarded.
    - `poll_issue_stage` (3532): return a discarded session unchanged. A discard can also land
-     during the provider calls, so check again after the row is taken: in `needs_human`, the
-     pending-advance hold and the comment-approval hold.
+     during the provider calls, so add two local helpers that read `self.get(session_id).status`:
+     `discarded()` and `refuse_discarded()`. Do not reassign `session` from them: it must keep its
+     version, so a save over another replica's change is still refused.
+     - After each `_holding_row` (needs a human, closed PR, pending advance, moved head, refused
+       comment, spec store, comment approval): if `discarded()`, return the stored session.
+     - Around the spec revision's `process_async` call: catch `SessionFinalError` and return the
+       stored session. A discard can land after the hold is released, before the run is admitted.
+     - First line of the two `before_push` and two `after_push` callbacks: `refuse_discarded()`.
+       The first advance path catches `SessionFinalError`, and the second one's handler checks
+       `discarded()`; both return the stored session.
+   - Contract POST: in `_emit_contract`'s `on_signed`, `_refuse_final(self.get(session_id),
+     "contract emits", _DISCARDED)`. `_finish_stage_handoff` catches `SessionFinalError` before its
+     catch-all and returns the stored session without saving.
    - `mcp_rpc._tool_get_task_contract`: pass the `SessionFinalError` message on.
    - `tests/test_plan_process_failed.py`: the two tests that re-ran an emitted or discarded
      session now expect the refusal.
@@ -97,18 +112,20 @@ All decisions: decided by the manager on the owner's pre-approval of 2026-12-23.
    - `ApprovalPanel`: hide the form and the gates warning for `emitted` and `discarded`, and show
      `finalSession.<status>`.
    - `PlanEditor`: disable `reprocess-btn` and the edit fields, and show the same line.
-   - `AnnotationPanel`: disable Apply and show the line in place of the select prompt.
+   - `AnnotationPanel`: disable Apply and show the line in place of the select prompt, and in place
+     of the "none applicable" text when only manual suggestions are left.
    - `ReadinessPanel`: pass `discarded` to `CheckRow`, hide Waive and show the line.
    - `PlanBoard` `isFailed`: false for `emitted`, so the card has no Re-run or Dismiss.
    - Add `finalSession.emitted` and `finalSession.discarded` to en, fr and pt-BR `common.json`.
-   - Add `__tests__/finalSession.test.tsx`.
+   - Add `__tests__/finalSession.test.tsx`. Open the readiness row before asserting that Waive is
+     gone, and give the session failed gates so the hidden gates warning is checked.
    - `PlanSessionStatus` has no `discarded`, so compare a `string`. Do not extend the type:
-     `SessionDetail.tsx` belongs to #1275.
+     `SessionDetail.tsx` would need new entries.
    Deps: none
    Traps: run frontend checks with a temporary `HOME`
    Skills: none
 3. `CHANGELOG.md` (Unreleased, Bug Fixes) and one paragraph in `guides/agent-handoff.md`. The
-   changelog says damaged sessions are not repaired.
+   changelog says damaged sessions are not repaired, and no more.
    - The discard docstrings in `plan_pipeline.py` and `service.py` say "any status except
      `emitted`". No committed OpenAPI file carries this text.
    Deps: 1
@@ -136,25 +153,14 @@ None yet.
 
 ## Not covered
 
-Sessions already damaged by this bug and partial emits (#119). See the spec, Risks.
+Sessions already damaged by this bug and partial emits (#119) are not repaired.
 
 ## Evidence
 
-Trial run on a copy (draft, nothing implemented in the worktree):
-
-- New tests and `test_plan_process_failed.py`: 47 passed. On the old code: 38 failed,
-  9 passed.
-- Related Python tests (the list above, plus the MCP, skills and invariant files), `-n 4`:
-  1054 passed.
-- `vitest run src/components/planning`: 96 passed. `finalSession.test.tsx` on the old components:
-  8 failed, 1 passed. `eslint src/components/planning`: no errors. `ruff check` on the changed
-  Python files: no new finding. `tsc --noEmit`: no errors.
-
 ## Review triage
 
-- MCP task-contract tool hid the reason: fixed, with a test.
-- A discard during a stage poll could be undone without a shared store: fixed, with a test.
-- Spec overstated the hold: sentence corrected.
-- ruff E501 and PLW0108: fixed. Editor fields of a final plan: now disabled.
-- REST approve and reject answer 400, an edit through process 404: kept, each route keeps its
-  mapping. For the manager to confirm.
+- agy-plan r1: 4 findings
+- agy-plan r1 F1 [blocker] poll_issue_stage can still change or hand off a plan discarded during provider calls => fixed (apps/backend/plan/service.py: fresh status read after each row hold, in the push callbacks and right before the contract POST; the spec revision run's SessionFinalError is caught and the stored session returned; tests/test_plan_final_sessions.py). The session is deliberately not reloaded as the review suggested, because a reload would let a save overwrite another replica's change.
+- agy-plan r1 F2 ReadinessPanel and gates-warning tests pass on the old code => fixed (apps/frontend-web/src/components/planning/__tests__/finalSession.test.tsx: opens the row and uses failed gates)
+- agy-plan r1 F3 no test for the missing completion event or the route status codes => fixed (tests/test_plan_final_sessions.py: notify_completion not called; approve and reject 400, process 404; MCP proxies the same route functions)
+- agy-plan r1 F4 manual-only suggestions on a final plan point at disabled controls => fixed (apps/frontend-web/src/components/planning/AnnotationPanel.tsx)
