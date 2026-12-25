@@ -156,3 +156,4 @@ Revert the merge commit. No stored data changes shape.
 - agy-plan r1: 2 findings
 - agy-plan r1 F1 no in-flight guard on approve, reject, emit and apply => rejected: not reachable. The only callers are button clicks in ApprovalPanel, EmitPanel and AnnotationPanel, each disabled on sessionLoading, which the fix keeps true after switching plans. React 19 applies a click's update before the next click: the reviser's temporary test double-clicked Approve and one request was sent. An early-return guard would also make the panel treat the ignored call as a success. The reason is written in the plan and spec.
 - agy-plan r1 F2 plan does not say to check seq again after the second read => fixed (plan/2026-12-25-1286-pending-action-per-session.md step 2 and the spec design; the code already checked it; a case in apps/frontend-web/src/components/planning/__tests__/pendingActionSessionSwitch.test.tsx fails when the check is removed)
+- agy-diff r1: 0 findings
