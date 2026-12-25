@@ -172,3 +172,7 @@ Draft review by three reviewers, checked against the code:
 - Fixed after the trial check: `importorskip` would have hidden a missing SDK; the
   `-n 4` evidence now uses an order that fails without the patch.
 - Not taken: dropping `agy (plan)`. The manager keeps both reviews.
+
+- agy-plan r1: 2 findings
+- agy-plan r1 F1 the import after code needs an E402 exception => fixed (tests/test_mcp_project_create.py)
+- agy-plan r1 F2 the fix is in the failing files, not in the one that changes shared state => rejected: the plan gives the reason; several files drop the mock, and changing the shared test setup would change the SDK for the whole suite
