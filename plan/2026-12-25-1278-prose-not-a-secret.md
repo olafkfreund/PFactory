@@ -101,6 +101,15 @@ None yet.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_secret_scan.py` on dev, without the one test that needs the new module → 19 failed, 41 passed
+- 1: `pytest tests/test_secret_scan.py` → 61 passed
+- 1: `pytest` on every root test that names secrets, reviews, lenses, rules or gates → 3906 passed, 69 skipped, 34 failed; all 34 are in tests/test_pfactory_mcp_tools.py, which fails in the same large run on dev (35 failed) and passes alone on both
+- 1: `ratchet_lint.py --base origin/dev` → no changed file regressed
+- 2: docs/planning-and-trust.md
+- O1: `pytest tests/test_secret_scan.py` → 61 passed
+- O2: `pytest tests/test_secret_scan.py tests/test_review_gates.py` → 95 passed
+- O3: `pytest tests/test_secret_scan.py` → 61 passed
+
 ## Review triage
 
 - agy-plan r1: 3 findings
