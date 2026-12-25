@@ -979,7 +979,7 @@ def _other_repo(stored: str | None, repo: str) -> bool:
         text = re.sub(r"^(?:www\.)?github\.com/", "", text)
         return text.rstrip("/").removesuffix(".git")
 
-    return bool(stored) and key(stored) != key(repo)
+    return stored is not None and stored != "" and key(stored) != key(repo)
 
 
 def _stale_reuse(session: PlanSession, plan_hash: str, repo: str) -> str:
