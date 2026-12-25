@@ -191,7 +191,7 @@ Revert the commit.
 
 ## Evidence
 
-- 1 red: `npx vitest run src/components/planning` with dev's page → 18 failed, 137 passed
+- 1 red: `npx vitest run src/components/planning` with dev's page → 19 failed, 136 passed
 - 1: `npx vitest run` → 627 passed, 6 skipped; typecheck, lint (0 errors) and build pass
 - 1: 47877f17
 - O1: `npx vitest run src/components/planning` → passed
@@ -208,3 +208,6 @@ Revert the commit.
 - agy-plan r1 F3 board row stays old after a refusal on the open plan => fixed (apps/frontend-web/src/stores/plan-store.ts refused calls refreshSessions; the reason moved from error to actionError, because a page test showed it vanishes when the re-read row moves the card to another column)
 - agy-plan r1 F4 refused waiver does not re-read the plan => fixed (apps/frontend-web/src/stores/plan-store.ts waiveSessionChecks; ReadinessPanel.tsx; test 'a refused waiver re-reads the plan')
 - agy-plan r1 F5 re-read race and two tests that could pass on dev => fixed (apps/frontend-web/src/stores/plan-store.ts reread takes a loadSeq number; planStoreSessionSwitch.test.tsx asserts the GET was issued and 'of two re-reads of A, the newer one wins'; the server-saved test asserts the reason and the unsaved mark, and fails on dev)
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 [blocker] the test for clearing a refused new plan's reason passes on the old code => fixed (apps/frontend-web/src/components/planning/__tests__/planStoreSessionSwitch.test.tsx)
+- agy-diff r1 F2 the server-saved test does not check the unsaved mark => fixed (apps/frontend-web/src/components/planning/__tests__/refusedAction.test.tsx)

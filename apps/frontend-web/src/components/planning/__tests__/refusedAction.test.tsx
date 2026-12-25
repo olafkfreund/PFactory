@@ -162,6 +162,7 @@ describe('a refused request', () => {
     fireEvent.click(screen.getByTestId('reprocess-btn'));
     await answered();
     reasonShown();
+    expect(screen.getByText('planEditor.unsavedChanges')).toBeInTheDocument();
     expect(screen.queryByRole('tab', { name: 'Review' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'planEditor.discard' }));
     expect(screen.getByLabelText('planEditor.title')).toHaveValue('Saved title');

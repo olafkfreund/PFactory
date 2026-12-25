@@ -173,6 +173,8 @@ describe('open session', () => {
     const run = store().ingestTextPlan({ text: 'x' } as never);
     settle(0, { detail: 'boom' }, 500);
     await expect(run).rejects.toThrow('boom');
+    expect(store().actionError).toContain('boom');
+    expect(store().actionErrorSessionId).toBeNull();
     const next = store().approveCurrentSession({ approver: 'me' });
     settle(1, session('A', 'approved'));
     await next;
