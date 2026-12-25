@@ -4,6 +4,12 @@
 
 ### Bug Fixes
 
+- An emitted or discarded plan is final (#1274). Approve, reject and process are refused like an
+  edit is, over REST and MCP, so a published plan is no longer marked rejected or planned again.
+  An emitted plan cannot be discarded. A discarded plan also refuses waive, re-gate, access
+  approval, emit and stage polling. The portal hides or disables these actions and says why. A
+  rejected plan can still be processed again. Sessions already moved off emitted or discarded are
+  not repaired.
 - A dry run, or a live emit refused by governance, keeps the epic and child issue numbers an earlier live emit recorded, so the next live emit reuses them. Before, it dropped the child numbers and the next live emit created those issues again. A session that already lost them cannot emit its issues again: a dry run shows an error naming the epic and a live emit is refused with it; create only a missing child by hand (a hosted session already `emitted` returns its record) (#1273).
 - The plan pane no longer goes blank, or shows another plan's error, when an action or a load for a plan you have left finishes. Re-process is off while another plan action runs (#1275).
 - Discard takes an optional `expected_status`. A session in another status is kept and the answer is 409 with `code: status_mismatch`, so an approval made after the caller read the session is not undone. Without the field nothing changes. The stale-ingest sweep now sends it, so a session approved during a sweep is kept (#1271).
