@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1284
 intent: intent/2026-12-25-1284-compose-env-data.md
 ---
