@@ -95,3 +95,5 @@ None yet.
 - agy-plan r1 F1 the time-out test may pass before the copy => rejected: tests/test_hub_client_copy.py fails on the old copies (2 failed), seen before the drafts
 - agy-plan r1 F2 only one GitHub provider uses the client => fixed (plan/2026-12-25-4068-hub-gh-timeout-and-comment.md)
 - agy-plan r1 F3 the pin's place on the hub's main has no local check => fixed (plan/2026-12-25-4068-hub-gh-timeout-and-comment.md)
+- agy-diff r1: 1 finding
+- agy-diff r1 F1 the time limit of the test is above the 5 s of a failed kill => fixed (tests/test_hub_client_copy.py)

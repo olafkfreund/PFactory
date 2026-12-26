@@ -23,7 +23,8 @@ if _BACKEND not in sys.path:
 from runners.github import gh_client  # noqa: E402
 from runners.github.providers.gitlab_provider import GitLabProvider  # noqa: E402
 
-_TOO_LONG = 10.0
+# Below the client's 5 s limit for a kill that did not work.
+_TOO_LONG = 3.0
 
 
 @pytest.mark.skipif(os.name != "posix", reason="process groups are POSIX")
@@ -47,7 +48,7 @@ def test_a_merge_request_comment_can_be_changed(monkeypatch: pytest.MonkeyPatch)
     seen: list[tuple[str, str, object]] = []
 
     def handle(request: httpx.Request) -> httpx.Response:
-        seen.append((request.method, request.url.path, json.loads(request.content)))
+        seen.append((request.method, request.url.raw_path.decode(), json.loads(request.content)))
         return httpx.Response(200, json={})
 
     provider = GitLabProvider(_repo="group/repo", _token="glpat-fake")  # noqa: S106
@@ -61,5 +62,5 @@ def test_a_merge_request_comment_can_be_changed(monkeypatch: pytest.MonkeyPatch)
 
     asyncio.run(provider.update_pr_comment(42, "7", "new"))
 
-    path = "/api/v4/projects/group/repo/merge_requests/42/notes/7"
+    path = "/api/v4/projects/group%2Frepo/merge_requests/42/notes/7"
     assert seen == [("PUT", path, {"body": "new"})]
