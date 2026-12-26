@@ -34,7 +34,7 @@ env:
   # The CANONICAL is pinned (reproducible comparison). The CHECKER is not:
   # a gate fetched from its own pin cannot ship its own fix (Factory#405).
   HUB_CHECKER_REF: "main"
-  HUB_SHA: "12f4814103e24a1490d9aa89bc1a4d77eff2bf62"
+  HUB_SHA: "2c2ca201c309f400fd5acd18e59e9713c56dee7b"
 
 jobs:
   drift:
