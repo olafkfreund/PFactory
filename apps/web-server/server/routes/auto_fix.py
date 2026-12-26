@@ -100,7 +100,7 @@ async def get_auto_fix_queue(projectId: str) -> list[dict[str, Any]]:
     dependencies=[Depends(require_camel_project_access("member"))],
 )
 async def check_new_issues(projectId: str) -> dict[str, Any]:
-    """Manually trigger a poll: find new issues + start each one.
+    """Manually trigger a poll: find new issues + start the oldest few.
 
     This is what the frontend's "Poll now" / refresh button calls,
     and also what the 5-min auto-poll loop in ``useAutoFix.ts`` calls
