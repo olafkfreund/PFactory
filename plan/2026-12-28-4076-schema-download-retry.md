@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 4076
 tiers:
   1: "light - one test function, with an existing check"
