@@ -84,3 +84,5 @@ None yet.
 - agy-plan r1 F1 [blocker] No test that a lasting clash still stops the start => fixed (tests/test_default_user_race.py)
 - agy-plan r1 F2 The test of a seeded start is not a plain one => fixed (tests/test_default_user_race.py)
 - agy-plan r1 F3 The losing server logs that it created the user => fixed (apps/web-server/server/database/engine.py)
+- agy-diff r1: 1 finding
+- agy-diff r1 F1 Two tests leave the engine open when they fail => rejected: only after a failure, and the test process ends right after
