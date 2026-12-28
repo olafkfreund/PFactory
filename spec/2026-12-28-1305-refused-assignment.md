@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1305
 intent: intent/2026-12-28-1305-refused-assignment.md
 ---
