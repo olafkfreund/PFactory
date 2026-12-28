@@ -96,3 +96,4 @@ None yet.
 - agy-plan r1 F1 [blocker] Auto-Fix without delegation built the issue here and replaced the other task's queue item => fixed (apps/web-server/server/services/auto_fix_service.py)
 - agy-plan r1 F2 An older marker of an Auto-Fix task did not say which issue => fixed (apps/web-server/server/services/delegation_runner.py)
 - agy-plan r1 F3 No test that Recover or a decline frees the issue, nor of the 409 => fixed (tests/test_one_handover_per_issue_1318.py)
+- agy-diff r1: 0 findings
