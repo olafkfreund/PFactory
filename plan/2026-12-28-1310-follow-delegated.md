@@ -97,12 +97,14 @@ None yet.
 
 ## Evidence
 
-- 1 red: `pytest tests/test_delegation_follow.py` with the new tests on dev's code → collection error: the follower module does not exist
 - 1: `pytest tests/test_delegation_follow.py tests/test_hub_client_copy.py` → 40 passed
-- 1: `pytest` on the tests/ files that name delegation, auto_fix, the providers or the settings → 911 passed, 26 skipped
-- 1: `pytest` on apps/web-server/tests → 468 passed
-- 2: CHANGELOG.md
-- 2: docs/dev/environment-reference.md
+- 2 red: `pytest tests/test_delegation_follow.py` with the new tests on dev's code → collection error: the follower module does not exist
+- 2: `pytest tests/test_delegation_follow.py` → 29 passed
+- 2: `pytest` on the tests/ files that name delegation, auto_fix, the providers or the settings → 911 passed, 26 skipped
+- 3: `pytest tests/test_delegation_follow.py` → 29 passed
+- 3: `pytest` on apps/web-server/tests → 468 passed
+- 4: CHANGELOG.md
+- 4: docs/dev/environment-reference.md
 - O1: `pytest tests/test_delegation_follow.py` → 29 passed
 - O2: `pytest tests/test_delegation_follow.py` → 29 passed
 - O3: `pytest tests/test_delegation_follow.py` → 29 passed
