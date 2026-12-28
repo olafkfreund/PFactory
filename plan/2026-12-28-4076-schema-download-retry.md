@@ -60,4 +60,9 @@ None yet.
 
 ## Evidence
 
+- 1: `test_kubeconform_passes` with a stand-in `kubeconform` that fails two downloads → passed after 3 runs (failed after 1 run before the change)
+- 1: `test_kubeconform_passes` with a stand-in that never gets its schema → failed after 4 runs
+- 1: `test_kubeconform_passes` with a stand-in that reports an invalid manifest → failed after 1 run
+- O1: `test_kubeconform_passes` with a stand-in `kubeconform` that fails two downloads → passed
+
 ## Review triage
