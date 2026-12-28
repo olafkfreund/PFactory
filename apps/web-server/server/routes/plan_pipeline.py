@@ -709,7 +709,7 @@ async def process(
             saved = "the edit was saved; "
         if updates is not None and updates.text is not None:
             return _session_dict(
-                await SERVICE.process_async(
+                await cast(PlanService, SERVICE).process_async(
                     session_id, text=updates.text, expected_version=updates.expected_version
                 )
             )

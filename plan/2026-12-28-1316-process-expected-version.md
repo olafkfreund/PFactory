@@ -111,6 +111,8 @@ Revert the PR. No data or schema change. CFactory then answers `pfactory_too_old
 - Step 1: the version also has the criteria as a list, because `canonical_content` joins them in
   lines and two different sets could look the same.
 - Step 1: a revision also replaces `source_format`, so it stays true for the new text.
+- Step 1: `apps/web-server/tests/test_project_authz_routes.py` is not in `files:`. Two of its tests
+  use fake sessions without a plan, so they now also fake `plan_version`.
 
 ## Evidence
 
