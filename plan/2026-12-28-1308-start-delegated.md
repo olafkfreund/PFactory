@@ -96,6 +96,20 @@ None yet.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_start_delegated_1308.py` with the new tests on dev's code → 37 failed, 3 passed
+- 1: `pytest tests/test_start_delegated_1308.py` → 40 passed
+- 1: `pytest` on the tests/ files that name delegation, auto_fix, agent_service, execution or process_monitor → 847 passed, 32 skipped
+- 1: `pytest` on apps/web-server/tests → 468 passed
+- 2: `pytest tests/test_start_delegated_1308.py` → 40 passed
+- 3: CHANGELOG.md
+- O1: `pytest tests/test_start_delegated_1308.py` → 40 passed
+- O2: `pytest tests/test_start_delegated_1308.py` → 40 passed
+- O3: `pytest tests/test_start_delegated_1308.py` → 40 passed
+- O4: `pytest tests/test_start_delegated_1308.py` → 40 passed
+- O5: `pytest tests/test_start_delegated_1308.py` → 40 passed
+- O6: `pytest tests/test_start_delegated_1308.py` → 40 passed
+- O7: `pytest tests/test_start_delegated_1308.py` → 40 passed
+
 ## Review triage
 
 - agy-plan r1: 5 findings
