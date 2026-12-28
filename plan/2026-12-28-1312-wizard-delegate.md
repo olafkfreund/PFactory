@@ -1,0 +1,105 @@
+---
+status: draft
+issue: 1312
+spec: spec/2026-12-28-1312-wizard-delegate.md
+author: olafkfreund
+tiers:
+  1: "standard - two model fields and one sync list, with tests"
+  2: "heavy - money: a wrong branch starts a paid run in place of a hand-over"
+  3: "standard - page code, with store tests and the type check"
+  4: "light - changelog"
+reviewers:
+  - agy (plan)  # what a refused or restarted task may do
+  - agy (diff)  # a provider other than the implementer
+files:
+  - intent/2026-12-28-1312-wizard-delegate.md
+  - spec/2026-12-28-1312-wizard-delegate.md
+  - plan/2026-12-28-1312-wizard-delegate.md
+  - apps/web-server/server/routes/tasks.py
+  - apps/web-server/server/routes/execution.py
+  - apps/web-server/server/services/delegation_runner.py
+  - apps/web-server/server/services/agent_process_monitor.py
+  - tests/test_refused_assignment_1305.py  # expected spec creation for a ticked task without spec.md
+  - apps/frontend-web/src/lib/api-adapter.ts
+  - apps/frontend-web/src/shared/types/ipc.ts
+  - apps/frontend-web/src/stores/task-store.ts
+  - apps/frontend-web/src/stores/__tests__/task-store.test.ts
+  - apps/frontend-web/src/__tests__/project-routing.test.tsx  # step 3
+  - tests/test_wizard_delegate_1312.py
+  - CHANGELOG.md
+dependencies: []
+---
+
+# Plan: a ticked "delegate" box never turns into a build here (#1312)
+
+Decided by the manager on the owner's pre-approval of 2026-12-23.
+
+## Why
+
+A ticked task without a linked issue, which every wizard task is, gets a paid local run.
+
+## Proposed outcome
+
+As in the intent, O1 to O5.
+
+## Design
+
+As in the spec: the field on the two models; 409 from Start when a ticked task cannot be handed
+over (no agent, no linked issue, no `spec.md`); no build of a ticked task by Recover, plan
+approval or the end of a spec creation; the queue record of #1308 as it is; the page shows the
+refusal and the status the server has.
+
+## Done when
+
+| Outcome | Proven by (`tests/test_wizard_delegate_1312.py`) | When |
+|---|---|---|
+| O1 the choice is kept | `test_the_wizard_route_keeps_the_choice_and_the_board_shows_it`, `test_the_other_create_route_keeps_the_choice`, `test_update_keeps_the_choice_only_when_sent` | pre-merge |
+| O2 handed over, one record, followed | `test_start_hands_over_and_the_server_follows` | pre-merge |
+| O3 refusal, nothing starts | `test_start_says_why_it_cannot_hand_over`, `test_start_refuses_a_ticked_task_without_a_spec`, `test_an_unticked_task_still_runs_here` | pre-merge |
+| O4 Recover, approval and spec creation build nothing | `test_recover_does_not_restart_a_ticked_task_here`, `test_approving_the_plan_does_not_start_a_ticked_task_here`, `test_a_finished_spec_creation_builds_only_an_unticked_task` | pre-merge |
+| O5 the page shows the reason and the right status | `a refused start shows the reason ...`, `... cannot be read back`, `a duplicate click ...` and `a successful start ...` in `task-store.test.ts`, and the type check | pre-merge |
+
+## Steps
+
+1. Tests first, then the field on the two models and in the update's sync list -> verify by the
+   three O1 tests.
+   Deps: none
+   Traps: the wizard uses the project route, not `POST /api/tasks`; an update writes only what
+   was sent.
+   Skills: none
+2. The refusal in Start; no build in Recover, plan approval and at the end of spec creation ->
+   verify by the O2 to O4 tests.
+   Deps: 1
+   Traps: red line: a ticked task never reaches `start_task_execution` for a build from Start,
+   Recover, plan approval or a finished spec creation, and Start never sends it to spec creation; the refusal comes before any write; an already handed-over task
+   keeps its answer; Auto-Fix is unchanged.
+   Skills: none
+3. `startTask` returns the answer; the page stops writing `in_progress` itself; on a refusal the
+   store shows the text and reads the tasks again. Also the CI fix in
+   `project-routing.test.tsx`: wait for the element (`findByTestId`), it failed once in CI ->
+   verify by `task-store.test.ts`, that test file and the type check.
+   Deps: 2
+   Traps: never persist an earlier status; a duplicate click returns no answer and must leave the
+   card as it was.
+   Skills: none
+4. `CHANGELOG.md` -> verify by `git diff`.
+   Deps: 3
+   Traps: first "Unreleased" heading.
+   Skills: none
+
+## Tests
+
+`tests/test_wizard_delegate_1312.py`, then every `tests/` and `apps/web-server/tests` file that names a changed module.
+`ruff format` and `ruff check`.
+
+## Rollback
+
+Revert the PR. No data migration.
+
+## Deviations
+
+None yet.
+
+## Evidence
+
+## Review triage
