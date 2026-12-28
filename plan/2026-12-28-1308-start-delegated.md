@@ -51,12 +51,11 @@ As in the spec.
 |---|---|---|
 | O1 Start is refused and runs nothing | `test_start_refuses_a_handed_over_task`, `test_an_earlier_queue_entry_counts` | pre-merge |
 | O2 unknown counts as handed over | `test_start_refuses_a_handed_over_task`, `test_an_assignment_that_raises_is_not_repeated`, `test_the_marker_is_replaced_whole`, `test_an_unreadable_marker_blocks_and_is_not_released` | pre-merge |
-| O3 a refused or failed hand-over starts again | `test_a_refused_hand_over_can_be_started_again`, `test_a_failed_planner_still_ends_failed`, and `test_start_hands_over_again` of #1305 | pre-merge |
+| O3 a refused or failed hand-over starts again | `test_a_refused_hand_over_can_be_started_again`, `test_a_failed_planner_still_ends_failed`, and `test_start_hands_over_again` of #1305, `test_start_marks_the_queue_item_while_it_plans` | pre-merge |
 | O4 one hand-over at a time | `test_two_start_clicks_at_once`, `test_two_auto_fix_clicks_at_once_make_one_spec`, `test_a_second_start_during_the_hand_over_is_refused`, `test_a_claim_of_a_dead_process_is_free`, `test_a_hand_over_never_joins_another_run`, `test_auto_fix_writes_the_queue_item_only_under_the_claim`, `test_the_tracker_leaves_a_claimed_task_for_the_next_round` | pre-merge |
 | O5 no other path starts or writes | `test_auto_fix_start_refuses_and_keeps_the_queue_item`, `test_no_other_path_builds_a_handed_over_task`, `test_no_path_writes_on_a_handed_over_task` | pre-merge |
 | O6 a planner run is not completed | `test_a_planner_run_does_not_end_as_completed`, `test_a_build_still_ends_as_completed` | pre-merge |
 | O7 way back | `test_a_declined_hand_over_can_be_started_again`, `test_auto_fix_starts_a_declined_task_again`, `test_recover_releases_an_unconfirmed_hand_over`, `test_recover_holds_the_claim_while_it_checks_and_releases` | pre-merge |
-| Start updates the queue item | `test_start_marks_the_queue_item_while_it_plans` | pre-merge |
 
 ## Steps
 
@@ -105,9 +104,3 @@ None yet.
 - agy-plan r1 F3 [blocker] A hand-over could join a full build and still assign => fixed (apps/web-server/server/services/delegation_runner.py)
 - agy-plan r1 F4 Spec creation, Recover and approval wrote or killed before refusing => fixed (apps/web-server/server/routes/execution.py)
 - agy-plan r1 F5 Tests missed simultaneous clicks, other paths, failed planner, declined => fixed (tests/test_start_delegated_1308.py)
-- self-review r1: 5 findings
-- self-review r1 F1 [blocker] Two records: declined queue status and delegation.json => fixed (apps/web-server/server/services/delegation_tracker.py)
-- self-review r1 F2 [blocker] Recover releases without holding the claim => fixed (apps/web-server/server/routes/execution.py)
-- self-review r1 F3 Lost Auto-Fix race may overwrite the winner's queue item => fixed (apps/web-server/server/services/auto_fix_service.py)
-- self-review r1 F4 Start or wizard hand-over has no queue item, never declined => fixed (apps/web-server/server/services/delegation_runner.py)
-- self-review r1 F5 delegation.json written non-atomically => fixed (apps/web-server/server/services/delegation_runner.py)
