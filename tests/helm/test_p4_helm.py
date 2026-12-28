@@ -75,17 +75,23 @@ def test_helm_template_renders(helm_template) -> None:
 
 
 @pytest.mark.helm
-def test_kubeconform_passes(kubeconform_available, helm_template) -> None:
+def test_kubeconform_passes(kubeconform_available, helm_template, tmp_path) -> None:
     """Every rendered manifest conforms to the current K8s OpenAPI schema."""
     import subprocess
+    import time
 
-    result = subprocess.run(
-        ["kubeconform", "-summary", "-strict"],
-        input=helm_template,
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
+    for delay in (5, 5, 5, 0):
+        result = subprocess.run(
+            ["kubeconform", "-summary", "-strict", "-cache", str(tmp_path)],
+            input=helm_template,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        # The schemas come from GitHub's file host, which is away now and then.
+        if "failed downloading schema" not in result.stdout or "Invalid: 0" not in result.stdout:
+            break
+        time.sleep(delay)
     assert result.returncode == 0, (
         f"kubeconform failed (exit {result.returncode}):\n"
         f"stdout: {result.stdout}\nstderr: {result.stderr}"
