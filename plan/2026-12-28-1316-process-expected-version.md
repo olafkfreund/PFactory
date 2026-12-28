@@ -118,6 +118,10 @@ Revert the PR. No data or schema change. CFactory then answers `pfactory_too_old
 - 1: `pytest tests/test_plan_process_expected_version.py` → 62 passed
 - 1: `pytest tests/test_*.py` → 7128 passed, 60 skipped, 4 failed; run over 40 processes at once. The 4 (`test_agent_env_sites.py`, `test_memory_lock.py`, `test_remote_control_wiring.py`) pass alone, here and on dev: `pytest` on the three files → 24 passed
 - 1: `ruff check` on the two source files → 37 findings, the same as dev
+- 1 red: `pytest tests/test_plan_process_expected_version.py` → 8 failed, the new tests for the review findings, on c7018c53
+- 1: `pytest` on the eight files of the Tests command → 418 passed, 5 skipped, with the review fixes
+- 1: `git commit` hook, the serial suite → 7097 passed, 59 skipped, 0 failed, at 5399ec50; the run before it stopped at one elapsed-time test whose name was not kept
+- 1: 5399ec50
 - 2: `python -c "yaml.safe_load(open('openapi.yaml'))"` → loads, `PlanSession` has `plan_version`
 - O1: `pytest tests/test_plan_process_expected_version.py` → 62 passed, the version tests among them
 - O2: `pytest tests/test_plan_process_expected_version.py` → 62 passed, the parser-output test among them
@@ -132,3 +136,10 @@ Revert the PR. No data or schema change. CFactory then answers `pfactory_too_old
 - codex-plan r1 F3 The action lock does not keep emit and stage changes out => fixed (spec/2026-12-28-1316-process-expected-version.md)
 - codex-plan r1 F4 A newer approval or review leaves both expected values unchanged => fixed (spec/2026-12-28-1316-process-expected-version.md)
 - codex-plan r1 F5 The O2 test passes when the fields are emptied => fixed (plan/2026-12-28-1316-process-expected-version.md)
+- codex-diff r1: 6 findings
+- codex-diff r1 F1 [blocker] Without a job store a concurrent edit can get in during the run => rejected: only development runs without a job store, and there every plan run has this gap already; production has the store
+- codex-diff r1 F2 [blocker] The version is computed after the answer, so it can name newer text => fixed (5399ec50)
+- codex-diff r1 F3 Criteria joined by newlines can give two sets one version => fixed (5399ec50)
+- codex-diff r1 F4 New text is parsed on the event loop => fixed (5399ec50)
+- codex-diff r1 F5 A revision keeps the old source_format => fixed (5399ec50)
+- codex-diff r1 F6 The race tests do not act from another replica => fixed (5399ec50)
