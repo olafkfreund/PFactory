@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1318
 intent: intent/2026-12-28-1318-one-handover-per-issue.md
 ---
