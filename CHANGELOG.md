@@ -4,6 +4,11 @@
 
 ### Bug Fixes
 
+- An issue is no longer shown as delegated to Copilot or GitLab Duo when nobody was assigned,
+  or when the planner failed, ran out of time or made no plan. The task and the Auto-Fix item
+  say why, and you can start it again (#1305).
+- A delegated issue's planning run is no longer continued as a full paid build on this server
+  (#1305).
 - A `gh` call that may write (a comment, a new issue, a merge) is no longer repeated after a
   time-out; it may have reached GitHub the first time (Factory#4072).
 - A `gh` call that runs out of time now ends in time, also when something it started
