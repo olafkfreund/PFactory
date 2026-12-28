@@ -22,6 +22,14 @@ from plan.service import SERVICE, StaleSessionError  # noqa: E402
 from server.routes import contract_events  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _sign_in_off(monkeypatch):
+    """These apps carry no caller; the administrator check has its own tests."""
+    from server.routes import project_authz  # noqa: PLC0415 - path set above
+
+    monkeypatch.setattr(project_authz, "_auth_disabled", lambda: True)
+
+
 def _client() -> TestClient:
     app = FastAPI()
     app.include_router(contract_events.router)
