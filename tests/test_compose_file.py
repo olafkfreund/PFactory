@@ -62,7 +62,7 @@ def test_no_exception_makes_docker_read_the_data_folder() -> None:
 
     It then stops on a folder only the container user may open, like data/gh.
     """
-    lines = (ROOT / ".dockerignore").read_text().splitlines()
+    lines = map(str.strip, (ROOT / ".dockerignore").read_text().splitlines())
     exceptions = [line.removesuffix("/**") for line in lines if line.startswith("!")]
     assert not [line for line in exceptions if set(line) & set("*?[")]
 
