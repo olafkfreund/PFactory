@@ -28,6 +28,7 @@ from server.routes.organizations import ROLE_LEVELS
 from server.routes.project_authz import (
     is_service_principal,
     require_camel_project_access,
+    require_deployment_admin,
     require_path_project_role,
     require_project_role,
     require_repo_project_role,
@@ -639,7 +640,7 @@ async def plan_review_pr(
     }
 
 
-@router.post("/cli/install")
+@router.post("/cli/install", dependencies=[Depends(require_deployment_admin)])
 def install_github_cli():
     """Install GitHub CLI (gh) from the official GitHub repository.
 
@@ -750,7 +751,7 @@ def install_github_cli():
     }
 
 
-@router.get("/auth/check")
+@router.get("/auth/check", dependencies=[Depends(require_deployment_admin)])
 async def check_github_auth():
     """Check if user is authenticated with GitHub CLI."""
     result = run_gh_command(["auth", "status"])
@@ -764,7 +765,7 @@ async def check_github_auth():
     return {"success": True, "data": {"authenticated": authenticated, "username": username}}
 
 
-@router.get("/auto-detect")
+@router.get("/auto-detect", dependencies=[Depends(require_deployment_admin)])
 async def auto_detect_github(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -882,7 +883,7 @@ async def _monitor_gh_auth(proc: asyncio.subprocess.Process, principal: object =
         pass
 
 
-@router.post("/auth/start")
+@router.post("/auth/start", dependencies=[Depends(require_deployment_admin)])
 async def start_github_auth(request: Request):
     """Start GitHub CLI authentication flow using device code.
 
@@ -997,7 +998,7 @@ async def start_github_auth(request: Request):
         }
 
 
-@router.get("/auth/status")
+@router.get("/auth/status", dependencies=[Depends(require_deployment_admin)])
 async def check_github_auth_status():
     """Poll for GitHub auth flow completion.
 
@@ -1024,7 +1025,7 @@ async def get_github_token():
     return {"success": True, "data": {"hasToken": has_token}}
 
 
-@router.post("/persist-token")
+@router.post("/persist-token", dependencies=[Depends(require_deployment_admin)])
 async def persist_github_token(
     request: PersistTokenRequest,
     http_request: Request,
@@ -1043,7 +1044,7 @@ async def persist_github_token(
     return {"success": False, "error": "Failed to persist token"}
 
 
-@router.get("/user")
+@router.get("/user", dependencies=[Depends(require_deployment_admin)])
 async def get_github_user():
     """Get authenticated GitHub username."""
     result = run_gh_command(["api", "user", "-q", ".login"])
@@ -1052,7 +1053,7 @@ async def get_github_user():
     return {"success": True, "data": {"username": ""}}
 
 
-@router.get("/repos")
+@router.get("/repos", dependencies=[Depends(require_deployment_admin)])
 async def list_github_user_repos():
     """List repositories for authenticated user."""
     result = run_gh_command(
@@ -1075,7 +1076,7 @@ async def list_github_user_repos():
     return {"success": True, "data": {"repos": []}}
 
 
-@router.get("/orgs")
+@router.get("/orgs", dependencies=[Depends(require_deployment_admin)])
 async def list_github_orgs():
     """List organizations for authenticated user."""
     result = run_gh_command(["api", "user/orgs", "-q", ".[].login"])
@@ -1116,7 +1117,7 @@ async def get_github_branches(
     return {"success": True, "data": []}
 
 
-@router.post("/repos")
+@router.post("/repos", dependencies=[Depends(require_deployment_admin)])
 async def create_github_repo(request: CreateRepoRequest):
     """Create a new GitHub repository."""
     args = ["repo", "create", request.repoName, "--confirm"]

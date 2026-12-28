@@ -66,7 +66,7 @@ def client(tmp_path):
         if "X-Test-Service" in request.headers:
             request.state.user["is_service"] = True
         if key_org := request.headers.get("X-Test-Key-Org"):
-            request.state.user.update(api_key_id="k1", org_id=key_org)
+            request.state.user.update(api_key_id="k1", org_id=key_org, scopes=["api", "admin"])
         return await call_next(request)
 
     with TestClient(app) as c:

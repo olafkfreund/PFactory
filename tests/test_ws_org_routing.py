@@ -567,7 +567,9 @@ def test_start_routes_pass_request_principal_to_emitters(socket_app, monkeypatch
     monkeypatch.setattr(
         pty_manager_mod,
         "get_pty_manager",
-        lambda: SimpleNamespace(create_session=lambda **_kw: "term-1", write=lambda *_a: None),
+        lambda: SimpleNamespace(
+            create_session=lambda **_kw: SimpleNamespace(id="term-1", write=lambda _d: None)
+        ),
     )
 
     class ImmediateThread:

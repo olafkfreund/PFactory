@@ -9,7 +9,11 @@ from typing import Any
 
 from server.config import get_settings
 from server.database import engine
-from server.routes.project_authz import authorize_project_for_user, is_service_principal
+from server.routes.project_authz import (
+    authorize_project_for_user,
+    is_deployment_admin,
+    is_service_principal,
+)
 from server.services import project_paths
 
 
@@ -25,16 +29,34 @@ async def project_ok(
     return True
 
 
+async def deployment_admin(user: dict[str, Any] | None) -> bool:
+    try:
+        async with engine.async_session_factory() as db:
+            return await is_deployment_admin(user, db)
+    except Exception:  # noqa: BLE001 - lookup failure fails closed
+        return False
+
+
 async def may_use(user: dict[str, Any] | None, session: Any) -> bool:
     if get_settings().DISABLE_AUTH and (user or {}).get("id") == "default":
         return True
-    if session.owner_id is None:
-        return bool(session.project_id) and await project_ok(user, session.project_id, "admin")
-    if is_service_principal(user):
-        return True
-    if not isinstance(user, dict) or not user.get("id"):
+    # a shell can read every deployment secret, whoever's project it sits in
+    if not await deployment_admin(user):
         return False
-    return user["id"] == session.owner_id and await project_ok(user, session.project_id, "admin")
+    service = is_service_principal(user)
+    uid = user.get("id") if isinstance(user, dict) else None
+    if session.project_id is None:
+        # a shell outside any project is its creator's (and the service principal's)
+        return service or (uid is not None and uid == session.owner_id)
+    if session.owner_id is None:
+        return await project_ok(user, session.project_id, "admin")
+    if service:
+        return True
+    return (
+        uid is not None
+        and uid == session.owner_id
+        and await project_ok(user, session.project_id, "admin")
+    )
 
 
 project_id_for_path = project_paths.project_id_for_path

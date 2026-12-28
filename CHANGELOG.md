@@ -4,6 +4,19 @@
 
 ## 0.10.0 - 2026-12-28
 
+### Security
+
+- Reading stored secrets, changing deployment settings or credentials, running installs, logins, pulls and updates on the host, opening or driving a terminal, `/api/contract-events`, writing the host GitHub token into a project, detecting tools and accounts on the host, listing the host GitHub account, registering a project from a local path, scanning host folders outside a project, typing in the live agent console, and reading server logs or cross-project search now need a deployment administrator: the shared API token, a local user with role `admin`, or an OIDC user who is admin or owner of the OIDC default organization. Other signed-in users get 403, including project admins who used terminals before. An administrator's API key needs the `admin` scope; `task:merge` keys no longer pass, so automation on these routes needs a new key. See `guides/api-tokens.md`.
+- Repositories are cloned with `core.symlinks=false`, so a link in a repository cannot point at a host file.
+- No request follows a link that is already on disk out of a project, its task folder or its clone, for reading, writing or deleting. A project that relies on such a link (for example a `.venv` pointing into the system) shows an error on that file.
+- A personal `acw_` key works only in its own organization; changing members, roles or organizations, revoking keys, erasing a user and reading the audit log need the `admin` scope. Automation with narrower keys on these routes needs a new key.
+- Let only people you trust start agent runs, clone projects or set a project's MCP commands: agents run commands as the server user.
+- `POST /api/auth/register` is closed: it needs the shared API token (or auth switched off).
+- `POST /api/users/{user_id}/gdpr-erasure` needs that user or a deployment administrator.
+- `GET /api/settings/token` returns only the last 4 characters; `GET /api/settings` masks stored keys and drops undeclared ones for non-administrators, and masks undeclared key, token, secret and password entries for administrators.
+- OIDC installs: map an identity-provider group to `admin` (`oidc.groupToRole` / `APP_OIDC_GROUP_TO_ROLE`), or no SSO user is an administrator.
+- Before and after upgrading, follow the steps in `guides/api-tokens.md` (check automation keys; shared token, JWT secret and `acw_` keys first; then accounts, audit, KMS key, other secrets).
+
 ### Bug Fixes
 
 - One issue is now handed to Copilot or GitLab Duo only once per project. Before, two tasks

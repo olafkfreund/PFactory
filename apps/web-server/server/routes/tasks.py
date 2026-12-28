@@ -34,6 +34,7 @@ from ..services.git_utils import run_git_command
 from .project_authz import (
     is_service_principal,
     require_body_project_access,
+    require_deployment_admin,
     require_path_project_role,
     require_project_role,
     require_task_access,
@@ -4497,7 +4498,7 @@ def get_terminal_command(terminal: str, path: str) -> list[str]:
     return terminal_commands.get(terminal, terminal_commands.get("system", ["xterm"]))
 
 
-@router.post("/worktree/open-in-ide")
+@router.post("/worktree/open-in-ide", dependencies=[Depends(require_deployment_admin)])
 async def open_worktree_in_ide(
     request: OpenInIDERequest,
     http_request: Request,
@@ -4556,7 +4557,7 @@ async def open_worktree_in_ide(
         return {"success": False, "error": "Failed to open IDE"}
 
 
-@router.post("/worktree/open-in-terminal")
+@router.post("/worktree/open-in-terminal", dependencies=[Depends(require_deployment_admin)])
 async def open_worktree_in_terminal(
     request: OpenInTerminalRequest,
     http_request: Request,
@@ -4612,7 +4613,7 @@ async def open_worktree_in_terminal(
         return {"success": False, "error": "Failed to open terminal"}
 
 
-@router.post("/worktree/detect-tools")
+@router.post("/worktree/detect-tools", dependencies=[Depends(require_deployment_admin)])
 async def detect_worktree_tools():
     """
     Detect installed IDEs and terminal emulators on the system.

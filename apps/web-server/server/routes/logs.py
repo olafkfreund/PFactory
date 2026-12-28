@@ -6,11 +6,12 @@ Provides API endpoints to view, search, and manage application logs.
 
 import logging
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import PlainTextResponse, StreamingResponse
 from pydantic import BaseModel
 
 from server.error_ref import error_message
+from server.routes.project_authz import require_deployment_admin
 
 from ..logging_config import LOG_DIR, clear_logs, get_log_files, get_recent_logs
 
@@ -86,7 +87,7 @@ class FrontendLogsResponse(BaseModel):
 # --------------------------------------------------------------------------
 
 
-@router.get("/", response_model=LogFilesResponse)
+@router.get("/", dependencies=[Depends(require_deployment_admin)], response_model=LogFilesResponse)
 async def list_log_files():
     """List all available log files with their sizes."""
     log_files = get_log_files()
@@ -155,7 +156,9 @@ async def receive_frontend_logs(request: FrontendLogsRequest):
         )
 
 
-@router.get("/{log_type}", response_model=LogsResponse)
+@router.get(
+    "/{log_type}", dependencies=[Depends(require_deployment_admin)], response_model=LogsResponse
+)
 async def get_logs(
     log_type: str,
     lines: int = Query(100, ge=1, le=10000, description="Number of lines to return"),
@@ -189,7 +192,11 @@ async def get_logs(
     )
 
 
-@router.get("/{log_type}/raw", response_class=PlainTextResponse)
+@router.get(
+    "/{log_type}/raw",
+    dependencies=[Depends(require_deployment_admin)],
+    response_class=PlainTextResponse,
+)
 async def get_raw_logs(
     log_type: str,
     lines: int = Query(100, ge=1, le=10000, description="Number of lines to return"),
@@ -219,7 +226,7 @@ async def get_raw_logs(
         )
 
 
-@router.get("/{log_type}/download")
+@router.get("/{log_type}/download", dependencies=[Depends(require_deployment_admin)])
 async def download_logs(log_type: str):
     """Download a log file."""
     log_files = get_log_files()
@@ -246,7 +253,11 @@ async def download_logs(log_type: str):
     )
 
 
-@router.delete("/{log_type}", response_model=ClearLogsResponse)
+@router.delete(
+    "/{log_type}",
+    dependencies=[Depends(require_deployment_admin)],
+    response_model=ClearLogsResponse,
+)
 async def clear_log_file(log_type: str):
     """Clear a specific log file."""
     log_files = get_log_files()
@@ -269,7 +280,9 @@ async def clear_log_file(log_type: str):
         )
 
 
-@router.delete("/", response_model=ClearLogsResponse)
+@router.delete(
+    "/", dependencies=[Depends(require_deployment_admin)], response_model=ClearLogsResponse
+)
 async def clear_all_logs():
     """Clear all log files."""
     success = clear_logs()

@@ -23,7 +23,7 @@ from server.mcp_remote.auth import MCP_READ_SCOPE
 from ..database import ApiKey, OrgMember, User
 from ..database.engine import get_db
 from .auth_routes import get_current_user
-from .organizations import _role_level
+from .organizations import _role_level, require_wide_key
 
 logger = logging.getLogger(__name__)
 
@@ -261,6 +261,7 @@ async def list_api_keys(
 
 @router.delete(
     "/{key_id}",
+    dependencies=[Depends(require_wide_key)],
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Revoke (delete) an API key",
 )
