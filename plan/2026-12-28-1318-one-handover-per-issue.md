@@ -79,13 +79,16 @@ None yet.
 
 ## Evidence
 
-- 1 red: the new file on HEAD's code (`git archive`) → 14 failed, 2 passed
-- 1: `pytest tests/test_one_handover_per_issue_1318.py` → 16 passed
-- 1: `pytest` on the tests/ files that name a changed module → 292 passed
-- 1: `pytest --asyncio-mode=auto` on the apps/web-server files that name one → 36 passed
-- 1: `ruff check` on the three changed source files → 44 findings, the same as HEAD; none in the test
+- 1 red: `pytest tests/test_one_handover_per_issue_1318.py` with the new tests on dev's code → 18 failed, 3 passed
+- 1: `pytest tests/test_one_handover_per_issue_1318.py` → 21 passed
+- 1: `pytest` on the tests/ files that name delegation, auto_fix, the providers or the settings → 958 passed, 26 skipped
+- 1: `pytest` on apps/web-server/tests → 468 passed
 - 2: CHANGELOG.md
-- O1, O2, O3, O4, O5: `pytest tests/test_one_handover_per_issue_1318.py` → 16 passed
+- O1: `pytest tests/test_one_handover_per_issue_1318.py` → 21 passed
+- O2: `pytest tests/test_one_handover_per_issue_1318.py` → 21 passed
+- O3: `pytest tests/test_one_handover_per_issue_1318.py` → 21 passed
+- O4: `pytest tests/test_one_handover_per_issue_1318.py` → 21 passed
+- O5: `pytest tests/test_one_handover_per_issue_1318.py` → 21 passed
 
 ## Review triage
 
