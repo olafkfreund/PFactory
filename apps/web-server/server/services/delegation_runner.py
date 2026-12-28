@@ -63,6 +63,8 @@ ASSIGNMENT_REFUSED = (
     "the provider did not accept the assignment. Check that Copilot (GitLab: Duo) "
     "is switched on for this repository and that the token may start it"
 )
+# For routes that would build here a task the person asked to hand over (#1312).
+PRESS_START = "'Delegate coding' is ticked: nothing was started here. Press Start to hand it over."
 # The whole HTTP answer: our own text, never an exception's.
 NOT_DELEGATED = "Not delegated. The task says why."
 
@@ -134,6 +136,13 @@ def _queued_as_handed_over(project_id: str, spec_id: str) -> bool:
 def handed_over(project_id: str, spec_id: str, spec_dir: Path) -> bool:
     """Whether the agent has, or may have, this task."""
     return (spec_dir / MARKER_FILE).exists() or _queued_as_handed_over(project_id, spec_id)
+
+
+def delegation_asked(spec_dir: Path) -> bool:
+    """Whether the task is to be handed over, not built here."""
+    from server.services.auto_fix_service import _read_task_metadata  # noqa: PLC0415
+
+    return bool(_read_task_metadata(spec_dir).get("enableDelegation"))
 
 
 def unconfirmed(project_id: str, spec_id: str, spec_dir: Path) -> bool:

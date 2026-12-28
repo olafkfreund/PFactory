@@ -316,6 +316,19 @@ class AgentProcessMonitorMixin:
                 task_id, project_path / ".pfactory" / "specs" / safe_spec_component(spec_id)
             )
 
+    async def _park_ticked_task(self, project_path: Path, spec_id: str, task_id: str) -> None:
+        """Leave a task that is to be handed over in the backlog, and say why (#1312)."""
+        from .delegation_runner import PRESS_START  # noqa: PLC0415 - import cycle
+        from .task_log_writer import TaskLogWriter  # noqa: PLC0415
+
+        spec_dir = project_path / ".pfactory" / "specs" / spec_id
+        project_id = task_id.partition(":")[0]
+        writer = TaskLogWriter(spec_dir, task_id=task_id, project_id=project_id)
+        writer.add_entry(spec_id, TaskPhase.PLANNING, "info", PRESS_START)
+        writer.set_phase_status(spec_id, TaskPhase.PLANNING, "completed")
+        await writer.flush_db()
+        await self._update_plan_status(project_path, spec_id, "backlog", task_id)
+
     async def _monitor_process(  # noqa: PLR0913, PLR0911, PLR0912, PLR0915
         self,
         task_id: str,
@@ -605,6 +618,20 @@ class AgentProcessMonitorMixin:
                             self._task_profiles.pop(task_id, None)
                             self._task_rate_limits.pop(task_id, None)
                             self._task_subtask_states.pop(task_id, None)
+
+                            # #1312: a ticked task is not built here. The newest dir
+                            # may be another task's, so look at this task's own too.
+                            from .delegation_runner import delegation_asked  # noqa: PLC0415
+
+                            own = specs_dir / safe_spec_component(task_id.split(":", 1)[-1])
+                            ticked = next(
+                                (d for d in (own, detected_spec_dir) if delegation_asked(d)),
+                                None,
+                            )
+                            if ticked:
+                                await self._park_ticked_task(project_path, ticked.name, task_id)
+                                finished = True  # terminal status is saved
+                                return
 
                             # Auto-start task execution
                             try:

@@ -20,9 +20,11 @@ from server.error_ref import error_message
 from server.services import run_leases
 from server.services.delegation_runner import (
     MARKER_FILE,
+    PRESS_START,
     AlreadyDelegatedError,
     check_hand_over,
     claim,
+    delegation_asked,
     handed_over,
     refuse_start,
     unconfirmed,
@@ -37,6 +39,24 @@ from .tasks import _refresh_board, split_task_id, sync_worktree_to_main_spec
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+# #1312: a ticked task that cannot be handed over starts nothing.
+_BUILD_HERE = (
+    "To build it here, create the task again without that box, or set "
+    "metadata.enableDelegation to false with PUT /api/tasks/{task_id}."
+)
+NO_AGENT = (
+    "Not started: 'Delegate coding' is ticked, but this project's git provider has no "
+    "coding agent (only GitHub and GitLab do). " + _BUILD_HERE
+)
+NO_ISSUE = (
+    "Not started: 'Delegate coding' is ticked, but this task has no linked issue to hand "
+    "over. " + _BUILD_HERE
+)
+NO_SPEC = (
+    "Not started: 'Delegate coding' is ticked, but this task has no spec.md to hand over. "
+    + _BUILD_HERE
+)
 
 
 # --------------------------------------------------------------------------
@@ -164,6 +184,8 @@ async def start_task(task_id: str, request: StartTaskRequest, raw_request: Reque
                 await check_hand_over(project_id, spec_id, spec_dir, get_agent_service())
             else:
                 refuse_start(project_id, spec_id, spec_dir)
+                if blocker := _cannot_hand_over(project_id, spec_dir):
+                    raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=blocker)
             return await _start_task(task_id, request, raw_request, project_id, spec_id, hands_over)
     except AlreadyDelegatedError as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=e.detail) from None
@@ -171,20 +193,35 @@ async def start_task(task_id: str, request: StartTaskRequest, raw_request: Reque
 
 def _hands_over(project_id: str, spec_dir: Path) -> bool:
     """Whether Start gives this task to Copilot/Duo instead of building it."""
+    return delegation_asked(spec_dir) and _cannot_hand_over(project_id, spec_dir) is None
+
+
+def _cannot_hand_over(project_id: str, spec_dir: Path) -> str | None:
+    """Why a task that asks for delegation cannot be handed over, in our words."""
     from server.services.auto_fix_service import _read_task_metadata  # noqa: PLC0415
 
     delegation = _read_task_metadata(spec_dir)
+    if not delegation.get("enableDelegation"):
+        return None
     provider_type = (
         ((load_projects().get(project_id) or {}).get("settings") or {}).get("gitProvider")
         or "github"
     ).lower()
+    if provider_type not in ("github", "gitlab"):
+        return NO_AGENT
     issue_number = delegation.get("githubIssueNumber")
-    return (
-        bool(delegation.get("enableDelegation"))
-        and provider_type in ("github", "gitlab")
-        and (isinstance(issue_number, int) or str(issue_number).isdigit())
-        and (spec_dir / "spec.md").exists()
-    )
+    if _issue_number(issue_number) is None:
+        return NO_ISSUE
+    if not (spec_dir / "spec.md").exists():
+        return NO_SPEC
+    return None
+
+
+def _issue_number(value: object) -> int | None:
+    """A linked issue's number: a positive int or digit string, never a bool."""
+    if isinstance(value, str) and value.isdigit():
+        value = int(value)
+    return value if type(value) is int and value > 0 else None
 
 
 async def _start_task(  # noqa: PLR0913
@@ -244,9 +281,7 @@ async def _start_task(  # noqa: PLR0913
         ((load_projects().get(project_id) or {}).get("settings") or {}).get("gitProvider")
         or "github"
     ).lower()
-    issue_number = delegation.get("githubIssueNumber")
-    if isinstance(issue_number, str) and issue_number.isdigit():
-        issue_number = int(issue_number)
+    issue_number = _issue_number(delegation.get("githubIssueNumber"))
     wants_delegation = bool(delegation.get("enableDelegation"))
 
     if not hands_over and (not test_plan.exists() or not plan_is_valid):
@@ -388,6 +423,7 @@ async def _start_task(  # noqa: PLR0913
                         "[StartTask] Failed to persist spec creation status: %s", sanitize_log(e)
                     )
 
+                _refresh_board(project_id, spec_dir)
                 # Emit status to show spec creation in progress
                 await emit_task_status(task_id, "in_progress")
                 return {
@@ -541,7 +577,7 @@ async def _start_task(  # noqa: PLR0913
     # Copilot delegation AND the project's git provider is GitHub AND we
     # know which issue this task came from, hand off to the shared
     # delegation runner instead of running the local coder/QA pipeline.
-    if wants_delegation and provider_type in ("github", "gitlab") and isinstance(issue_number, int):
+    if wants_delegation and provider_type in ("github", "gitlab") and issue_number is not None:
         from server.services.delegation_runner import (
             NOT_DELEGATED,
             NotDelegatedError,
@@ -556,7 +592,7 @@ async def _start_task(  # noqa: PLR0913
                 project_id=project_id,
                 project_path=project_path,
                 spec_id=spec_id,
-                issue_number=int(issue_number),
+                issue_number=issue_number,
                 provider=provider,
                 claimed=hands_over,
             )
@@ -581,12 +617,6 @@ async def _start_task(  # noqa: PLR0913
             "commentSkippedAsDuplicate": result["commentSkippedAsDuplicate"],
             "copilotAssigned": result["copilotAssigned"],
         }
-
-    if wants_delegation and not isinstance(issue_number, int):
-        logger.warning(
-            "[StartTask] Task %s has enableDelegation=true but no githubIssueNumber in metadata — falling through to local execution",
-            sanitize_log(task_id),
-        )
 
     try:
         await agent_service.start_task_execution(
@@ -613,6 +643,7 @@ async def _start_task(  # noqa: PLR0913
         except (json.JSONDecodeError, OSError) as e:
             logger.warning("[StartTask] Failed to persist status: %s", sanitize_log(e))
 
+        _refresh_board(project_id, spec_dir)
         # Emit status change for real-time frontend update
         await emit_task_status(task_id, "in_progress")
     except AlreadyDelegatedError:
@@ -754,7 +785,8 @@ async def recover_task(task_id: str, request: RecoverTaskRequest = RecoverTaskRe
     # Reset status from request body or default to backlog
     reset_status = request.targetStatus or "backlog"
     auto_restarted = False
-    auto_restart_error = None
+    # #1312: a restart here would build a task that is to be handed over.
+    auto_restart_error = PRESS_START if auto_restart and delegation_asked(spec_dir) else None
 
     # Reset any reviewReason when moving out of human review states
     if reset_status in ("backlog", "in_progress", "ai_review", "done"):
@@ -764,7 +796,7 @@ async def recover_task(task_id: str, request: RecoverTaskRequest = RecoverTaskRe
     plan_file.write_text(json.dumps(plan, indent=2))
 
     # Auto-restart if requested
-    if auto_restart:
+    if auto_restart and not auto_restart_error:
         try:
             await agent_service.start_task_execution(
                 task_id=task_id,

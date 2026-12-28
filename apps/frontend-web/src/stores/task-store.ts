@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import type { Task, TaskStatus, ImplementationPlan, Subtask, TaskMetadata, ExecutionProgress, ExecutionPhase, ReviewReason, TaskDraft, SubtaskStatus } from '../shared/types';
 import { useProjectStore } from './project-store';
+import { toast } from '../hooks/use-toast';
 
 // Fields that can be included in a full task update from WebSocket events
 export interface TaskFullUpdate {
@@ -542,30 +543,26 @@ export async function createTask(
 }
 
 /**
- * Start a task - updates status to in_progress and starts execution
+ * Start a task. The card shows in_progress at once; the server records the status.
  */
 export async function startTask(taskId: string, options?: { parallel?: boolean; workers?: number }): Promise<void> {
   const store = useTaskStore.getState();
   const task = store.tasks.find(t => t.id === taskId || t.specId === taskId);
-  const previousStatus = task?.status || 'backlog';
 
-  // Optimistically update local state to in_progress
   store.updateTaskStatus(taskId, 'in_progress');
 
-  // Persist status change to backend
-  try {
-    await window.API.updateTaskStatus(taskId, 'in_progress');
-  } catch (error) {
-    // Rollback on failure - restore previous status
-    store.updateTaskStatus(taskId, previousStatus);
-    if (window.DEBUG) {
-      console.error('Failed to persist task status:', error);
-    }
-    throw error; // Re-throw so caller can handle
-  }
+  const result = await window.API.startTask(taskId, options);
+  if (result?.success) return;
 
-  // Start the actual execution
-  window.API.startTask(taskId, options);
+  // A duplicate click (no answer) or a refusal: the card as it was, not persisted.
+  if (task) {
+    const { status, reviewReason, executionProgress } = task;
+    store.updateTask(taskId, { status, reviewReason, executionProgress });
+  }
+  if (!result) return;
+  toast({ variant: 'destructive', title: 'Task not started', description: result.error });
+  // A failed start can still have moved the card: show where the server has it.
+  if (task) await loadTasks(task.projectId);
 }
 
 /**
