@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1312
 spec: spec/2026-12-28-1312-wizard-delegate.md
 author: olafkfreund
