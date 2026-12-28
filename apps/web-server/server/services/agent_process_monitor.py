@@ -48,6 +48,7 @@ class AgentProcessMonitorMixin:
         _task_profiles: dict[str, dict[str, Any]]
         _task_log_writers: dict[str, tuple[TaskLogWriter, TaskLogWriter]]
         _task_stopped: set[str]
+        _planner_only: set[str]
         _task_user_ids: dict[str, str]
         _task_sequence_numbers: dict[str, int]
         _last_emitted_task_update: dict[str, tuple[Any, ...]]
@@ -336,6 +337,12 @@ class AgentProcessMonitorMixin:
         # Set once the terminal status is saved; after that an interruption
         # must not rewrite it as failed (#863).
         finished = False
+        # A retry's monitor gets no command and keeps the first run's answer.
+        if cmd:
+            if "--stop-after-planning" in cmd:
+                self._planner_only.add(task_id)
+            else:
+                self._planner_only.discard(task_id)
 
         try:
             # Periodic sync loop (every 3 seconds) while process is running
@@ -948,13 +955,18 @@ class AgentProcessMonitorMixin:
                             sanitize_log(e),
                         )
 
+            # A planner-only run that succeeded is not a finished task: the
+            # delegation runner says how it ends (#1308).
+            planned_only = return_code == 0 and task_id in self._planner_only
+            self._planner_only.discard(task_id)
+
             # Update test_plan.json status for frontend display.
             # emit_events=False (Issue #14): the subsequent _emit_progress
             # call at lines ~1830/1856 is the SINGLE canonical terminal
             # emission. Letting _update_plan_status also emit produced the
             # 5-event flurry + phase:N/A blip — kept the file write here,
             # moved the WebSocket events to the explicit _emit_progress.
-            if spec_id and project_path:
+            if spec_id and project_path and not planned_only:
                 status = "completed" if return_code == 0 else "failed"
                 logger.info(
                     "[AgentService._monitor_process] About to call _update_plan_status: "
@@ -976,7 +988,7 @@ class AgentProcessMonitorMixin:
             # Emit completion/failure progress with previous_phase to trigger status event
             # NOTE: Cleanup is deferred until AFTER these emissions so _emit_progress
             # can still read _spec_dirs (for plan file), _task_sequence_numbers, and _task_start_times  # noqa: E501
-            if return_code == 0:
+            if return_code == 0 and not planned_only:
                 await self._emit_progress(
                     TaskProgress(
                         task_id=task_id,
@@ -1002,7 +1014,7 @@ class AgentProcessMonitorMixin:
                         )
                     except Exception:  # noqa: BLE001
                         logger.debug("Failed to send task completion notification", exc_info=True)
-            else:
+            elif return_code != 0:
                 logger.error(
                     "[AgentService] Task %s failed with exit code %s",
                     sanitize_log(task_id),

@@ -4,9 +4,11 @@ Task execution routes.
 Handles starting, stopping, and monitoring task execution.
 """
 
+import contextlib
 import json
 import logging
-from typing import Annotated
+from pathlib import Path
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
@@ -16,6 +18,15 @@ from factory_common.logsafe import sanitize_log
 from server.database.engine import get_db
 from server.error_ref import error_message
 from server.services import run_leases
+from server.services.delegation_runner import (
+    MARKER_FILE,
+    AlreadyDelegatedError,
+    check_hand_over,
+    claim,
+    handed_over,
+    refuse_start,
+    unconfirmed,
+)
 
 from ..services.agent_service import get_agent_service
 from ..websockets.events import emit_task_status
@@ -144,6 +155,49 @@ async def start_task(task_id: str, request: StartTaskRequest, raw_request: Reque
             detail="Task/spec not found",
         )
 
+    # #1308: a handed-over task runs nothing here, not even spec creation. A
+    # hand-over holds its claim from here, before anything is written or stopped.
+    hands_over = _hands_over(project_id, spec_dir)
+    try:
+        with claim(spec_dir) if hands_over else contextlib.nullcontext():
+            if hands_over:
+                await check_hand_over(project_id, spec_id, spec_dir, get_agent_service())
+            else:
+                refuse_start(project_id, spec_id, spec_dir)
+            return await _start_task(task_id, request, raw_request, project_id, spec_id, hands_over)
+    except AlreadyDelegatedError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=e.detail) from None
+
+
+def _hands_over(project_id: str, spec_dir: Path) -> bool:
+    """Whether Start gives this task to Copilot/Duo instead of building it."""
+    from server.services.auto_fix_service import _read_task_metadata  # noqa: PLC0415
+
+    delegation = _read_task_metadata(spec_dir)
+    provider_type = (
+        ((load_projects().get(project_id) or {}).get("settings") or {}).get("gitProvider")
+        or "github"
+    ).lower()
+    issue_number = delegation.get("githubIssueNumber")
+    return (
+        bool(delegation.get("enableDelegation"))
+        and provider_type in ("github", "gitlab")
+        and (isinstance(issue_number, int) or str(issue_number).isdigit())
+        and (spec_dir / "spec.md").exists()
+    )
+
+
+async def _start_task(  # noqa: PLR0913
+    task_id: str,
+    request: StartTaskRequest,
+    raw_request: Request,
+    project_id: str,
+    spec_id: str,
+    hands_over: bool,
+) -> dict[str, Any]:
+    """:func:`start_task` once it is known that something may run."""
+    project_path = resolve_project_path(project_id)
+    spec_dir = project_path / ".pfactory" / "specs" / spec_id
     # Fix 3: Check if a VALID test_plan.json exists - if not, run spec creation first
     # This handles the case where projects.py created the spec directory but spec_runner.py hasn't run yet
     # A valid plan MUST have "phases" array - minimal plans with just {"status": "..."} are invalid
@@ -194,12 +248,6 @@ async def start_task(task_id: str, request: StartTaskRequest, raw_request: Reque
     if isinstance(issue_number, str) and issue_number.isdigit():
         issue_number = int(issue_number)
     wants_delegation = bool(delegation.get("enableDelegation"))
-    hands_over = (
-        wants_delegation
-        and provider_type in ("github", "gitlab")
-        and isinstance(issue_number, int)
-        and (spec_dir / "spec.md").exists()
-    )
 
     if not hands_over and (not test_plan.exists() or not plan_is_valid):
         # Need to run spec creation first - read title/description from requirements.json
@@ -347,6 +395,8 @@ async def start_task(task_id: str, request: StartTaskRequest, raw_request: Reque
                     "task_id": task_id,
                     "message": "Spec creation started (no implementation plan found)",
                 }
+            except AlreadyDelegatedError:
+                raise
             except run_leases.RunAlreadyActiveError:
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT, detail="Task is already running"
@@ -508,7 +558,10 @@ async def start_task(task_id: str, request: StartTaskRequest, raw_request: Reque
                 spec_id=spec_id,
                 issue_number=int(issue_number),
                 provider=provider,
+                claimed=hands_over,
             )
+        except AlreadyDelegatedError:
+            raise  # start_task answers 409
         except NotDelegatedError:
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY, detail=NOT_DELEGATED
@@ -562,6 +615,8 @@ async def start_task(task_id: str, request: StartTaskRequest, raw_request: Reque
 
         # Emit status change for real-time frontend update
         await emit_task_status(task_id, "in_progress")
+    except AlreadyDelegatedError:
+        raise
     except run_leases.RunAlreadyActiveError:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail="Task is already running"
@@ -615,6 +670,23 @@ async def stop_task(task_id: str):
     }
 
 
+def _release_unconfirmed(project_id: str, spec_id: str, spec_dir: Path) -> bool:
+    """Release a hand-over that was never answered; 409 on any other (#1308).
+
+    True when released: Recover then starts nothing by itself.
+    """
+    try:
+        with claim(spec_dir):
+            if unconfirmed(project_id, spec_id, spec_dir):
+                (spec_dir / MARKER_FILE).unlink(missing_ok=True)
+                return True
+            if handed_over(project_id, spec_id, spec_dir):
+                raise AlreadyDelegatedError
+    except AlreadyDelegatedError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=e.detail) from None
+    return False
+
+
 @router.post("/{task_id}/recover", dependencies=[Depends(require_task_access("member"))])
 async def recover_task(task_id: str, request: RecoverTaskRequest = RecoverTaskRequest()):
     """Recover a stuck task by resetting its status.
@@ -639,6 +711,10 @@ async def recover_task(task_id: str, request: RecoverTaskRequest = RecoverTaskRe
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Task/spec not found",
         )
+
+    # #1308: before anything is stopped or written.
+    # A released hand-over restarts nothing: the call releases, so it comes first.
+    auto_restart = not _release_unconfirmed(project_id, spec_id, spec_dir) and request.autoRestart
 
     # Clean up from running_tasks if present
     agent_service = get_agent_service()
@@ -677,7 +753,6 @@ async def recover_task(task_id: str, request: RecoverTaskRequest = RecoverTaskRe
 
     # Reset status from request body or default to backlog
     reset_status = request.targetStatus or "backlog"
-    auto_restart = request.autoRestart
     auto_restarted = False
     auto_restart_error = None
 

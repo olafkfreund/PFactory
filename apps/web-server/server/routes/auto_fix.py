@@ -31,7 +31,11 @@ from pydantic import BaseModel, Field
 from client_errors import client_error
 from factory_common.logsafe import sanitize_log
 from server.error_ref import error_message
-from server.services.delegation_runner import NOT_DELEGATED, NotDelegatedError
+from server.services.delegation_runner import (
+    NOT_DELEGATED,
+    AlreadyDelegatedError,
+    NotDelegatedError,
+)
 
 from ..services import auto_fix_service
 from .project_authz import require_camel_project_access
@@ -132,6 +136,8 @@ async def start_auto_fix_one(projectId: str, issueNumber: int) -> dict[str, Any]
     """Import + start the agent on a single issue."""
     try:
         return await auto_fix_service.start_auto_fix(projectId, issueNumber)
+    except AlreadyDelegatedError as e:
+        raise HTTPException(status_code=409, detail=e.detail) from None
     except NotDelegatedError:
         raise HTTPException(status_code=502, detail=NOT_DELEGATED) from None
     except ValueError as e:

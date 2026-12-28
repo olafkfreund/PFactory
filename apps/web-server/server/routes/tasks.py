@@ -21,6 +21,7 @@ from factory_common.logsafe import sanitize_log
 from server.database.engine import get_db
 from server.error_ref import error_message
 from server.services import run_leases, task_log_store
+from server.services.delegation_runner import AlreadyDelegatedError, refuse_start
 from server.services.git_utils import git_run, safe_spec_component
 
 from ..paths import get_data_dir, get_data_file
@@ -1703,6 +1704,12 @@ async def approve_plan(task_id: str, request: ApprovePlanRequest = ApprovePlanRe
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Task not found",
         )
+
+    # #1308: before the approval or any status is written, or a run is stopped.
+    try:
+        refuse_start(project_id, spec_id, spec_dir)
+    except AlreadyDelegatedError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=e.detail) from None
 
     # Import ReviewState from backend
     import sys

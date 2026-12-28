@@ -18,6 +18,12 @@ there's exactly one place that knows how to:
 Without a plan, or when the assignment is refused, the task and the queue item
 say why and :class:`NotDelegatedError` is raised (#1305).
 
+A task is handed over once (#1308), under one file lock (:func:`claim`) from
+before the planner until the assignment is answered. :data:`MARKER_FILE` is
+written before the assignment and marked confirmed after the answer. It goes on
+a refusal, when Recover releases an unconfirmed one, and when the tracker marks
+the task declined. A hand-over always has a queue item for the tracker to follow.
+
 Caller is responsible for having already verified that the project's
 ``gitProvider == "github"`` and that the task wants delegation. This
 helper does not gate on either — it assumes the policy decision is done.
@@ -27,13 +33,18 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import fcntl
+import json
 import logging
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NoReturn
 
 from factory_common.logsafe import sanitize_log
 from server.services.git_utils import safe_spec_component
+from server.services.task_log_writer import TaskLogWriter
+from server.services.task_models import TaskPhase
 
 logger = logging.getLogger(__name__)
 
@@ -56,17 +67,117 @@ ASSIGNMENT_REFUSED = (
 NOT_DELEGATED = "Not delegated. The task says why."
 
 
+ALREADY_DELEGATED = (
+    "This task is already handed to Copilot or GitLab Duo, or is being handed "
+    "over. Nothing was started."
+)
+UNCONFIRMED = (
+    "This task is perhaps already handed to Copilot or GitLab Duo: the hand-over "
+    "is not confirmed. Check the issue first, then use Recover. Nothing was started."
+)
+RUN_GOING = "A run of this task is already going. Nothing was handed over or started."
+MARKER_FILE = "delegation.json"
+LOCK_FILE = "delegation.lock"
+# Queue statuses that alone say so: hand-overs from before the marker.
+HANDED_OVER_STATUSES = frozenset({"delegated", "in_review"})
+
+
+class AlreadyDelegatedError(Exception):
+    """No run may start; ``detail`` is our own text for the HTTP answer."""
+
+    def __init__(self, detail: str = ALREADY_DELEGATED) -> None:
+        super().__init__(detail)
+        self.detail = detail
+
+
+@contextlib.contextmanager
+def file_claim(path: Path, detail: str = ALREADY_DELEGATED) -> Iterator[None]:
+    """Hold ``path`` alone, across replicas on the shared volume.
+
+    The kernel frees it when the owner process is gone.
+    """
+    with path.open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise AlreadyDelegatedError(detail) from None
+        yield
+
+
+def claim(spec_dir: Path) -> contextlib.AbstractContextManager[None]:
+    """One hand-over of a task at a time."""
+    return file_claim(spec_dir / LOCK_FILE)
+
+
+def handing_over(spec_dir: Path) -> bool:
+    """Whether a hand-over of this task is running, on any replica."""
+    try:
+        with (spec_dir / LOCK_FILE).open() as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except FileNotFoundError:
+        return False
+    except BlockingIOError:
+        return True
+    return False
+
+
+def _queue_items(project_id: str, spec_id: str) -> list[dict[str, Any]]:
+    from server.services.auto_fix_service import get_queue  # noqa: PLC0415
+
+    return [i for i in get_queue(project_id) if i.get("specId") == spec_id]
+
+
+def _queued_as_handed_over(project_id: str, spec_id: str) -> bool:
+    return any(i.get("status") in HANDED_OVER_STATUSES for i in _queue_items(project_id, spec_id))
+
+
+def handed_over(project_id: str, spec_id: str, spec_dir: Path) -> bool:
+    """Whether the agent has, or may have, this task."""
+    return (spec_dir / MARKER_FILE).exists() or _queued_as_handed_over(project_id, spec_id)
+
+
+def unconfirmed(project_id: str, spec_id: str, spec_dir: Path) -> bool:
+    """Whether the only record says the assignment was never answered."""
+    if _queued_as_handed_over(project_id, spec_id):
+        return False
+    try:
+        return json.loads((spec_dir / MARKER_FILE).read_text()).get("confirmed") is False
+    except (OSError, ValueError, AttributeError):
+        return False  # none, or unreadable: nothing says it may be released
+
+
+def refuse_start(
+    project_id: str, spec_id: str, spec_dir: Path, *, own_planner: bool = False
+) -> None:
+    """Raise when nothing may run here; ``own_planner`` is the hand-over itself."""
+    if not own_planner and handing_over(spec_dir):
+        raise AlreadyDelegatedError
+    if handed_over(project_id, spec_id, spec_dir):
+        unsure = unconfirmed(project_id, spec_id, spec_dir)
+        raise AlreadyDelegatedError(UNCONFIRMED if unsure else ALREADY_DELEGATED)
+
+
+async def check_hand_over(
+    project_id: str, spec_id: str, spec_dir: Path, agent_service: Any
+) -> None:
+    """Under the claim: refuse a second hand-over, and one next to another run."""
+    refuse_start(project_id, spec_id, spec_dir, own_planner=True)
+    if await agent_service.is_running_anywhere(f"{project_id}:{spec_id}"):
+        raise AlreadyDelegatedError(RUN_GOING)
+
+
 class NotDelegatedError(Exception):
     """No plan was made or nobody was assigned; the message is our own text."""
 
 
-async def run_delegation(
+async def run_delegation(  # noqa: PLR0913
     *,
     project_id: str,
     project_path: Path,
     spec_id: str,
     issue_number: int,
     provider: Any,  # GitProvider — typed loosely to avoid the import dance
+    claimed: bool = False,
 ) -> dict[str, Any]:
     """Execute the Copilot delegation flow for the given spec + issue.
 
@@ -74,15 +185,37 @@ async def run_delegation(
     on success; ``{"status": "delegated", "warning": "..."}`` if a step
     degraded but the flow still completed (e.g. comment failed to post but
     Copilot was assigned). Raises :class:`NotDelegatedError` when the planner
-    failed, timed out or made no plan, or the assignment was refused.
+    failed, timed out or made no plan, or the assignment was refused, and
+    :class:`AlreadyDelegatedError` when the task is already handed over or
+    running. ``claimed`` says the caller already holds :func:`claim`.
     """
+    spec_id = safe_spec_component(spec_id)  # #335: barrier before it becomes a path
+    spec_dir = project_path / ".pfactory" / "specs" / spec_id
+    from server.services.agent_service import get_agent_service  # noqa: PLC0415
+
+    with contextlib.nullcontext() if claimed else claim(spec_dir):
+        await check_hand_over(project_id, spec_id, spec_dir, get_agent_service())
+        _queue_for_tracker(project_id, spec_id, issue_number)
+        return await _hand_over(
+            project_id=project_id,
+            project_path=project_path,
+            spec_id=spec_id,
+            issue_number=issue_number,
+            provider=provider,
+        )
+
+
+async def _hand_over(
+    *, project_id: str, project_path: Path, spec_id: str, issue_number: int, provider: Any
+) -> dict[str, Any]:
+    """The flow of :func:`run_delegation`, under its claim."""
     from ..services.agent_service import get_agent_service
     from ..websockets.events import broadcast_event, emit_task_status
     from .delegation_formatter import render_plan_as_comment
 
-    spec_id = safe_spec_component(spec_id)  # #335: barrier before it becomes a path
     task_id = f"{project_id}:{spec_id}"
     spec_dir = project_path / ".pfactory" / "specs" / spec_id
+    from core.file_utils import write_json_atomic  # noqa: PLC0415 - path set by git_utils
 
     # ------------------------------------------------------------------
     # 1. Spawn the planner-only subprocess and AWAIT it (gap #3).
@@ -99,16 +232,20 @@ async def run_delegation(
             stop_after_planning=True,
         )
     except ValueError as e:
-        # "Already running" → another caller is already planning. Wait for
-        # the running process to finish before reading the plan file.
-        proc = agent_service.running_tasks.get(task_id)
-        if "already running" not in str(e) or proc is None:
-            raise  # nothing to wait for here, so nothing to judge
+        if "already running" not in str(e):
+            raise
+        # Not our planner: it may be a full build, so never join it and assign.
+        raise AlreadyDelegatedError(RUN_GOING) from None
 
     proc, timed_out = await _wait_for_planner(agent_service, task_id, proc)
     failure = _planner_failure(spec_dir, proc, timed_out)
     if failure:
         await _record_failure(project_path, project_id, spec_id, failure)
+    # The monitor leaves a planner run open (#1308): not built here, so not
+    # completed. Written before anything below can fail.
+    await agent_service._update_plan_status(
+        project_path, spec_id, "backlog", task_id, emit_events=False
+    )
 
     # ------------------------------------------------------------------
     # 2. Render the enrichment comment.
@@ -147,6 +284,11 @@ async def run_delegation(
     # ------------------------------------------------------------------
     # 4. Assign Copilot.
     # ------------------------------------------------------------------
+    delegated_at = datetime.now(UTC).isoformat()
+    marker = spec_dir / MARKER_FILE
+    # Before the call: if its answer is lost, the agent may still have started.
+    write_json_atomic(marker, {"delegatedAt": delegated_at, "confirmed": False})
+    await _announce_assignment(project_path, project_id, spec_id)
     try:
         answer = await provider.assign_to_user(str(issue_number), ["Copilot"])
     except NotImplementedError:
@@ -154,12 +296,12 @@ async def run_delegation(
     # Only False is a refusal. None is "cannot tell": a second paid run is worse
     # than waiting.
     if answer is False:
+        marker.unlink()
         await _record_failure(project_path, project_id, spec_id, ASSIGNMENT_REFUSED)
 
     # ------------------------------------------------------------------
     # 5. Emit status + broadcast event.
     # ------------------------------------------------------------------
-    delegated_at = datetime.now(UTC).isoformat()
     _mark_queue(
         project_id,
         spec_id,
@@ -167,6 +309,10 @@ async def run_delegation(
         error=None,  # of an earlier refusal
         delegatedAt=delegated_at,
         updatedAt=delegated_at,
+    )
+    write_json_atomic(marker, {"delegatedAt": delegated_at, "confirmed": True})
+    await agent_service._update_plan_status(
+        project_path, spec_id, "backlog", task_id, emit_events=False
     )
     await emit_task_status(task_id, "delegated")
     await broadcast_event(
@@ -188,6 +334,34 @@ async def run_delegation(
         "commentSkippedAsDuplicate": skipped_dup,
         "copilotAssigned": True,
     }
+
+
+async def _announce_assignment(project_path: Path, project_id: str, spec_id: str) -> None:
+    """Show the task as running and say what to do if it stays so.
+
+    Left like this by a raise or a stopped server, the card shows "stuck" and
+    offers Recover, which releases it.
+    """
+    from server.services.agent_service import get_agent_service  # noqa: PLC0415
+    from server.websockets.events import emit_task_status  # noqa: PLC0415
+
+    task_id = f"{project_id}:{spec_id}"
+    await get_agent_service()._update_plan_status(
+        project_path, spec_id, "in_progress", task_id, emit_events=False
+    )
+    spec_dir = project_path / ".pfactory" / "specs" / spec_id
+    writer = TaskLogWriter(spec_dir, task_id=task_id, project_id=project_id)
+    writer.add_entry(
+        spec_id,
+        TaskPhase.PLANNING,
+        "info",
+        "Asking the provider to assign Copilot or GitLab Duo. If this task stays "
+        "in progress, check the issue first, then use Recover.",
+    )
+    # The entry reopens the phase, and an open phase reads as a run.
+    writer.set_phase_status(spec_id, TaskPhase.PLANNING, "completed")
+    await writer.flush_db()
+    await emit_task_status(task_id, "in_progress")
 
 
 async def _wait_for_planner(agent_service: Any, task_id: str, proc: Any) -> tuple[Any, bool]:
@@ -237,8 +411,31 @@ def _planner_failure(spec_dir: Path, proc: Any, timed_out: bool) -> str | None:
     return None
 
 
+def _queue_for_tracker(project_id: str, spec_id: str, issue_number: int) -> None:
+    """Set the queue item to planning; Start and the wizard may have none yet."""
+    from server.routes.projects import load_projects  # noqa: PLC0415
+    from server.services.auto_fix_service import _upsert_queue_item  # noqa: PLC0415
+
+    now = datetime.now(UTC).isoformat()
+    if _queue_items(project_id, spec_id):
+        _mark_queue(project_id, spec_id, status="planning", error=None, updatedAt=now)
+        return
+    settings = (load_projects().get(project_id) or {}).get("settings") or {}
+    _upsert_queue_item(
+        project_id,
+        {
+            "issueNumber": issue_number,
+            "repo": settings.get("gitRepo", ""),
+            "status": "planning",
+            "specId": spec_id,
+            "createdAt": now,
+            "updatedAt": now,
+        },
+    )
+
+
 def _mark_queue(project_id: str, spec_id: str, **fields: str | None) -> None:
-    """Update the Auto-Fix queue item of this spec; a task may have none."""
+    """Update the Auto-Fix queue item of this spec, if it has one."""
     from server.services.auto_fix_service import _upsert_queue_item, get_queue  # noqa: PLC0415
 
     for item in get_queue(project_id):
@@ -252,8 +449,6 @@ async def _record_failure(
     """Say on the task and the queue item why it was not delegated, then raise."""
     # Lazy, as in run_delegation: agent_service would be an import cycle.
     from server.services.agent_service import get_agent_service  # noqa: PLC0415
-    from server.services.task_log_writer import TaskLogWriter  # noqa: PLC0415
-    from server.services.task_models import TaskPhase  # noqa: PLC0415
     from server.websockets.events import emit_task_status  # noqa: PLC0415
 
     task_id = f"{project_id}:{spec_id}"
