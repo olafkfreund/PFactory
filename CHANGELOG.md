@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.10.2 - 2026-12-28
+
+### Bug Fixes
+
+- `docker compose up -d --build` over an existing installation no longer stops with `permission denied`
+  on a private folder in `data/`, such as `data/gh` (#1327).
+- Two servers that start on an empty database at the same time both come up. With login switched off, the
+  second one could fail on the default user the first had just created (#1325).
+
 ## 0.10.1 - 2026-12-28
 
 ### Features

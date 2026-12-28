@@ -14,6 +14,7 @@ from collections.abc import AsyncGenerator
 from pathlib import Path
 
 from sqlalchemy import event, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
     async_sessionmaker,
@@ -181,6 +182,41 @@ def _verify_schema_at_head_sync(sync_conn) -> None:
         )
 
 
+async def _seed_default_user() -> None:
+    """Create the default user, its organisation and membership where missing."""
+    from .models import Organization, OrgMember, User  # noqa: PLC0415 - avoids import cycle
+
+    async with async_session_factory() as session:
+        existing = await session.execute(select(User).where(User.id == "default"))
+        created = existing.scalar_one_or_none() is None
+        if created:
+            session.add(
+                User(
+                    id="default",
+                    email="default@localhost",
+                    name="Default User",
+                    password_hash="disabled",
+                    role="admin",
+                    is_active=True,
+                )
+            )
+        if not await session.get(Organization, "default"):
+            session.add(
+                Organization(id="default", name="Default", slug="default", owner_id="default")
+            )
+        member = await session.execute(
+            select(OrgMember).where(OrgMember.org_id == "default", OrgMember.user_id == "default")
+        )
+        existing_member = member.scalar_one_or_none()
+        if existing_member:
+            existing_member.role = "owner"
+        else:
+            session.add(OrgMember(org_id="default", user_id="default", role="owner"))
+        await session.commit()
+    if created:
+        logger.info("Created default user for auth-disabled mode")
+
+
 async def init_db() -> None:
     """Initialize the database.
 
@@ -239,37 +275,11 @@ async def init_db() -> None:
     # Ensure a default user exists when auth is disabled (settings already
     # resolved above for the autoApply gate).
     if settings.DISABLE_AUTH:
-        from .models import Organization, OrgMember, User  # noqa: PLC0415 - avoids import cycle
-
-        async with async_session_factory() as session:
-            existing = await session.execute(select(User).where(User.id == "default"))
-            if not existing.scalar_one_or_none():
-                session.add(
-                    User(
-                        id="default",
-                        email="default@localhost",
-                        name="Default User",
-                        password_hash="disabled",
-                        role="admin",
-                        is_active=True,
-                    )
-                )
-                logger.info("Created default user for auth-disabled mode")
-            if not await session.get(Organization, "default"):
-                session.add(
-                    Organization(id="default", name="Default", slug="default", owner_id="default")
-                )
-            member = await session.execute(
-                select(OrgMember).where(
-                    OrgMember.org_id == "default", OrgMember.user_id == "default"
-                )
-            )
-            existing_member = member.scalar_one_or_none()
-            if existing_member:
-                existing_member.role = "owner"
-            else:
-                session.add(OrgMember(org_id="default", user_id="default", role="owner"))
-            await session.commit()
+        try:
+            await _seed_default_user()
+        except IntegrityError:
+            # Another server started at the same time and was first (#1325).
+            await _seed_default_user()
 
     logger.info("Database initialization complete")
 
