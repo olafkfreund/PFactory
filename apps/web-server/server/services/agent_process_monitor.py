@@ -32,6 +32,27 @@ if TYPE_CHECKING:
     from .task_log_writer import TaskLogWriter
 
 
+def _own_spec_dir(project_path: Path, task_id: str) -> Path:
+    """The folder of this task: spec creation writes it under the task's own id."""
+    spec_id = safe_spec_component(task_id.split(":", 1)[-1])
+    return project_path / ".pfactory" / "specs" / spec_id
+
+
+def _has_built(spec_dir: Path) -> bool:
+    """Whether the run got past planning. A plan that cannot be read counts as built."""
+    try:
+        plan = json.loads((spec_dir / "test_plan.json").read_text())
+        return any(
+            subtask.get("status", "pending") != "pending"
+            for phase in plan.get("phases", [])
+            for subtask in phase.get("subtasks", [])
+        )
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, AttributeError, TypeError):
+        return True
+
+
 class AgentProcessMonitorMixin:
     """Subprocess monitoring behavior mixed into ``AgentService``.
 
@@ -316,6 +337,49 @@ class AgentProcessMonitorMixin:
                 task_id, project_path / ".pfactory" / "specs" / safe_spec_component(spec_id)
             )
 
+    def _held_back(self, task_id: str, project_path: Path | None) -> Path | None:
+        """The task's own folder, if nothing more may be started here (#1312).
+
+        A hand-over's own planner-only run is not held back.
+        """
+        from .delegation_runner import delegation_asked  # noqa: PLC0415 - import cycle
+
+        if not project_path or task_id in self._planner_only:
+            return None
+        own = _own_spec_dir(project_path, task_id)
+        return own if delegation_asked(own) else None
+
+    async def _note(self, spec_dir: Path, task_id: str, message: str) -> None:
+        """Put why nothing was started into the task's log (#1312).
+
+        The run is over: an entry must not leave a phase "active", the board
+        would show the task as in progress.
+        """
+        from .task_log_writer import TaskLogWriter  # noqa: PLC0415
+
+        project_id = task_id.partition(":")[0]
+        writer = TaskLogWriter(spec_dir, task_id=task_id, project_id=project_id)
+        spec_id = spec_dir.name
+        coded = writer._ensure_initialized(spec_id)["phases"]["coding"]["status"] != "pending"
+        phase, key = (TaskPhase.CODING, "coding") if coded else (TaskPhase.PLANNING, "planning")
+        writer.add_entry(spec_id, phase, "info", message)
+        if writer._ensure_initialized(spec_id)["phases"][key]["status"] == "active":
+            writer.set_phase_status(spec_id, phase, "completed")
+        await writer.flush_db()
+
+    async def _hold_back(self, spec_dir: Path, task_id: str) -> None:
+        """Say in the log that no further round starts for this task (#1312)."""
+        from .delegation_runner import HELD_BACK  # noqa: PLC0415 - import cycle
+
+        await self._note(spec_dir, task_id, HELD_BACK)
+
+    async def _park_ticked_task(self, project_path: Path, spec_dir: Path, task_id: str) -> None:
+        """Leave a task that is to be handed over in the backlog, and say why (#1312)."""
+        from .delegation_runner import PRESS_START  # noqa: PLC0415 - import cycle
+
+        await self._note(spec_dir, task_id, PRESS_START)
+        await self._update_plan_status(project_path, spec_dir.name, "backlog", task_id)
+
     async def _monitor_process(  # noqa: PLR0913, PLR0911, PLR0912, PLR0915
         self,
         task_id: str,
@@ -419,6 +483,7 @@ class AgentProcessMonitorMixin:
 
                         if (
                             rate_limit_detected
+                            and not self._held_back(task_id, project_path)
                             and attempt == 1
                             and self._should_retry_with_failover()
                         ):
@@ -477,12 +542,18 @@ class AgentProcessMonitorMixin:
                     sanitize_log("yes" if env else "no"),
                 )
                 if _fb_is_non_claude and _fb_attempt <= 1:
-                    new_proc = await self._retry_task_with_fallback_model(
-                        task_id,
-                        project_path,  # type: ignore[arg-type]
-                        spec_id,  # type: ignore[arg-type]
-                        cmd,
-                        env,
+                    if held := self._held_back(task_id, project_path):
+                        await self._hold_back(held, task_id)
+                    new_proc = (
+                        None
+                        if held
+                        else await self._retry_task_with_fallback_model(
+                            task_id,
+                            project_path,  # type: ignore[arg-type]
+                            spec_id,  # type: ignore[arg-type]
+                            cmd,
+                            env,
+                        )
                     )
                     if new_proc:
                         self._task_rate_limits.pop(task_id, None)
@@ -527,72 +598,81 @@ class AgentProcessMonitorMixin:
             if project_path and not spec_id:
                 logger.info("[AgentService] Spec creation completed, detecting created spec...")
                 try:
-                    specs_dir = project_path / ".pfactory" / "specs"
-                    if specs_dir.exists():
-                        # Find the newest spec directory (just created)
-                        spec_dirs = sorted(
-                            [d for d in specs_dir.iterdir() if d.is_dir()],
-                            key=lambda d: d.stat().st_mtime,
-                            reverse=True,
+                    # #1312: the task's own folder, never the newest one.
+                    detected_spec_dir = _own_spec_dir(project_path, task_id)
+                    if not detected_spec_dir.is_dir():
+                        logger.warning(
+                            "[AgentService] No spec folder for %s: nothing is started",
+                            sanitize_log(task_id),
                         )
-                        if spec_dirs:
-                            detected_spec_dir = spec_dirs[0]
-                            detected_spec_id = detected_spec_dir.name
-                            logger.info(
-                                "[AgentService] Detected created spec: %s",
-                                sanitize_log(detected_spec_id),
-                            )
+                    else:
+                        detected_spec_id = detected_spec_dir.name
+                        logger.info(
+                            "[AgentService] Detected created spec: %s",
+                            sanitize_log(detected_spec_id),
+                        )
 
-                            # Check if this spec requires review
-                            review_state_file = detected_spec_dir / "review_state.json"
-                            if review_state_file.exists():
-                                review_data = json.loads(review_state_file.read_text())
-                                if not review_data.get("approved", False):
-                                    # Spec creation completed, now waiting for review
-                                    logger.info(
-                                        "[AgentService] Spec %s requires human review",
-                                        sanitize_log(detected_spec_id),
-                                    )
+                        # Check if this spec requires review
+                        review_state_file = detected_spec_dir / "review_state.json"
+                        if review_state_file.exists():
+                            review_data = json.loads(review_state_file.read_text())
+                            if not review_data.get("approved", False):
+                                # Spec creation completed, now waiting for review
+                                logger.info(
+                                    "[AgentService] Spec %s requires human review",
+                                    sanitize_log(detected_spec_id),
+                                )
 
-                                    # Update plan status to human_review
-                                    await self._update_plan_status(
-                                        project_path, detected_spec_id, "human_review", task_id
-                                    )
-                                    finished = True  # terminal status is saved
+                                # Update plan status to human_review
+                                await self._update_plan_status(
+                                    project_path, detected_spec_id, "human_review", task_id
+                                )
+                                finished = True  # terminal status is saved
 
-                                    # Clean up tracking data
-                                    if task_id in self.running_tasks:
-                                        del self.running_tasks[task_id]
-                                    self._task_sequence_numbers.pop(task_id, None)
-                                    self._last_emitted_task_update.pop(task_id, None)
-                                    self._task_start_times.pop(task_id, None)
-                                    self._task_current_phases.pop(task_id, None)
-                                    self._task_profiles.pop(task_id, None)
-                                    self._task_subtask_states.pop(task_id, None)
+                                # Clean up tracking data
+                                if task_id in self.running_tasks:
+                                    del self.running_tasks[task_id]
+                                self._task_sequence_numbers.pop(task_id, None)
+                                self._last_emitted_task_update.pop(task_id, None)
+                                self._task_start_times.pop(task_id, None)
+                                self._task_current_phases.pop(task_id, None)
+                                self._task_profiles.pop(task_id, None)
+                                self._task_subtask_states.pop(task_id, None)
 
-                                    # Emit PLAN_REVIEW phase (maps to "human_review" status) — plan_review always scales to 20%  # noqa: E501
-                                    await self._emit_progress(
-                                        TaskProgress(
-                                            task_id=task_id,
-                                            phase=TaskPhase.PLAN_REVIEW,
-                                            message="Spec created - waiting for human approval",
-                                            percentage=100,
-                                        ),
-                                        previous_phase=TaskPhase.SPEC_CREATION,  # Enable status event emission  # noqa: E501
-                                    )
+                                # Emit PLAN_REVIEW phase (maps to "human_review" status) — plan_review always scales to 20%  # noqa: E501
+                                await self._emit_progress(
+                                    TaskProgress(
+                                        task_id=task_id,
+                                        phase=TaskPhase.PLAN_REVIEW,
+                                        message="Spec created - waiting for human approval",
+                                        percentage=100,
+                                    ),
+                                    previous_phase=TaskPhase.SPEC_CREATION,  # Enable status event emission  # noqa: E501
+                                )
 
-                                    logger.info(
-                                        "[AgentService] Spec %s transitioned to PLAN_REVIEW phase",
-                                        sanitize_log(detected_spec_id),
-                                    )
-                                    return  # Exit early - not a failure
+                                logger.info(
+                                    "[AgentService] Spec %s transitioned to PLAN_REVIEW phase",
+                                    sanitize_log(detected_spec_id),
+                                )
+                                return  # Exit early - not a failure
 
+                        # #1312: a ticked task is not built here. What this run
+                        # has built keeps its state and ends like any other run.
+                        ticked = self._held_back(task_id, project_path)
+                        built = False
+                        if ticked:
+                            await self._sync_worktree_files(project_path, detected_spec_id, task_id)
+                            built = _has_built(ticked)
+                        if built:
+                            await self._hold_back(detected_spec_dir, task_id)
+                            spec_id, cmd = detected_spec_id, None
+                        else:
                             # If we reach here, spec was created but doesn't need review
                             # Auto-start task execution immediately
                             logger.info(
-                                "[AgentService] Spec %s created successfully (no review required) "
-                                "— auto-starting execution",
+                                "[AgentService] Spec %s created (no review required): %s",
                                 sanitize_log(detected_spec_id),
+                                "held for hand-over" if ticked else "auto-starting execution",
                             )
 
                             # Clean up tracking data from spec creation
@@ -605,6 +685,13 @@ class AgentProcessMonitorMixin:
                             self._task_profiles.pop(task_id, None)
                             self._task_rate_limits.pop(task_id, None)
                             self._task_subtask_states.pop(task_id, None)
+
+                            if ticked:
+                                self._spec_dirs.pop(task_id, None)
+                                self._task_user_ids.pop(task_id, None)
+                                await self._park_ticked_task(project_path, ticked, task_id)
+                                finished = True  # terminal status is saved
+                                return
 
                             # Auto-start task execution
                             try:
@@ -744,7 +831,9 @@ class AgentProcessMonitorMixin:
                     and self._should_retry_with_failover()
                 )
 
-                if should_retry:
+                if should_retry and (held := self._held_back(task_id, project_path)):
+                    await self._hold_back(held, task_id)
+                elif should_retry:
                     failed_profile_id = profile_info.get("profileId")
                     reason = "rate_limit" if rate_limit_detected else "early_failure"
                     logger.info(
@@ -881,7 +970,9 @@ class AgentProcessMonitorMixin:
                         continuation_key = f"_continuation_{task_id}"
                         round_num = getattr(self, continuation_key, 0) + 1
 
-                        if pending_count > 0 and round_num <= 10:  # noqa: PLR2004
+                        if pending_count > 0 and self._held_back(task_id, project_path):
+                            await self._hold_back(plan_file.parent, task_id)
+                        elif pending_count > 0 and round_num <= 10:  # noqa: PLR2004
                             setattr(self, continuation_key, round_num)
                             logger.info(
                                 "[AgentService] Auto-continuation round %s: %s/%s subtasks done, "

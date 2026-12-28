@@ -4,6 +4,13 @@
 
 ### Bug Fixes
 
+- Ticking "Delegate coding to the project's autonomous agent" no longer ends in a paid build here.
+  When such a task cannot be handed over (it has no linked issue, which is so for every task made
+  in the wizard today, or the project's git provider has no agent), Start now says so and starts
+  nothing. Recover, plan approval, a finished spec creation, automatic continuation and retries no
+  longer start a build of a ticked task here; what a run already going has built keeps its state,
+  and otherwise press Start to hand it over. When a start is refused, the card shows where the server has it.
+  `POST /api/tasks` and task updates now keep the choice, and the task page shows it (#1312).
 - A task handed to Copilot or GitLab Duo is now followed by the server itself, also with no page
   open and with Auto-Fix off. Every 5 minutes (`APP_DELEGATION_FOLLOW_INTERVAL_MINUTES`, `0` turns
   it off) the agent's pull request is noticed, open, merged or closed without merging, and a

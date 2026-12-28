@@ -375,15 +375,24 @@ async def test_the_real_monitor_does_not_continue_a_planner_run(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("delegation", [False, True], ids=["ordinary", "no-spec"])
-async def test_start_still_creates_a_missing_spec(env: SimpleNamespace, delegation: bool) -> None:
-    """Only a delegated task that has a spec.md skips spec creation."""
+async def test_start_creates_a_missing_spec_only_when_not_delegated(
+    env: SimpleNamespace, delegation: bool
+) -> None:
+    """A delegated task without a spec.md is refused (#1312), never built here."""
     if delegation:
         (env.spec_dir / "spec.md").unlink()
     else:
         (env.spec_dir / "requirements.json").write_text('{"metadata": {}}')
     env.agent.start_spec_creation = AsyncMock()
 
-    await _start()
+    if delegation:
+        from fastapi import HTTPException
 
-    env.agent.start_spec_creation.assert_awaited_once()
+        with pytest.raises(HTTPException) as refused:
+            await _start()
+        assert refused.value.status_code == 409
+    else:
+        await _start()
+
+    assert env.agent.start_spec_creation.await_count == (0 if delegation else 1)
     env.provider.assign_to_user.assert_not_awaited()
