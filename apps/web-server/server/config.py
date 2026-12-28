@@ -95,6 +95,10 @@ class Settings(BaseSettings):
     # Paid runs one Auto-Fix poll of a project may start; the rest wait (#1299).
     AUTO_FIX_MAX_STARTS_PER_ROUND: int = Field(default=3, ge=0)
 
+    # Minutes between the server's own checks on delegated tasks (#1310); 0 = off.
+    # Env override APP_DELEGATION_FOLLOW_INTERVAL_MINUTES.
+    DELEGATION_FOLLOW_INTERVAL_MINUTES: int = Field(default=5, ge=0)
+
     # Liveness watchdog (#95) — periodic sweep that flags a silent in-flight
     # stage as `stalled`. OFF by default; opt in with APP_LIVENESS_SWEEP_ENABLED.
     LIVENESS_SWEEP_ENABLED: bool = False

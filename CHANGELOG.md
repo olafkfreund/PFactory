@@ -4,6 +4,12 @@
 
 ### Bug Fixes
 
+- A task handed to Copilot or GitLab Duo is now followed by the server itself, also with no page
+  open and with Auto-Fix off. Every 5 minutes (`APP_DELEGATION_FOLLOW_INTERVAL_MINUTES`, `0` turns
+  it off) the agent's pull request is noticed, open, merged or closed without merging, and a
+  hand-over with none after 24 hours is marked declined. Nothing is started. After the upgrade, old
+  hand-overs with no pull request are marked declined on the first check. A Copilot pull request is
+  now also recognised with the `gh` provider, and `#12` no longer matches `#123` (#1310).
 - Start on a task that is already handed to Copilot or GitLab Duo is now refused and runs
   nothing, so the plan is not paid for twice and no second agent is assigned. A hand-over the
   provider refused, or that the agent declined, can be started again; after an unanswered one,
