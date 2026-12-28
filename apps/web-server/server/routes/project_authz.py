@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import os
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Annotated, Any
@@ -16,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from plan.repo_ref import PROVIDER_GIT_HOST, parse_repo_ref
 from server.config import get_settings
 from server.database.engine import get_db
-from server.database.models import Organization, OrgMember
+from server.database.models import Organization, OrgMember, User
 from server.routes.organizations import ROLE_LEVELS
 from server.services import audit_service, project_paths
 
@@ -36,10 +37,12 @@ __all__ = [
     "check_plan_session_access",
     "check_project_access",
     "creator_org",
+    "is_deployment_admin",
     "is_service_principal",
     "plan_session_filter",
     "require_body_project_access",
     "require_camel_project_access",
+    "require_deployment_admin",
     "require_path_project_role",
     "require_plan_access",
     "require_project_access",
@@ -71,6 +74,59 @@ def _org_service_key(user: dict[str, Any] | None) -> bool:
 
 def _forbidden(detail: str) -> HTTPException:
     return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
+
+
+async def is_deployment_admin(principal: dict[str, Any] | None, db: AsyncSession) -> bool:
+    """Who may read deployment secrets, change settings and run host actions.
+
+    The shared token; the local default user when auth is off; an OIDC user who
+    is admin or owner of the OIDC default org (re-synced on every login); any
+    other user whose own ``role`` is ``admin``. Owning some other org never counts.
+    """
+    # no principal with auth off: same rule as ProjectAccessChecker
+    if (principal is None and _auth_disabled()) or is_service_principal(principal):
+        return True
+    claims = principal or {}
+    user_id = claims.get("id")
+    if not user_id:
+        return False
+    if _auth_disabled() and user_id == "default":
+        return True
+    user = await db.get(User, user_id)
+    # an API key counts only with the 'admin' scope itself; 'task:merge' does not
+    keyed = "api_key_id" in claims or "scopes" in claims
+    if (
+        user is None
+        or not user.is_active
+        or (keyed and "admin" not in (claims.get("scopes") or ()))
+    ):
+        return False
+    # An SSO user never falls back to the global role: it is not cleared on
+    # demotion. A local user is never judged by the SSO default org.
+    if not user.oidc_sub:
+        return user.role == "admin"
+    slug = os.environ.get("APP_OIDC_DEFAULT_ORG_SLUG", "default")
+    row = (
+        await db.execute(
+            select(OrgMember.role, OrgMember.org_id)
+            .join(Organization, Organization.id == OrgMember.org_id)
+            .where(Organization.slug == slug, OrgMember.user_id == user_id)
+        )
+    ).first()
+    return (
+        row is not None
+        and row.role in ("admin", "owner")
+        # an API key limited to another org does not carry the role
+        and claims.get("org_id") in (None, row.org_id)
+    )
+
+
+async def require_deployment_admin(
+    request: Request, db: Annotated[AsyncSession, Depends(get_db)]
+) -> None:
+    """403 unless the caller is a deployment administrator."""
+    if not await is_deployment_admin(getattr(request.state, "user", None), db):
+        raise _forbidden("This action requires a deployment administrator")
 
 
 def _check_role(role: str | None, minimum_role: str) -> None:

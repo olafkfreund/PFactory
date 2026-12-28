@@ -870,8 +870,9 @@ def test_two_racing_outcome_events_are_both_stored(shared, monkeypatch):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
-    from server.routes import contract_events
+    from server.routes import contract_events, project_authz
 
+    monkeypatch.setattr(project_authz, "_auth_disabled", lambda: True)  # no caller here
     sid = _rejected(shared)
     first, second = _event(shared, sid), _event(shared, sid, "tfactory")
     monkeypatch.setattr(contract_events, "SERVICE", shared)

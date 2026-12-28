@@ -759,9 +759,19 @@ def test_filtered_lists_and_indirect_paths(
     )
 
 
+def _as_deployment_admin(monkeypatch: pytest.MonkeyPatch, module: Any) -> None:
+    """Local paths need a deployment admin (test_private_settings_access.py)."""
+
+    async def yes(*_args: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(module, "is_deployment_admin", yes)
+
+
 def test_project_registration_requires_member_and_rejects_foreign_overlap(
     matrix_env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    _as_deployment_admin(monkeypatch, projects_routes)  # this test is about project membership
     client, repo_a, repo_b = matrix_env
     monkeypatch.setattr(projects_routes, "confine_to_workspace", lambda p: Path(p).resolve())
     fresh = repo_a.parent / "fresh"
@@ -867,6 +877,7 @@ def test_project_env_redacts_credentials_for_viewer(matrix_env: Any) -> None:
 def test_project_update_hides_foreign_path_before_existence(
     matrix_env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    _as_deployment_admin(monkeypatch, projects_routes)  # this test is about project membership
     client, _, repo_b = matrix_env
     monkeypatch.setattr(projects_routes, "confine_to_workspace", lambda p: Path(p).resolve())
     for path in (repo_b / "present", repo_b / "missing"):
@@ -1171,6 +1182,7 @@ def test_git_init_rejects_foreign_checkout_before_git(
 def test_git_init_offloads_git_for_org_member(
     matrix_env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    _as_deployment_admin(monkeypatch, git_routes)  # this test is about project membership
     client, repo_a, _ = matrix_env
     unregistered = repo_a.parent / "new-checkout"
     unregistered.mkdir()

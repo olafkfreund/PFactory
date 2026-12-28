@@ -69,6 +69,9 @@ def env(tmp_path, monkeypatch):
             yield db
 
     app.dependency_overrides[bridge.get_db] = _db
+    # project membership is under test here; the deployment admin gate on attach
+    # is tested in tests/test_private_settings_access.py
+    app.dependency_overrides[bridge.require_deployment_admin] = lambda: None
 
     @app.middleware("http")
     async def _principal(request: Request, call_next):

@@ -302,6 +302,12 @@ async def clone_or_update(
                     timeout=timeout_seconds,
                 )
             try:
+                # clones made before the upgrade: no new links on this or later pulls
+                await _run_git(
+                    ["config", "core.symlinks", "false"],
+                    cwd=workspace,
+                    timeout=timeout_seconds,
+                )
                 await _run_git(
                     ["fetch", "--prune", "origin"],
                     cwd=workspace,
@@ -336,7 +342,7 @@ async def clone_or_update(
             return workspace
 
         # Fresh clone
-        cmd = ["clone"]
+        cmd = ["clone", "-c", "core.symlinks=false"]  # a link could point at host secrets
         if branch:
             cmd.extend(["--branch", branch])
         cmd.extend([fetch_url, str(workspace)])
@@ -365,7 +371,7 @@ class GitOperationError(RuntimeError):
 #: log line and an exception message must be provably one of these rather than
 #: "element 0 of a caller-supplied list" -- which is all the code (and all
 #: CodeQL) can otherwise say about it.
-_GIT_SUBCOMMANDS = ("clone", "fetch", "checkout", "pull", "remote")
+_GIT_SUBCOMMANDS = ("clone", "config", "fetch", "checkout", "pull", "remote")
 
 
 def _safe_subcommand(args: list[str]) -> str:
