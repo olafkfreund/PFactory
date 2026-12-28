@@ -349,28 +349,35 @@ class AgentProcessMonitorMixin:
         own = _own_spec_dir(project_path, task_id)
         return own if delegation_asked(own) else None
 
-    async def _note(self, spec_dir: Path, task_id: str, phase: TaskPhase, message: str) -> None:
-        """Put why nothing was started into the task's log (#1312)."""
+    async def _note(self, spec_dir: Path, task_id: str, message: str) -> None:
+        """Put why nothing was started into the task's log (#1312).
+
+        The run is over: an entry must not leave a phase "active", the board
+        would show the task as in progress.
+        """
         from .task_log_writer import TaskLogWriter  # noqa: PLC0415
 
         project_id = task_id.partition(":")[0]
         writer = TaskLogWriter(spec_dir, task_id=task_id, project_id=project_id)
-        writer.add_entry(spec_dir.name, phase, "info", message)
-        if phase == TaskPhase.PLANNING:
-            writer.set_phase_status(spec_dir.name, phase, "completed")
+        spec_id = spec_dir.name
+        coded = writer._ensure_initialized(spec_id)["phases"]["coding"]["status"] != "pending"
+        phase, key = (TaskPhase.CODING, "coding") if coded else (TaskPhase.PLANNING, "planning")
+        writer.add_entry(spec_id, phase, "info", message)
+        if writer._ensure_initialized(spec_id)["phases"][key]["status"] == "active":
+            writer.set_phase_status(spec_id, phase, "completed")
         await writer.flush_db()
 
     async def _hold_back(self, spec_dir: Path, task_id: str) -> None:
         """Say in the log that no further round starts for this task (#1312)."""
         from .delegation_runner import HELD_BACK  # noqa: PLC0415 - import cycle
 
-        await self._note(spec_dir, task_id, TaskPhase.CODING, HELD_BACK)
+        await self._note(spec_dir, task_id, HELD_BACK)
 
     async def _park_ticked_task(self, project_path: Path, spec_dir: Path, task_id: str) -> None:
         """Leave a task that is to be handed over in the backlog, and say why (#1312)."""
         from .delegation_runner import PRESS_START  # noqa: PLC0415 - import cycle
 
-        await self._note(spec_dir, task_id, TaskPhase.PLANNING, PRESS_START)
+        await self._note(spec_dir, task_id, PRESS_START)
         await self._update_plan_status(project_path, spec_dir.name, "backlog", task_id)
 
     async def _monitor_process(  # noqa: PLR0913, PLR0911, PLR0912, PLR0915
@@ -663,9 +670,9 @@ class AgentProcessMonitorMixin:
                             # If we reach here, spec was created but doesn't need review
                             # Auto-start task execution immediately
                             logger.info(
-                                "[AgentService] Spec %s created successfully (no review required) "
-                                "— auto-starting execution",
+                                "[AgentService] Spec %s created (no review required): %s",
                                 sanitize_log(detected_spec_id),
+                                "held for hand-over" if ticked else "auto-starting execution",
                             )
 
                             # Clean up tracking data from spec creation
@@ -680,6 +687,8 @@ class AgentProcessMonitorMixin:
                             self._task_subtask_states.pop(task_id, None)
 
                             if ticked:
+                                self._spec_dirs.pop(task_id, None)
+                                self._task_user_ids.pop(task_id, None)
                                 await self._park_ticked_task(project_path, ticked, task_id)
                                 finished = True  # terminal status is saved
                                 return

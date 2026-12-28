@@ -270,8 +270,12 @@ def _saved(spec_dir: Path) -> str:
 
 
 def _log(spec_dir: Path) -> str:
+    """The log of a task that has ended: a phase left active shows it as in progress."""
     log = spec_dir / "task_logs.json"
-    return log.read_text() if log.exists() else ""
+    text = log.read_text() if log.exists() else "{}"
+    phases = json.loads(text).get("phases", {}).values()
+    assert "active" not in [phase["status"] for phase in phases]
+    return text
 
 
 async def _finish(at: Env, task: str, code: int = 0, **kwargs: Any) -> AgentService:

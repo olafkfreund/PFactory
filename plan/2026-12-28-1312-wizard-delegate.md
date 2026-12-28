@@ -135,3 +135,6 @@ Revert the PR. No data migration.
 - agy-diff r1 F3 A failed Start could show another project's tasks on the board => fixed (apps/frontend-web/src/stores/task-store.ts)
 - agy-diff r1 F4 The provider was read twice and could change in between => fixed (apps/web-server/server/routes/execution.py)
 - agy-diff r1 F5 Plan approval logged the wrong status => fixed (apps/web-server/server/routes/tasks.py)
+- agy-diff r2: 2 findings
+- agy-diff r2 F1 [blocker] The note why nothing starts left a phase active, so an ended task showed as in progress => fixed (apps/web-server/server/services/agent_process_monitor.py)
+- agy-diff r2 F2 The log said auto-starting for a parked task, and two entries stayed in memory => fixed (apps/web-server/server/services/agent_process_monitor.py)
