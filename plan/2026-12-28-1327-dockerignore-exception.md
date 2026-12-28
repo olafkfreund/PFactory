@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1327
 tiers:
   1: "light - one line removed and one test, with an existing check"
