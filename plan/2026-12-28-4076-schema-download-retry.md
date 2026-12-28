@@ -66,3 +66,6 @@ None yet.
 - O1: `test_kubeconform_passes` with a stand-in `kubeconform` that fails two downloads → passed
 
 ## Review triage
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 A download that hangs for 30 s is not asked again => rejected: every failure seen was an immediate answer, and a hanging run still ends
+- agy-diff r1 F2 No committed test of the loop => rejected: it only repeats a CI check; the stand-in runs are in the evidence
