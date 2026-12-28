@@ -64,4 +64,10 @@ None yet.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_compose_file.py` with the exception → 1 failed, 11 passed
+- 1: `pytest tests/test_compose_file.py` → 12 passed
+- 1: `pytest` over every root test that names .dockerignore → 27 passed
+- O1: `docker build` with an unreadable `data/gh` → works; with the exception it stops with permission denied
+- O2: `docker build` with and without the exception → the same 2178 files
+
 ## Review triage

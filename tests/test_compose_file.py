@@ -57,6 +57,16 @@ def test_data_folder_stays_out_of_git_and_the_image() -> None:
     assert "/data/" in (ROOT / ".gitignore").read_text().splitlines()
 
 
+def test_no_exception_makes_docker_read_the_data_folder() -> None:
+    """A wildcard before the last part makes Docker walk excluded folders too (#1327).
+
+    It then stops on a folder only the container user may open, like data/gh.
+    """
+    lines = (ROOT / ".dockerignore").read_text().splitlines()
+    exceptions = [line.removesuffix("/**") for line in lines if line.startswith("!")]
+    assert not [line for line in exceptions if set(line) & set("*?[")]
+
+
 def _run_app_script(folder: Path) -> subprocess.CompletedProcess[str]:
     script = _script().replace(DATA, str(folder))
     script = re.sub(r"exec \S+ -m server\.main", "echo STARTED", script)
