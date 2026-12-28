@@ -79,6 +79,17 @@ None yet.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_refused_assignment_1305.py` with the new tests on dev's code → 19 failed, 3 passed
+- 1: `pytest tests/test_refused_assignment_1305.py` → 22 passed
+- 1: `pytest` on the tests/ files that name delegation, auto_fix, agent_service or process_monitor → 345 passed
+- 1: `pytest` on apps/web-server/tests → 468 passed
+- 2: CHANGELOG.md
+- O1: `pytest tests/test_refused_assignment_1305.py` → 22 passed
+- O2: `pytest tests/test_refused_assignment_1305.py` → 22 passed
+- O3: `pytest tests/test_refused_assignment_1305.py` → 22 passed
+- O4: `pytest tests/test_refused_assignment_1305.py` → 22 passed
+- O5: `pytest tests/test_refused_assignment_1305.py` → 22 passed
+
 ## Review triage
 
 - agy-plan r1: 4 findings

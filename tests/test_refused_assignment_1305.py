@@ -209,6 +209,7 @@ async def test_a_timed_out_planner_is_killed_and_not_retried(
     from server.services import delegation_runner
 
     monkeypatch.setattr(delegation_runner, "PLANNER_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(delegation_runner, "MONITOR_TIMEOUT_SECONDS", 0.2)
     env.agent.hang = True
     with pytest.raises(delegation_runner.NotDelegatedError):
         await _run(env)
