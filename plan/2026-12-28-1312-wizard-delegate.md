@@ -103,3 +103,11 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 6 findings
+- agy-plan r1 F1 [blocker] Ticked task without spec.md reached spec creation and a local build => fixed (apps/web-server/server/routes/execution.py)
+- agy-plan r1 F2 [blocker] Page wrote the earlier status over what the server recorded => fixed (apps/frontend-web/src/stores/task-store.ts)
+- agy-plan r1 F3 Duplicate click left the card in in_progress on page and disk => fixed (apps/frontend-web/src/stores/task-store.ts)
+- agy-plan r1 F4 No test for the shown reason; spec and plan said untested => fixed (apps/frontend-web/src/stores/__tests__/task-store.test.ts)
+- agy-plan r1 F5 Booleans, zero and negatives passed as a linked issue number => fixed (apps/web-server/server/routes/execution.py)
+- agy-plan r1 F6 project-routing test fix listed in files without a step => fixed (plan/2026-12-28-1312-wizard-delegate.md)
