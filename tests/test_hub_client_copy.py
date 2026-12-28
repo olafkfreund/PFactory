@@ -1,4 +1,4 @@
-"""The copy of the hub's GitHub layer has its fixes (Factory#4068, #4070, #4072, #4074).
+"""The copy of the hub's GitHub layer has its fixes (Factory#4068, #4070, #4072, #4074, #4077).
 
 The hub tests every case; these show that this copy has them. A stand-in ``gh``
 and a mock transport only: no request leaves the process.
@@ -11,6 +11,7 @@ import json
 import os
 import sys
 import time
+import types
 from pathlib import Path
 
 import httpx
@@ -23,6 +24,9 @@ if _BACKEND not in sys.path:
 from runners.github import gh_client  # noqa: E402
 from runners.github.providers.github_provider import GitHubProvider  # noqa: E402
 from runners.github.providers.gitlab_provider import GitLabProvider  # noqa: E402
+from runners.github.providers.http_github_provider import (  # noqa: E402
+    HttpGitHubProvider,
+)
 
 # Below the client's 5 s limit for a kill that did not work.
 _TOO_LONG = 3.0
@@ -121,3 +125,21 @@ def test_an_ignored_copilot_assignment_is_reported(
     monkeypatch.setattr(provider, "_graphql", graphql)
 
     assert asyncio.run(provider.assign_to_user(7, ["Copilot"])) is expected
+
+
+@pytest.mark.parametrize("token_provider", [False, True])
+def test_a_listed_pull_request_has_its_body(token_provider: bool) -> None:
+    async def pr_list(json_fields: list[str], **_: object) -> list[dict[str, object]]:
+        row: dict[str, object] = {"number": 5, "body": "Fixes #9"}
+        return [{key: row[key] for key in row if key in json_fields}]
+
+    def answer(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=[{"number": 5, "body": "Fixes #9"}])
+
+    provider = (
+        HttpGitHubProvider(_repo="o/r", _transport=httpx.MockTransport(answer))
+        if token_provider
+        else GitHubProvider(_repo="o/r", _gh_client=types.SimpleNamespace(pr_list=pr_list))
+    )
+
+    assert [pr.body for pr in asyncio.run(provider.fetch_prs())] == ["Fixes #9"]

@@ -328,7 +328,11 @@ async def lifespan(app: FastAPI):  # noqa: PLR0915 - startup and shutdown own th
             settings.STAGE_POLLER_INTERVAL_SECONDS,
         )
 
-    yield
+    from .background.delegation_follow import following  # noqa: PLC0415
+
+    async with following(settings.DELEGATION_FOLLOW_INTERVAL_MINUTES) as follow_task:
+        app.state.delegation_follow_task = follow_task
+        yield
 
     # Shutdown
     await relay.stop_listener()
