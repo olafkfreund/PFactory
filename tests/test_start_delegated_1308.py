@@ -280,7 +280,7 @@ def _count_runs(env: SimpleNamespace) -> list[str]:  # noqa: F811
     start = env.agent.start_task_execution
 
     async def counted(**kwargs: Any) -> Any:
-        runs.append(task_id)
+        runs.append(kwargs["task_id"])
         return await start(**kwargs)
 
     env.agent.start_task_execution = counted
