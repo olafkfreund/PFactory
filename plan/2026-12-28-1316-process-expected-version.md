@@ -22,23 +22,26 @@ dependencies: []
 
 # Plan: re-process a plan with new text only in the version the caller read (#1316)
 
-`POST /api/plan/sessions/{id}/process` gains `text`, `expected_plan_hash` and
-`expected_status`, and session answers gain `plan_hash`. Without the new fields nothing
-changes. CFactory#723 uses this and is deployed after it. The manager does both steps.
-PR to `dev`.
+`POST /api/plan/sessions/{id}/process` gains `text` and `expected_version`, and session
+answers gain `plan_version`. Without the new fields nothing changes. CFactory#723 uses this
+and is deployed after it. The manager does both steps. PR to `dev`.
 
+- `plan_version` is a SHA-256 over the status, the canonical content, `raw_text` and the
+  stored review with its approval.
+- The version is checked and the text replaced inside the admitted run, under its grant, so
+  no other write fits between the check, the edit and the run.
 - `text` is parsed like an intake and replaces description, criteria and `raw_text`
   together. The title, channel, trust mark and repository stay.
-- 422: `text` with `description` or `criteria`; an expected value without an edit.
-- 409 on a mismatch: `{code: "plan_mismatch", message, status, plan_hash}`. The other
-  409s keep a string `detail`.
+- 422 unless `text` and `expected_version` come together and without the older fields.
+- 409 on another version: `{code: "plan_mismatch", message, status, plan_version}`. The
+  other 409s keep a string `detail`.
 
 ## Done when
 
 | Outcome | Proven by | When |
 |---|---|---|
-| O1 a caller can read an id of the plan's content | the `plan_hash` route test of step 1 | pre-merge |
-| O2 new text replaces description, criteria and original text | the old-phrase and old-criterion test of step 1 | pre-merge |
+| O1 a caller can read an id of the plan's content | the version tests of step 1 | pre-merge |
+| O2 new text replaces description, criteria and original text | the parser-output test of step 1 | pre-merge |
 | O3 a plan approved, emitted or edited after the read is left as it is, 409 | the race tests of step 1 | pre-merge |
 | O4 nothing changes without the new fields | the existing files in the Tests command, unchanged | pre-merge |
 
@@ -47,35 +50,41 @@ PR to `dev`.
 1. Test first, then code.
    - New `tests/test_plan_process_expected_version.py`. Import `svc`, `shared`, `store`,
      `url`, `_processed`, `_approve` from `tests/test_plan_row_writes_during_run.py`, as
-     `tests/test_plan_discard_expected_status.py` does, and call the route function with
-     `_guard_session` replaced. Cases:
-     - a match plans the new text, status `processed`, new `plan_hash`, no approval;
-     - approve after the read: 409 `plan_mismatch` with `approved`, approval still valid;
-     - emitted or discarded after the read: 409 `plan_mismatch`, session unchanged;
-     - an edit and re-process after the read: 409 with the current hash, the edit stays;
-     - another replica on the shared store approves between this replica's read and its
-       save: 409 (string), the approval stays;
+     `tests/test_plan_discard_expected_status.py` does. Cases:
+     - a match plans the new text: status `processed`, a new version, no approval; the
+       saved description, ordered criteria and `raw_text` equal the parser's output; title,
+       `source_channel`, `content_trust` and `repo` stay;
+     - the version is equal after a reload and on a second replica, and differs after a
+       Gherkin comment only in `raw_text`, an edit, an approval, a waiver and a new review;
+     - approved, emitted, discarded or edited after the read: 409 `plan_mismatch`, the
+       session unchanged, the job row back at the session's status;
+     - A is paused before admission while B revises and approves: A gets 409 and B's
+       approval stays;
+     - approve and emit start right after A's check, in memory and on a shared store: they
+       are refused, and A's text is what gets reviewed;
      - a run holds the row: 409 (string), text unchanged;
-     - after a match, a phrase and a criterion found only in the old text are in neither
-       `raw_text`, `description` nor `criteria`;
-     - title, `source_channel`, `content_trust` and `repo` stay;
-     - blank `text`: 400, unchanged. The two 422 rules. An unknown status: 422.
+     - blank text and text the parser refuses: 400, unchanged. The 422 rules through the
+       HTTP test client of `tests/test_plan_process_updates_route.py` (line 151).
      Run it on the unchanged code and record the failure.
    - `apps/backend/plan/service.py`: add `PlanMismatchError(PlanServiceError)` next to
-     `StatusMismatchError` (line 537), with `status` and `plan_hash`, and to `__all__`.
-   - `update_plan` (line 2070): add `text`, `expected_plan_hash`, `expected_status`. After
-     the `source_artifacts` check and **before** `_refuse_final`, raise
-     `PlanMismatchError` when a given value differs from `session.status` or
-     `session.plan.compute_hash()`. Parse `text` with `plan.ingest.channels.ingest_text`
-     where the criteria are validated, before anything is written; blank text or a parser
-     `ValueError` is a `PlanInputError`. Then set the three fields from the parsed plan.
-   - `plan_pipeline.py`: `_session_dict` (line 192) adds `plan_hash`; `PlanUpdateBody`
-     (line 617) gets the fields and a validator; `process` (line 657) counts `text` as an
-     edit, passes all three, and answers `PlanMismatchError` before `PlanServiceError`.
+     `StatusMismatchError` (line 537), with `status` and `plan_version`, and to `__all__`;
+     add `plan_version(session)`.
+   - `process_async` (line 2433), `_durable_admit` (line 2502) and `process` (line 2215):
+     pass an optional `(text, expected_version)` through. Parse the text in `process_async`
+     before admission; blank text or a parser `ValueError` is a `PlanInputError`.
+   - `process`: with a revision, before the `_FINAL_STATUSES` check, call a new
+     `_apply_revision` under `_emit_lock` and `@_one_action_at_a_time`. It reads the session
+     again, raises `PlanMismatchError` on another version after `_mirror(session)`, else
+     sets the three fields, clears `review` and sets `processing`.
+   - `plan_pipeline.py`: `_session_dict` (line 192) adds `plan_version`; `PlanUpdateBody`
+     (line 617) gets the fields and a validator; `process` (line 657) passes them and
+     answers `PlanMismatchError` before `PlanServiceError`.
    → verify by the Tests command
    Deps: none
-   Traps: `_refuse_final` first would answer without the code CFactory reads. Do not
-   reformat `service.py`. No new ruff or mypy findings. Run tests with a temporary HOME.
+   Traps: `process_async` calls `_refuse_final` before admission: with a revision an emitted
+   or discarded session must answer `plan_mismatch` there too. `_durable_admit` marks a row
+   failed when `process` raises: a mismatch must not. Do not reformat `service.py`. No new
+   ruff or mypy findings. Run tests with a temporary HOME.
    Skills: none
 2. `openapi.yaml` (`/process`, line 132, and the session answer) and one line under
    Unreleased in `CHANGELOG.md`.
@@ -107,4 +116,9 @@ None yet.
 
 ## Review triage
 
-None yet.
+- codex-plan r1: 5 findings
+- codex-plan r1 F1 [blocker] A run can plan another caller's edit and replace its approval => fixed (spec/2026-12-28-1316-process-expected-version.md)
+- codex-plan r1 F2 [blocker] plan_hash leaves out raw_text => fixed (spec/2026-12-28-1316-process-expected-version.md)
+- codex-plan r1 F3 The action lock does not keep emit and stage changes out => fixed (spec/2026-12-28-1316-process-expected-version.md)
+- codex-plan r1 F4 A newer approval or review leaves both expected values unchanged => fixed (spec/2026-12-28-1316-process-expected-version.md)
+- codex-plan r1 F5 The O2 test passes when the fields are emptied => fixed (plan/2026-12-28-1316-process-expected-version.md)
