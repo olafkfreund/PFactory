@@ -98,3 +98,16 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 5 findings
+- agy-plan r1 F1 [blocker] No way back after a declined or unanswered hand-over => fixed (apps/web-server/server/services/delegation_runner.py)
+- agy-plan r1 F2 [blocker] Two simultaneous Auto-Fix clicks could make two specs and two runs => fixed (apps/web-server/server/services/auto_fix_service.py)
+- agy-plan r1 F3 [blocker] A hand-over could join a full build and still assign => fixed (apps/web-server/server/services/delegation_runner.py)
+- agy-plan r1 F4 Spec creation, Recover and approval wrote or killed before refusing => fixed (apps/web-server/server/routes/execution.py)
+- agy-plan r1 F5 Tests missed simultaneous clicks, other paths, failed planner, declined => fixed (tests/test_start_delegated_1308.py)
+- self-review r1: 5 findings
+- self-review r1 F1 [blocker] Two records: declined queue status and delegation.json => fixed (apps/web-server/server/services/delegation_tracker.py)
+- self-review r1 F2 [blocker] Recover releases without holding the claim => fixed (apps/web-server/server/routes/execution.py)
+- self-review r1 F3 Lost Auto-Fix race may overwrite the winner's queue item => fixed (apps/web-server/server/services/auto_fix_service.py)
+- self-review r1 F4 Start or wizard hand-over has no queue item, never declined => fixed (apps/web-server/server/services/delegation_runner.py)
+- self-review r1 F5 delegation.json written non-atomically => fixed (apps/web-server/server/services/delegation_runner.py)
