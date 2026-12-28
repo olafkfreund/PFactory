@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-### Bug Fixes
+## 0.9.13 — a plan is discarded only in the state you saw (2026-12-25)
 
 - One issue is now handed to Copilot or GitLab Duo only once per project. Before, two tasks
   linked to the same issue could both be handed over, so the work could be paid for twice. Start
@@ -101,7 +101,6 @@
 - GitLab: a person's access is read from the exact user name and that user's own membership. Before, it came from the first hit of a search, which could be somebody else. Inactive, expired and unclear memberships count as no access (#1264).
 - The image build stops when the rmux download, its checksum or its unpacking fails, and it tries the download again after a temporary refusal. Before, a wrong checksum printed an error and the archive was installed anyway (#1260).
 - **plan API (#1258):** a slow plan store no longer stops the whole replica. Approve, reject, discard, re-gate, edit, delete, ingest and the plan reads now run the store call in a worker thread. Within a replica, actions on one plan still run one at a time.
-
 - A repository clone, fetch or pull no longer opens the desktop's password window: the askpass program from the environment or from git's `core.askPass` is not started. SSH key passphrases are no longer asked in a window either; load the key into `ssh-agent`. A configured git credential helper still runs (#1259).
 - An action that holds a plan (waive, approve, emit and the like) no longer takes one of the `PFACTORY_MAX_CONCURRENT_PLANS` slots; a waive, re-gate or access approval refused before the first stage setup names that setup and says to retry only when the stage poller will run it; the waive and access approval routes run off the event loop (#1237).
 - A plan change the shared session store did not take now answers 503 instead of success. An emit or handoff still finishes, and the error names the issues, PR or task it created (#1246).
@@ -109,17 +108,40 @@
 - Plan session rows and completion events now carry `repo`, the target repository, when it matches a configured project, and null otherwise (#1224).
 - An edited plan whose old intent branch was already pushed is published on a new branch; the old branch is left in place (#1245).
 - Removed the unused `plan.agent_api.plan_process`, which ran a plan without holding its row (#1244).
-- A run that another run replaced no longer writes the plan, and a rejected plan gets no draft PR until its text changes and it is processed again (#1238).
-- A plan can no longer change under a run or a live emit: re-gate is refused, outcome events are merged (the response now says `recorded`), a lost emit lease stops the emit, `gh` calls time out, and a refused stage setup is retried. A crashed emit, setup or poll can keep its job row for up to 30 minutes (the emit lease) instead of 10 (#1234).
-- Waive, access approval and emit answer 409 while a pipeline run holds the plan, and no run starts while they are applied (#1230).
-- Approve, reject and discard answer 409 while a pipeline run holds the plan, and only the granted run can move a running job row (#1223).
-- **auto-fix queue (#1222):** overlapping queue edits no longer drop one another, and the delegation tracker no longer overwrites an item that changed while it waited.
-- **admission (#1209):** processing or editing a session whose run is in progress answers 409 instead of starting a second pipeline next to it (an edit is refused only while a run holds the job, and a re-run refused after a saved edit says the edit was saved), and a cancelled caller's release no longer fails a row that a later grant took over.
-- **projects registry (#1208):** every writer of `projects.json` now holds the file lock from its load to its write, so two overlapping requests no longer drop each other's changes (a plan-source toggle could vanish after an auto-fix or project settings save); the MCP project tool writes the file atomically.
-- **auth (#1196):** the local `/api/auth/refresh` answers 401 for an SSO-linked account, so a refresh token whose SSO session was revoked no longer mints access tokens there; SSO sessions refresh on `/api/auth/oidc/refresh`.
-- **ingest-approved (#1197):** a line that starts with a one-line triple-backtick code span (` ```cmd``` text`) no longer opens a code fence, so the steps after it are kept and a plan with such a line before `## Steps` is ingested.
-- **ingest-approved (#1115):** the artifact claim lease is 60 s and renewed while the review runs, so a killed pod no longer blocks a triple for 30 min; a busy intake answers one 409 message with `Retry-After: 5`; the `artifact-review:*` admission job rows are deleted when the review ends; the router maps `PlanInputError` to 422; numbered lines inside code fences (any fence length or mix) are no longer parsed as steps.
-- **intake scan (#1113):** the Nix placeholder `packages.<system>.x` inside a code span no longer flags a plan; bare `<system>` text still does.
+
+## 0.9.12 — a replaced run writes nothing (2026-12-23)
+
+- **A run that another run replaced no longer writes the plan (#1238).** Its save is refused, and its setup opens no pull request.
+- **A rejected plan gets no draft pull request (#1238)** until its text changes and it is processed again. If that processing fails, it stays held back.
+- **Base image:** Chainguard Python refreshed (#1151).
+
+## 0.9.11 — a plan cannot change under a run (2026-12-23)
+
+- **A plan no longer changes while a run or a live emit is working on it (#1234, #1230, #1223, #1209, #1205).** Re-gate, waive, access approval, approve, reject, discard and emit answer 409 during a run; outcome events are merged and the response says `recorded`; an emit that loses its lease stops; a refused stage setup is retried. A crashed emit, setup or poll can keep its job row for up to 30 minutes.
+- **Admission and leases (#1199, #1188, #1168).** Cancelled callers neither exceed the cap nor leave a slot held, and the lease is renewed until the worker ends.
+- **Overlapping writes are kept (#1208, #1222)** in `projects.json` and in the auto-fix queue.
+- **Approved artifacts (#1197, #1115).** A one-line backtick code span no longer opens a code fence, and a killed pod no longer blocks an intake for 30 minutes.
+- **Local token refresh refuses SSO-linked accounts (#1196).**
+- **New:** plan sources can be switched per project (#1124), private GitHub repositories are cloned with the pod's token (#1190), and an organisation context pack in the Decompose prompt, off unless `PFACTORY_ORG_CONTEXT` is set (#1198).
+- **The runtime moves to Python 3.15 (Factory#4000)**, and a changed base image is built in the required job.
+- Raw HTML in Markdown no longer crashes the page (#1226).
+- Dependencies: redaction and repository targeting re-vendored from the hub (#1228, #1235), authlib, parse5, http-cache-semantics, es-toolkit and vite updated (#1220, #1233, #1213), `claude-agent-sdk` 0.2.144 or newer (#1240), newer baked claude-code, gemini-cli and codex.
+
+## 0.9.10 — verified-email SSO bind, compliance and intake fixes (2026-12-11)
+
+- **SSO binds to an existing account only on a verified email (#1166, #1157).** An unverified email claim can no longer attach an SSO login to an existing account.
+- **The compliance lens is more accurate (#1179, #1184, #1185, #1135, #1180, #1183).** Messages "to each other" and "to another user" count as user-to-user contact, system messages to users do not, and everyday words are no longer read as personal data.
+- **The intake scan accepts the Nix dotted placeholder inside code (#1181, #1163, #1113).** The angle-bracket system match is documented and pinned.
+- **The AI PR review trigger that could not run is gone (#1182, #1169, #1160)**, with the dead PR-review leftovers from the TFactory fork.
+- Onboarding progress announces each step to screen readers (#1177, #1176); welcome and onboarding copy describe planning, not building, and project lists show no pod paths (#1175, #1174, #1162, #1116); captions and body text are larger (#1178, Factory#4015).
+- The runtime base builds again on Python 3.14, and the root Dockerfile may not touch the package index (#1167, #1172, #1173, Factory#3880).
+- Dependencies: cleared P0 supply-chain CVEs (#1164), cross-spawn and typescript-eslint with minimatch 11 (#1170), i18next 26 and react-i18next 16.6.6 (#1171), newer baked claude-code, gemini-cli and codex (#1112).
+
+## 0.9.9 — contract toolchain carries exact versions (2026-11-26)
+
+### Bug Fixes
+
+- **emit (#1154, #1155):** a ranged `requires-python` (for example `>=3.11`) resolves to an exact Python version in the contract's `environment.toolchain`, the newest Nix-cached minor that satisfies it. TFactory verify Jobs no longer fail with `ProvisionError` before running.
 
 ## 0.9.8 — QA seeded with a different model than coding (2026-11-25)
 
