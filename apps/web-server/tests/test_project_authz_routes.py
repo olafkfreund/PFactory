@@ -726,6 +726,7 @@ def test_filtered_lists_and_indirect_paths(
         tenant_id=None,
         model_dump=lambda: {"session_id": "plan-mismatched"},
     )
+    monkeypatch.setattr(plan_pipeline_routes, "plan_version", lambda _s: "v")  # fake sessions
     sessions_map = {"plan-a": s_a, "plan-b": s_b, "plan-mismatched": s_mismatched}
 
     class _FakePlanService:
@@ -1038,6 +1039,7 @@ def test_emit_binds_canonical_repo_and_allows_unbound_legacy_session(
     async def no_docs(*_args: Any) -> None:
         return None
 
+    monkeypatch.setattr(plan_pipeline_routes, "plan_version", lambda _s: "v")  # fake sessions
     monkeypatch.setattr(plan_pipeline_routes, "SERVICE", Service())
     monkeypatch.setattr(plan_pipeline_routes, "_session_org", lambda *_a: "org-a")
     monkeypatch.setattr(plan_pipeline_routes, "_load_docs_connections", no_docs)

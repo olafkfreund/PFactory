@@ -32,6 +32,10 @@
   say why, and you can start it again (#1305).
 - A delegated issue's planning run is no longer continued as a full paid build on this server
   (#1305).
+- `POST /api/plan/sessions/{id}/process` takes `text` with `expected_version`: the whole plan text
+  is replaced, only over the version the caller read, and planned again. A plan that was approved,
+  emitted or changed meanwhile is left as it is and answers 409. Session answers have a
+  `plan_version` (#1316).
 - A `gh` call that may write (a comment, a new issue, a merge) is no longer repeated after a
   time-out; it may have reached GitHub the first time (Factory#4072).
 - A `gh` call that runs out of time now ends in time, also when something it started
