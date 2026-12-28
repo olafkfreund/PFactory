@@ -1001,7 +1001,9 @@ def plan_version(session: PlanSession) -> str:
     an approval or a waiver does not change it.
     """
     review = session.review.model_dump(mode="json") if session.review else None
-    content = [session.status, session.plan.canonical_content(), session.plan.raw_text, review]
+    plan = session.plan
+    criteria = [[c.id, c.text] for c in plan.criteria]  # canonical_content joins them in lines
+    content = [session.status, plan.canonical_content(), criteria, plan.raw_text, review]
     return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
 
 
@@ -2521,7 +2523,9 @@ class PlanService:
         if text is not None:
             if plan_version(session) != expected_version:  # do not queue for a sure refusal
                 raise PlanMismatchError(session)
-            extra["revision"] = _parse_revision(session, text, expected_version)
+            extra["revision"] = await asyncio.to_thread(
+                _parse_revision, session, text, expected_version
+            )
         if _SETUP_RUN.get() is None:  # a stage setup drops its plan quietly in process()
             _refuse_final(session, "runs")
         if self._job_store is not None:
@@ -2737,6 +2741,7 @@ class PlanService:
                 session.plan.description = revision.plan.description
                 session.plan.criteria = revision.plan.criteria
                 session.plan.raw_text = revision.plan.raw_text
+                session.plan.source_format = revision.plan.source_format
                 session.review = None
                 session.status = "processing"
         except PlanServiceError:

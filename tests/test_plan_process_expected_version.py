@@ -23,6 +23,7 @@ pytest.importorskip("fastapi")
 from fastapi import FastAPI, HTTPException  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
+from plan import service as plan_service  # noqa: E402
 from plan.ingest.channels import ingest_text  # noqa: E402
 from plan.service import EmitInProgressError, PlanService  # noqa: E402
 from server.jobstore import PlanSessionStore  # noqa: E402
@@ -137,6 +138,55 @@ def test_the_version_survives_a_reload_and_is_the_same_on_another_replica(svc, s
             assert pp._session_dict(other.get(sid))["plan_version"] == _version(sid)
         finally:
             sessions.close()
+
+
+def test_the_version_is_never_newer_than_the_text_beside_it(svc, monkeypatch):
+    """An approval that lands while the answer is made must not get its version sent."""
+    session = svc.get(_processed(svc))
+    before = pp.plan_version(session)
+    real = type(session).model_dump
+
+    def dump(self, *args, **kwargs):
+        data = real(self, *args, **kwargs)
+        if self is session:
+            session.status = "approved"
+        return data
+
+    monkeypatch.setattr(type(session), "model_dump", dump)
+    assert pp._session_dict(session)["plan_version"] == before
+
+
+def test_a_line_break_in_a_criterion_is_not_a_second_criterion(svc):
+    session = svc.get(_processed(svc))
+    one = session.plan.criteria[0]
+    session.plan.criteria = [one.model_copy(update={"id": "AC1", "text": "First\nAC2:Second"})]
+    joined = pp.plan_version(session)
+    session.plan.criteria = [
+        one.model_copy(update={"id": "AC1", "text": "First"}),
+        one.model_copy(update={"id": "AC2", "text": "Second"}),
+    ]
+    assert pp.plan_version(session) != joined
+
+
+def test_the_source_format_follows_the_new_text(svc):
+    sid = _processed(svc)
+    before = svc.get(sid).plan.source_format
+    _revise(sid, _version(sid), _GHERKIN.format(""))
+    fresh = svc.ingest_text(_GHERKIN.format(""), title="Refund API").plan.source_format
+    assert svc.get(sid).plan.source_format == fresh != before
+
+
+async def test_the_new_text_is_parsed_off_the_event_loop(svc, monkeypatch):
+    sid = _processed(svc)
+    real, threads = plan_service._parse_revision, []
+
+    def parse(*args):
+        threads.append(threading.current_thread())
+        return real(*args)
+
+    monkeypatch.setattr(plan_service, "_parse_revision", parse)
+    await _send(sid, _version(sid))
+    assert threads and threading.main_thread() not in threads
 
 
 def test_a_comment_only_in_the_original_text_changes_the_version(svc):
@@ -255,7 +305,16 @@ async def test_a_change_while_the_run_waits_for_admission_wins(svc, store, monke
     ],
     ids=["approve", "discard", "edit", "emit", "waive"],
 )
-async def test_nothing_gets_in_after_the_check(svc, monkeypatch, act):
+@pytest.mark.parametrize("replica", ["same", "another"])
+async def test_nothing_gets_in_after_the_check(  # noqa: PLR0913 - fixtures
+    svc, store, url, monkeypatch, act, replica
+):
+    writer = svc
+    if replica == "another":
+        if svc._session_store is None:
+            pytest.skip("two replicas share their sessions")
+        sessions = PlanSessionStore(database_url=url)
+        writer = PlanService(persist=False, job_store=store, session_store=sessions)
     sid = _processed(svc)
     version = _version(sid)
     checked, go = threading.Event(), threading.Event()
@@ -271,10 +330,13 @@ async def test_nothing_gets_in_after_the_check(svc, monkeypatch, act):
     try:
         assert await asyncio.to_thread(checked.wait, 20)
         with pytest.raises(EmitInProgressError):
-            await asyncio.to_thread(act, svc, sid)
+            await asyncio.to_thread(act, writer, sid)
     finally:
         go.set()
     out = await run
+    if writer is not svc:
+        sessions.close()
+    assert store.get(sid)["service_status"] == "processed"
 
     after = svc.get(sid)
     assert out["status"] == after.status == "processed"

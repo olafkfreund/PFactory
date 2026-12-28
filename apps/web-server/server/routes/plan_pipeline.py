@@ -194,9 +194,10 @@ from plan.emit.http_transport import _UrllibHttp  # noqa: E402
 def _session_dict(session) -> dict:
     # board_state() is a derived method, not a serialised field — add it so the
     # board + detail views always have the kanban column (#5).
+    version = plan_version(session)  # first: an approval meanwhile makes it stale, not newer
     data = session.model_dump()
     data["board_state"] = session.board_state()
-    data["plan_version"] = plan_version(session)
+    data["plan_version"] = version
     return data
 
 

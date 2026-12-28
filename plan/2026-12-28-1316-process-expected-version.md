@@ -108,7 +108,9 @@ Revert the PR. No data or schema change. CFactory then answers `pfactory_too_old
 
 ## Deviations
 
-None yet.
+- Step 1: the version also has the criteria as a list, because `canonical_content` joins them in
+  lines and two different sets could look the same.
+- Step 1: a revision also replaces `source_format`, so it stays true for the new text.
 
 ## Evidence
 
