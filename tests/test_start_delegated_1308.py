@@ -167,19 +167,19 @@ def _real_service(
             returncode=code, wait=AsyncMock(return_value=code), stdout=None, stderr=None
         )
 
-    async def start(**kwargs: Any) -> Any:
+    async def start(task_id: str, *_args: Any, **kwargs: Any) -> Any:
         (env.spec_dir / "test_plan.json").write_text(json.dumps(PLAN))
         proc = process(1 if retried or model_fallback else code)
-        service.running_tasks[kwargs["task_id"]] = proc  # type: ignore[assignment]
-        service._task_profiles[kwargs["task_id"]] = {"attempt": 1, "profileId": "a"}
+        service.running_tasks[task_id] = proc  # type: ignore[assignment]
+        service._task_profiles[task_id] = {"attempt": 1, "profileId": "a"}
         if model_fallback:
-            service._task_profiles[kwargs["task_id"]]["model"] = "codex-mini"
+            service._task_profiles[task_id]["model"] = "codex-mini"
         cmd = ["run.py"]
         if kwargs.get("stop_after_planning"):
             cmd.append("--stop-after-planning")
         monitors.append(
             asyncio.create_task(
-                service._monitor_process(kwargs["task_id"], proc, env.path, SPEC, cmd, {"A": "b"})  # type: ignore[arg-type]
+                service._monitor_process(task_id, proc, env.path, SPEC, cmd, {"A": "b"})  # type: ignore[arg-type]
             )
         )
         return proc
@@ -234,10 +234,10 @@ async def test_a_build_still_ends_as_completed(
     """A planner run earlier on the same task does not silence the next build."""
     service, monitors = _real_service(env, monkeypatch, False)
     done = {"phases": [{"name": "p", "subtasks": [{"id": "1", "status": "completed"}]}]}
-    await service.start_task_execution(task_id=TASK, stop_after_planning=True)
+    await service.start_task_execution(TASK, env.path, SPEC, stop_after_planning=True)
     await asyncio.wait_for(monitors[0], timeout=1)
 
-    await service.start_task_execution(task_id=TASK)
+    await service.start_task_execution(TASK, env.path, SPEC)
     (env.spec_dir / "test_plan.json").write_text(json.dumps(done))
     await asyncio.wait_for(monitors[1], timeout=1)
 
@@ -280,7 +280,7 @@ def _count_runs(env: SimpleNamespace) -> list[str]:  # noqa: F811
     start = env.agent.start_task_execution
 
     async def counted(**kwargs: Any) -> Any:
-        runs.append(kwargs["task_id"])
+        runs.append(task_id)
         return await start(**kwargs)
 
     env.agent.start_task_execution = counted
