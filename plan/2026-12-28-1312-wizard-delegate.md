@@ -106,19 +106,19 @@ Revert the PR. No data migration.
 
 ## Evidence
 
-- 1: `pytest tests/test_wizard_delegate_1312.py` → 16 passed
-- 2 red: `pytest tests/test_wizard_delegate_1312.py` with the new tests on dev's code → 14 failed, 2 passed
-- 2: `pytest tests/test_wizard_delegate_1312.py` → 16 passed
-- 2: `pytest` on the tests/ files that name delegation, auto_fix, the providers or the settings → 927 passed, 26 skipped
+- 1: `pytest tests/test_wizard_delegate_1312.py` → 26 passed
+- 2 red: `pytest tests/test_wizard_delegate_1312.py` with the new tests on dev's code → 24 failed, 2 passed
+- 2: `pytest tests/test_wizard_delegate_1312.py` → 26 passed
+- 2: `pytest` on the tests/ files that name delegation, auto_fix, the providers or the settings → 937 passed, 26 skipped
 - 2: `pytest` on apps/web-server/tests → 468 passed
-- 3: `vitest run task-store.test.ts` with the new tests on dev's page → 4 failed, 2 passed; with the change → 6 passed
+- 3: `vitest run task-store.test.ts` with the first new tests on dev's page → 4 failed, 2 passed
 - 3: `npm test`, `npm run typecheck`, `npm run lint`, `npm run build` → 53 test files passed, all exit 0
 - 4: CHANGELOG.md
-- O1: `pytest tests/test_wizard_delegate_1312.py` → 16 passed
-- O2: `pytest tests/test_wizard_delegate_1312.py` → 16 passed
-- O3: `pytest tests/test_wizard_delegate_1312.py` → 16 passed
-- O4: `pytest tests/test_wizard_delegate_1312.py` → 16 passed
-- O5: `vitest run task-store.test.ts` → 6 passed
+- O1: `pytest tests/test_wizard_delegate_1312.py` → 26 passed
+- O2: `pytest tests/test_wizard_delegate_1312.py` → 26 passed
+- O3: `pytest tests/test_wizard_delegate_1312.py` → 26 passed
+- O4: `pytest tests/test_wizard_delegate_1312.py` → 26 passed
+- O5: `npm test` → 53 test files passed
 
 ## Review triage
 
