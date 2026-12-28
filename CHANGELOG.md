@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.10.1 - 2026-12-28
+
 ### Features
 
 - `POST /api/plan/sessions/{id}/process` takes `text` with `expected_version`: the whole plan text
