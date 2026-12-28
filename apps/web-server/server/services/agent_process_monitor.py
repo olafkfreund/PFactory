@@ -844,7 +844,16 @@ class AgentProcessMonitorMixin:
 
             # Auto-continuation: if process exited successfully but subtasks remain,
             # restart execution instead of marking as completed (max 10 continuation rounds)
-            if return_code == 0 and spec_id and project_path and cmd and env:
+            # A planner-only run leaves every subtask pending on purpose: continuing
+            # it would start a full paid build (#1305).
+            if (
+                return_code == 0
+                and spec_id
+                and project_path
+                and cmd
+                and env
+                and "--stop-after-planning" not in cmd
+            ):
                 plan_file = project_path / ".pfactory" / "specs" / spec_id / "test_plan.json"
                 if plan_file.exists():
                     try:

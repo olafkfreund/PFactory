@@ -181,7 +181,27 @@ async def start_task(task_id: str, request: StartTaskRequest, raw_request: Reque
             logger.warning("[StartTask] Failed to parse test_plan.json: %s", sanitize_log(e))
             plan_is_valid = False
 
-    if not test_plan.exists() or not plan_is_valid:
+    # A hand-over to Copilot/Duo plans for itself, so no spec creation first. An
+    # Auto-Fix task keeps its flags in requirements.json only (#1305).
+    from server.services.auto_fix_service import _read_task_metadata  # noqa: PLC0415
+
+    delegation = _read_task_metadata(spec_dir)
+    provider_type = (
+        ((load_projects().get(project_id) or {}).get("settings") or {}).get("gitProvider")
+        or "github"
+    ).lower()
+    issue_number = delegation.get("githubIssueNumber")
+    if isinstance(issue_number, str) and issue_number.isdigit():
+        issue_number = int(issue_number)
+    wants_delegation = bool(delegation.get("enableDelegation"))
+    hands_over = (
+        wants_delegation
+        and provider_type in ("github", "gitlab")
+        and isinstance(issue_number, int)
+        and (spec_dir / "spec.md").exists()
+    )
+
+    if not hands_over and (not test_plan.exists() or not plan_is_valid):
         # Need to run spec creation first - read title/description from requirements.json
         import json
         from datetime import datetime
@@ -471,16 +491,14 @@ async def start_task(task_id: str, request: StartTaskRequest, raw_request: Reque
     # Copilot delegation AND the project's git provider is GitHub AND we
     # know which issue this task came from, hand off to the shared
     # delegation runner instead of running the local coder/QA pipeline.
-    settings = (load_projects().get(project_id) or {}).get("settings") or {}
-    provider_type = (settings.get("gitProvider") or "github").lower()
-    wants_delegation = bool(task_metadata.get("enableDelegation"))
-    issue_number = task_metadata.get("githubIssueNumber")
-    if isinstance(issue_number, str) and issue_number.isdigit():
-        issue_number = int(issue_number)
-
     if wants_delegation and provider_type in ("github", "gitlab") and isinstance(issue_number, int):
+        from server.services.delegation_runner import (
+            NOT_DELEGATED,
+            NotDelegatedError,
+            run_delegation,
+        )
+
         from ..services.auto_fix_service import _provider_for
-        from ..services.delegation_runner import run_delegation
 
         try:
             provider = _provider_for(project_id)
@@ -491,6 +509,10 @@ async def start_task(task_id: str, request: StartTaskRequest, raw_request: Reque
                 issue_number=int(issue_number),
                 provider=provider,
             )
+        except NotDelegatedError:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY, detail=NOT_DELEGATED
+            ) from None
         except Exception as e:
             logger.exception("[StartTask] Delegation failed for %s", sanitize_log(task_id))
             raise HTTPException(
