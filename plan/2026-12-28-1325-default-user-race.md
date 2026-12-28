@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1325
 tiers:
   1: "standard - one retry around an existing insert, with a regression test"
