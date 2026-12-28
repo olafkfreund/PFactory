@@ -97,3 +97,5 @@ None yet.
 - agy-plan r1 F2 Failure not persisted without plan phases; log writer lacked task_id => fixed (apps/web-server/server/services/delegation_runner.py)
 - agy-plan r1 F3 Old error stays on the queue item after a successful retry => fixed (apps/web-server/server/services/delegation_runner.py)
 - agy-plan r1 F4 No negative test that ordinary or spec-less tasks still create a spec => fixed (tests/test_refused_assignment_1305.py)
+- agy-diff r1: 1 finding
+- agy-diff r1 F1 The stand-in process sets its return code twice => fixed (tests/test_delegation_v1_gaps.py)

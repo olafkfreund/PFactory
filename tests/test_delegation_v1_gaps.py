@@ -78,7 +78,6 @@ def test_write_spec_dir_omits_delegation_when_default_off(tmp_path: Path):
 def _stub_proc(returncode: int = 0, wait_delay: float = 0.0):
     """A fake asyncio subprocess that resolves wait() cleanly."""
     proc = MagicMock()
-    proc.returncode = returncode
 
     async def _wait():
         if wait_delay:
