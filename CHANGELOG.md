@@ -4,6 +4,11 @@
 
 ### Bug Fixes
 
+- One issue is now handed to Copilot or GitLab Duo only once per project. Before, two tasks
+  linked to the same issue could both be handed over, so the work could be paid for twice. Start
+  and Auto-Fix now refuse the second one and change nothing, also when both run at the same
+  moment, and also when the first hand-over was never confirmed. Auto-Fix does not build such an
+  issue here either (#1318).
 - Ticking "Delegate coding to the project's autonomous agent" no longer ends in a paid build here.
   When such a task cannot be handed over (it has no linked issue, which is so for every task made
   in the wizard today, or the project's git provider has no agent), Start now says so and starts

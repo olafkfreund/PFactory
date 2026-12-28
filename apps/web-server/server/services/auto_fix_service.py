@@ -457,16 +457,12 @@ async def start_auto_fix(project_id: str, issue_number: int) -> dict[str, Any]:
     settings = projects[project_id].get("settings") or {}
     provider_type = (settings.get("gitProvider") or "github").lower()
 
-    from server.services.delegation_runner import file_claim  # noqa: PLC0415
+    from server.services.delegation_runner import issue_claim  # noqa: PLC0415
 
     # One start per issue at a time (#1308): two clicks would make two specs.
     if not project_path.is_dir():
         raise InputRejectedError(f"Project {project_id}: its local folder is missing")
-    (project_path / ".pfactory").mkdir(exist_ok=True)
-    with file_claim(
-        project_path / ".pfactory" / f"issue-{int(issue_number)}.lock",
-        "This issue is already being started. Nothing was started.",
-    ):
+    with issue_claim(project_path, issue_number):
         return await _start_issue(project_id, project_path, settings, provider_type, issue_number)
 
 
@@ -478,6 +474,8 @@ async def _start_issue(
     issue_number: int,
 ) -> dict[str, Any]:
     """:func:`start_auto_fix` under its issue lock."""
+    from server.services.delegation_runner import refuse_taken_issue  # noqa: PLC0415
+
     from ..services.agent_service import get_agent_service
     from ..websockets.events import broadcast_event
 
@@ -495,6 +493,13 @@ async def _start_issue(
     now_iso = datetime.now(UTC).isoformat()
 
     if spec_id is None:
+        # #1318: refused before a task is made for it, whether to delegate or to build.
+        refuse_taken_issue(project_id, project_path, "", issue_number)
+
+        # Gap #2 (#144): honour the project-level delegateByDefault toggle
+        # by injecting enableDelegation into the new spec's metadata.
+        delegate_default = bool(settings.get("delegateByDefault")) and provider_type == "github"
+
         # Fetch the issue and create the spec
         provider = _provider_for(project_id)
         iss = await provider.fetch_issue(str(issue_number))
@@ -506,9 +511,6 @@ async def _start_issue(
             "labels": list(iss.labels or []),
             "url": iss.url,
         }
-        # Gap #2 (#144): honour the project-level delegateByDefault toggle
-        # by injecting enableDelegation into the new spec's metadata.
-        delegate_default = bool(settings.get("delegateByDefault")) and provider_type == "github"
         spec_id = _write_spec_dir(
             project_path,
             issue_dict,
@@ -542,9 +544,11 @@ async def _start_issue(
     # leaves the winner's as it was.
     with claim(spec_dir):
         if delegate:
-            await check_hand_over(project_id, spec_id, spec_dir, get_agent_service())
+            await check_hand_over(project_id, spec_id, spec_dir, get_agent_service(), issue_number)
         else:
             refuse_start(project_id, spec_id, spec_dir, own_planner=True)
+            # #1318: a build here would be paid for too, and take the queue item.
+            refuse_taken_issue(project_id, project_path, spec_id, issue_number)
         _refresh_board(project_id, spec_dir)
         queue_item = {
             "issueNumber": issue_number,
