@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1316
 spec: spec/2026-12-28-1316-process-expected-version.md
 tiers:
