@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.10.1 - 2026-12-28
+
+### Features
+
+- `POST /api/plan/sessions/{id}/process` takes `text` with `expected_version`: the whole plan text
+  is replaced, only over the version the caller read, and planned again. A plan that was approved,
+  emitted or changed meanwhile is left as it is and answers 409. Session answers have a
+  `plan_version` (#1316).
 
 ## 0.10.0 - 2026-12-28
 
