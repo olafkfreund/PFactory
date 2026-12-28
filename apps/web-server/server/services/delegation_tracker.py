@@ -1,11 +1,13 @@
 """Track delegated tasks for the resulting Copilot PR.
 
-Runs as part of the existing 5-minute Auto-Fix poll cycle (the frontend
-hook ``useAutoFix.ts`` triggers ``POST /api/projects/{id}/auto-fix/check-new``).
+The server runs this itself (``background/delegation_follow.py``, #1310), and an
+Auto-Fix round (``POST /api/projects/{id}/auto-fix/check-new``) still runs it for
+its project. Both hold the project's round lock. Nothing here starts a run.
 For every queue item with status ``delegated``:
 
-1. Search the provider for open PRs by Copilot's bot login that
-   reference the originating issue number.
+1. Search the provider's PRs, whatever their state, by Copilot's bot login
+   that reference the originating issue number. A closed or merged one is an
+   answer too.
 2. If a match is found: transition the queue item to ``in_review``,
    persist the resulting PR number, emit a ``task:status`` WebSocket
    event so the UI updates without a refresh.
@@ -19,8 +21,10 @@ delegation lands in V1.5 (#98); ADO is permanently unsupported.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -38,6 +42,7 @@ COPILOT_PR_AUTHORS = frozenset(
     {
         "copilot-swe-agent",
         "github-copilot[bot]",
+        "github-copilot",
         "copilot-swe-agent[bot]",
         "copilot",
     }
@@ -59,6 +64,9 @@ GITLAB_DUO_MR_AUTHORS = frozenset(
 _DELEGATED_PR_AUTHORS = COPILOT_PR_AUTHORS | GITLAB_DUO_MR_AUTHORS
 
 DECLINE_AFTER_HOURS = 24
+_PR_LIMIT = 200
+# A pull request this much older than the hand-over is from an earlier one.
+_HANDOVER_SLACK = timedelta(minutes=60)
 
 
 async def scan_delegated_tasks(project_id: str) -> dict[str, Any]:
@@ -75,7 +83,8 @@ async def scan_delegated_tasks(project_id: str) -> dict[str, Any]:
         return {"checked": 0, "promoted": [], "declined": []}
 
     try:
-        provider = _provider_for(project_id)
+        # Off the loop: without ``gitRepo`` it asks git for the repository.
+        provider = await asyncio.to_thread(_provider_for, project_id)
     except Exception as e:
         logger.warning(
             "[delegation_tracker] provider unavailable project=%s err=%s",
@@ -105,9 +114,7 @@ async def scan_delegated_tasks(project_id: str) -> dict[str, Any]:
     declined: list[dict[str, Any]] = []
 
     try:
-        from runners.github.providers.protocol import PRFilters
-
-        open_prs = await provider.fetch_prs(PRFilters(state="open", limit=200))
+        prs, incomplete = await _fetch_prs(provider, delegated)
     except Exception as e:
         logger.warning(
             "[delegation_tracker] fetch_prs failed project=%s err=%s",
@@ -122,13 +129,18 @@ async def scan_delegated_tasks(project_id: str) -> dict[str, Any]:
         }
 
     now = datetime.now(UTC)
+    # Sent after the writes: an await between them lets another writer in.
+    events: list[tuple[dict[str, Any], str, int | None]] = []
 
     for item in delegated:
         issue_number = item.get("issueNumber")
         if issue_number is None:
             continue
 
-        match = _find_copilot_pr_for_issue(open_prs, issue_number)
+        handed_over_at = _parse_iso(item.get("delegatedAt"))
+        match = _find_copilot_pr_for_issue(
+            prs, issue_number, handed_over_at - _HANDOVER_SLACK if handed_over_at else None
+        )
         if match is not None:
             updated = dict(item)
             updated["status"] = "in_review"
@@ -144,19 +156,27 @@ async def scan_delegated_tasks(project_id: str) -> dict[str, Any]:
                         "prUrl": match["url"],
                     }
                 )
-                await _emit_status(project_id, item, "in_review", pr_number=match["number"])
+                events.append((item, "in_review", match["number"]))
             continue
 
         # No match yet — check the decline window.
         delegated_at = _parse_iso(item.get("delegatedAt") or item.get("updatedAt"))
-        if delegated_at is not None and now - delegated_at >= timedelta(hours=DECLINE_AFTER_HOURS):
+        # A wrong 'declined' can cost a second paid run: only on a whole list.
+        if (
+            not incomplete
+            and delegated_at is not None
+            and now - delegated_at >= timedelta(hours=DECLINE_AFTER_HOURS)
+        ):
             updated = dict(item)
             updated["status"] = "declined"
             updated["declinedAt"] = now.isoformat()
             updated["updatedAt"] = now.isoformat()
             if _store(project_id, item, updated):
                 declined.append({"issueNumber": issue_number})
-                await _emit_status(project_id, item, "declined")
+                events.append((item, "declined", None))
+
+    for item, new_status, pr_number in events:
+        await _emit_status(project_id, item, new_status, pr_number=pr_number)
 
     logger.info(
         "[delegation_tracker] scan project=%s delegated=%d promoted=%d declined=%d",
@@ -166,6 +186,34 @@ async def scan_delegated_tasks(project_id: str) -> dict[str, Any]:
         len(declined),
     )
     return {"checked": len(delegated), "promoted": promoted, "declined": declined}
+
+
+async def _fetch_prs(provider: Any, delegated: list[dict[str, Any]]) -> tuple[list[Any], bool]:
+    """The provider's PRs in every state, and whether some may be missing."""
+    from runners.github.providers.protocol import PRFilters  # noqa: PLC0415
+
+    # GitLab's ``fetch_prs`` logs and drops a merge request that fails to load.
+    dropped: list[int] = []
+    fetch_one: Any = getattr(provider, "fetch_pr", None)
+
+    async def noting(number: int) -> Any:
+        try:
+            return await fetch_one(number)
+        except Exception:
+            dropped.append(number)
+            raise
+
+    if fetch_one is not None:
+        provider.fetch_pr = noting
+
+    starts = [_parse_iso(q.get("delegatedAt")) for q in delegated]
+    known = [start for start in starts if start is not None]
+    # Only a narrowing: the gh and GitLab providers ignore ``since``.
+    since = min(known) - _HANDOVER_SLACK if known and len(known) == len(starts) else None
+    prs = await provider.fetch_prs(PRFilters(state="all", since=since, limit=_PR_LIMIT))
+    # A full list that does not reach back past ``since`` may have left a PR out.
+    cut_off = len(prs) >= _PR_LIMIT and (since is None or all(p.updated_at >= since for p in prs))
+    return prs, cut_off or bool(dropped)
 
 
 def _store(project_id: str, item: dict[str, Any], updated: dict[str, Any]) -> bool:
@@ -194,28 +242,35 @@ def _store(project_id: str, item: dict[str, Any], updated: dict[str, Any]) -> bo
     return True
 
 
-def _find_copilot_pr_for_issue(open_prs: list[Any], issue_number: int) -> dict[str, Any] | None:
-    """Return the first open PR/MR that (a) was authored by an AI bot
-    we delegated to (Copilot OR GitLab Duo) and (b) references
-    ``#{issue_number}`` in its title or body.
+def _find_copilot_pr_for_issue(
+    prs: list[Any], issue_number: int, not_before: datetime | None = None
+) -> dict[str, Any] | None:
+    """Return a PR/MR that (a) was authored by an AI bot we delegated to
+    (Copilot OR GitLab Duo), (b) references ``#{issue_number}`` in its title
+    or body and (c) was not created before ``not_before``. An open or merged
+    one wins over one that was closed without merging.
 
-    The PR objects come from ``GitProvider.fetch_prs`` so they expose
-    ``.author``, ``.title``, ``.body``, ``.number`` and ``.url`` per the
-    ``PRData`` dataclass — same shape for GitHub and GitLab.
+    The PR objects come from ``GitProvider.fetch_prs`` so they expose the
+    ``PRData`` fields — same shape for GitHub and GitLab.
     """
-    needle = f"#{issue_number}"
-    for pr in open_prs:
-        author = (getattr(pr, "author", "") or "").lower()
-        if not any(author == a or author == a.lower() for a in _DELEGATED_PR_AUTHORS):
+    needle = re.compile(rf"#{int(issue_number)}(?!\d)")
+    closed = None
+    for pr in prs:
+        # ``gh`` prints an app as ``app/<name>``.
+        author = (getattr(pr, "author", "") or "").lower().removeprefix("app/")
+        if author not in _DELEGATED_PR_AUTHORS:
             continue
         title = getattr(pr, "title", "") or ""
         body = getattr(pr, "body", "") or ""
-        if needle in title or needle in body:
-            return {
-                "number": getattr(pr, "number", 0),
-                "url": getattr(pr, "url", ""),
-            }
-    return None
+        if not (needle.search(title) or needle.search(body)):
+            continue
+        if not_before is not None and pr.created_at < not_before:
+            continue
+        match = {"number": getattr(pr, "number", 0), "url": getattr(pr, "url", "")}
+        if str(getattr(pr, "state", "")).lower() != "closed":
+            return match
+        closed = closed or match
+    return closed
 
 
 def _parse_iso(value: str | None) -> datetime | None:

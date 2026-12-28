@@ -134,6 +134,8 @@ class GitHubProvider:
             json_fields=[
                 "number",
                 "title",
+                "isDraft",
+                "body",
                 "author",
                 "state",
                 "headRefName",

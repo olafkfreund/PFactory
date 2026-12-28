@@ -42,6 +42,9 @@ for token-based PR review; adding it speculatively would mean translating ``gh``
 argv (``["pr", "merge", "--squash", "--yes"]``) into REST calls, which is a lot
 of fragile machinery for demand that does not exist yet.
 
+The one exception is ``fetch_prs`` (Factory#4077): the services use it to find
+the pull request a coding agent opened, also for projects with their own token.
+
 That split is not an accident of this file. ``protocol.py`` conflates two
 different seams — a code/VCS seam and a work-item seam — and a caller almost
 never needs both. Factory#380 (Jira) is the same observation from the other
@@ -78,15 +81,20 @@ from .protocol import (
     IssueFilters,
     IssueRef,
     LabelData,
+    PRData,
+    PRFilters,
     ProviderType,
     as_issue_int,
     oldest_first,
     to_iso_utc,
+    to_utc,
 )
 
 _TIMEOUT_SECONDS = 10.0
 _NOT_FOUND = 404
 _UNPROCESSABLE = 422
+# REST has no "merged": a merged pull request is a closed one with ``merged_at``.
+_REST_PR_STATES = {"open": "open", "closed": "closed", "merged": "closed", "all": "all"}
 
 
 def _already_exists(resp: httpx.Response) -> bool:
@@ -96,6 +104,16 @@ def _already_exists(resp: httpx.Response) -> bool:
     except ValueError:
         return False
     return any(isinstance(e, dict) and e.get("code") == "already_exists" for e in errors)
+
+
+def _pr_matches(pr: PRData, filters: PRFilters) -> bool:
+    """The protocol's filters that GitHub's list endpoint cannot apply itself."""
+    return (
+        (filters.state != "merged" or pr.state == "merged")
+        and (not filters.author or pr.author == filters.author)
+        and (not filters.head_branch or pr.source_branch == filters.head_branch)
+        and all(label in pr.labels for label in filters.labels)
+    )
 
 
 @dataclass
@@ -438,7 +456,79 @@ class HttpGitHubProvider:
     async def get_default_branch(self) -> Any:
         raise self._vcs_unsupported("get_default_branch")
 
+    # ── pull requests ────────────────────────────────────────────────────────
+
+    async def fetch_prs(self, filters: PRFilters | None = None) -> list[PRData]:
+        """List pull requests, paging until ``limit`` of them **match** or none are left.
+
+        Entries carry no diff, files or change counts. With ``since`` they come
+        newest-updated first, otherwise newest first.
+        """
+        filters = filters or PRFilters()
+        state = _REST_PR_STATES.get(filters.state)
+        if state is None:
+            raise ValueError(f"Unsupported PR state filter: {filters.state!r}")
+        params: dict[str, Any] = {"state": state, "per_page": _GITHUB_PAGE_SIZE}
+        if filters.base_branch:
+            params["base"] = filters.base_branch
+        cutoff = None
+        if filters.since is not None:
+            cutoff = to_utc(filters.since)
+            params.update(sort="updated", direction="desc")
+
+        # By number: a pull request that moves between two page reads comes twice.
+        prs: dict[int, PRData] = {}
+        async with self._client() as client:
+            page = 1
+            while len(prs) < filters.limit:
+                resp = await client.get(
+                    f"/repos/{self._repo}/pulls", params={**params, "page": page}
+                )
+                resp.raise_for_status()
+                batch = resp.json()
+                # An empty answer here would read as "no pull request exists".
+                if not isinstance(batch, list):
+                    raise ValueError(f"{self._repo}: pull request page is not a list")
+                for item in batch:
+                    pr = self._parse_pr(item)
+                    if cutoff is not None and pr.updated_at < cutoff:
+                        return list(prs.values())[: filters.limit]
+                    if _pr_matches(pr, filters):
+                        prs[pr.number] = pr
+                if len(batch) < _GITHUB_PAGE_SIZE:
+                    break
+                page += 1
+        return list(prs.values())[: filters.limit]
+
     # ── parsing ──────────────────────────────────────────────────────────────
+
+    def _parse_pr(self, pr: dict[str, Any]) -> PRData:
+        """One row of GitHub's REST pull request list as :class:`PRData`."""
+        author = str((pr.get("user") or {}).get("login") or "unknown")
+        # ``gh`` prints an app as ``app/<name>``, REST as ``<name>[bot]``.
+        if author.endswith("[bot]"):
+            author = f"app/{author.removesuffix('[bot]')}"
+        return PRData(
+            number=pr["number"],
+            title=str(pr.get("title") or ""),
+            body=str(pr.get("body") or ""),
+            author=author,
+            state="merged" if pr.get("merged_at") else str(pr.get("state") or "unknown"),
+            source_branch=str((pr.get("head") or {}).get("ref") or ""),
+            target_branch=str((pr.get("base") or {}).get("ref") or ""),
+            additions=0,
+            deletions=0,
+            changed_files=0,
+            files=[],
+            diff="",
+            url=str(pr.get("html_url") or ""),
+            created_at=_parse_datetime(pr.get("created_at")),
+            updated_at=_parse_datetime(pr.get("updated_at")),
+            labels=[str(label.get("name") or "") for label in pr.get("labels") or []],
+            is_draft=bool(pr.get("draft")),
+            provider=ProviderType.GITHUB,
+            raw_data=pr,
+        )
 
     def _parse_issue(self, issue: Any) -> IssueData:
         """GitHub's issue JSON as provider-neutral :class:`IssueData`.
