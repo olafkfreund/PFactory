@@ -74,7 +74,11 @@ from server.routes.project_authz import (
     scope_role_ceiling,
     visible_project_ids,
 )
-from server.routes.projects import ProjectCreate, create_project
+from server.routes.projects import (
+    ProjectCreate,
+    create_project,
+    require_admin_for_local_source,
+)
 from server.services import project_paths
 from server.services.audit_service import (
     ACTION_MCP_PLAN_APPROVE,
@@ -351,7 +355,9 @@ async def proxy_add_project(
         or ROLE_LEVELS.get(scope_role_ceiling(principal) or "", -1) < ROLE_LEVELS["member"]
     ):
         raise HTTPException(status_code=403, detail="Project membership required")
-    result = await create_project(ProjectCreate(**body), org_id)
+    project = ProjectCreate(**body)
+    await require_admin_for_local_source(principal, project, db)
+    result = await create_project(project, org_id)
     # ``add_project`` returns the project dict with an ``id`` field.
     project_id = result.get("id") if isinstance(result, dict) else None
     await _audit_mcp_write(

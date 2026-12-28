@@ -21,7 +21,7 @@ from ..database import AuditLog, OrgMember, User
 from ..database.engine import get_db
 from ..services.audit_export import stream_csv, stream_json
 from .auth_routes import get_current_user
-from .organizations import _role_level, require_org_role
+from .organizations import _role_level, refuse_narrow_key, require_org_role
 
 logger = logging.getLogger(__name__)
 
@@ -197,6 +197,7 @@ async def export_audit_logs(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Unscoped audit export requires a service principal",
             )
+        await refuse_narrow_key(request, db, org_id)
         membership = (
             await db.execute(
                 select(OrgMember).where(

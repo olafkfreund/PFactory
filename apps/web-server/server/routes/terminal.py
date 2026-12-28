@@ -12,13 +12,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from factory_common.logsafe import sanitize_log
 from server.database.engine import async_session_factory
 from server.error_ref import error_message
 from server.pty.access import (
+    deployment_admin,
     may_use,
     path_in_project,
     project_id_for_path,
@@ -26,7 +27,11 @@ from server.pty.access import (
 )
 from server.pty.manager import DuplicateSessionError, get_pty_manager
 from server.pty.session import PTYSession
-from server.routes.project_authz import is_service_principal, require_project_role
+from server.routes.project_authz import (
+    is_service_principal,
+    require_deployment_admin,
+    require_project_role,
+)
 from server.services.git_utils import (  # #335, #553
     confine_to_project,
     confine_to_workspace,
@@ -39,7 +44,8 @@ from .projects import load_projects
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter()
+# A terminal is a host shell: it can read every deployment secret.
+router = APIRouter(dependencies=[Depends(require_deployment_admin)])
 
 
 # --------------------------------------------------------------------------
@@ -159,18 +165,6 @@ def _user(http_request: Request) -> dict[str, Any] | None:
     return getattr(http_request.state, "user", None)
 
 
-def _service_only(http_request: Request) -> None:
-    user = _user(http_request)
-    if not (
-        is_service_principal(user)
-        or (get_settings().DISABLE_AUTH and (user or {}).get("id") == "default")
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="This operation is limited to the service principal",
-        )
-
-
 async def _authorize_path(user: dict[str, Any] | None, path: str | None) -> str | None:
     """Project id for `path`; non-service callers must be authorized for it."""
     project_id = project_id_for_path(path)
@@ -266,14 +260,17 @@ async def create_terminal(request: CreateTerminalRequest, http_request: Request)
             return TerminalInfo(**existing.to_dict())
         manager.close_session(existing.id, expected=existing)
 
-    # Bind the session (#3740). Non-service callers must land inside a
-    # registered project they are authorized for.
+    # Bind the session (#3740). Inside a project the caller must be its admin.
     project_id = project_id_for_path(cwd)
     local = settings.DISABLE_AUTH and (user or {}).get("id") == "default"
-    if not (is_service_principal(user) or local) and (
-        not project_id
-        or not path_in_project(cwd, project_id)
-        or not await project_ok(user, project_id, "admin")
+    member_shell = (
+        project_id is not None
+        and path_in_project(cwd, project_id)
+        and await project_ok(user, project_id, "admin")
+    )
+    # outside every project: a deployment administrator's own shell
+    if not (is_service_principal(user) or local or member_shell) and (
+        project_id or not await deployment_admin(user)
     ):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -334,9 +331,8 @@ async def get_sessions(http_request: Request, project: str | None = None):
 
 
 @router.post("/cleanup")
-async def cleanup_terminals(http_request: Request):
+async def cleanup_terminals():
     """Clean up dead terminal sessions."""
-    _service_only(http_request)
     manager = get_pty_manager()
     cleaned = manager.cleanup_dead_sessions()
     return {"cleaned": cleaned}
@@ -375,8 +371,6 @@ async def clear_terminal_sessions(http_request: Request, project: str | None = N
 
     if project:
         await _authorize_path(_user(http_request), project)
-    else:
-        _service_only(http_request)
 
     cleared_count = 0
     errors = []

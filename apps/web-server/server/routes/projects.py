@@ -6,6 +6,7 @@ Handles CRUD operations for projects (git repositories that PFactory manages).
 
 import json
 import logging
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -27,6 +28,7 @@ from server.routes.project_authz import (
     _member_roles,
     canonical_repo_ref,
     creator_org,
+    is_deployment_admin,
     is_service_principal,
     require_plan_access,
     require_project_access,
@@ -474,6 +476,22 @@ class ScanProjectsRequest(BaseModel):
     maxDepth: int = Field(default=1, ge=1, le=5, description="Maximum scan depth (1-5, default 1)")
 
 
+# A "git URL" that git would read from this host (a path, file://) is a local path.
+_REMOTE_GIT_URL_RE = re.compile(r"(https?|ssh|git)://[^/-]|\w[\w.-]*@\w[\w.-]*:(?!:)")
+
+
+async def require_admin_for_local_source(
+    principal: dict[str, Any] | None, project: ProjectCreate, db: AsyncSession
+) -> None:
+    """The project file and env routes read a registered path, so only an admin names one."""
+    if not project.path and _REMOTE_GIT_URL_RE.match(project.gitUrl or ""):
+        return
+    if not await is_deployment_admin(principal, db):
+        raise HTTPException(
+            status_code=403, detail="A local path requires a deployment administrator"
+        )
+
+
 @router.post("/scan", dependencies=[Depends(require_plan_access("member"))])
 async def scan_for_projects(
     request: ScanProjectsRequest,
@@ -515,6 +533,11 @@ async def scan_for_projects(
         visible = await visible_project_ids(getattr(http_request.state, "user", None), db)
         base_owner = project_id_for_path(str(base))
         if base_owner is not None and base_owner not in visible:
+            raise HTTPException(status_code=404, detail="Project not found")
+        # a host folder outside every project; 404 as for any hidden path
+        if base_owner is None and not await is_deployment_admin(
+            getattr(http_request.state, "user", None), db
+        ):
             raise HTTPException(status_code=404, detail="Project not found")
 
         if not base.exists():
@@ -644,6 +667,7 @@ async def add_project(
         and ROLE_LEVELS.get(ceiling or "", -1) < ROLE_LEVELS["member"]
     ):
         raise HTTPException(status_code=403, detail="Project member scope required")
+    await require_admin_for_local_source(principal, project, db)
     return await create_project(project, org_id)
 
 
@@ -826,8 +850,16 @@ async def get_project(
 
 
 @router.put("/{project_id}", dependencies=[Depends(require_project_access("admin"))])
-async def update_project(project_id: str, project: ProjectCreate):
+async def update_project(
+    project_id: str,
+    project: ProjectCreate,
+    request: Request,
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
     """Update a project's metadata."""
+    if project.path:  # repointing is the same as registering a local path
+        principal = getattr(request.state, "user", None)
+        await require_admin_for_local_source(principal, project, db)
     # Every raise below comes before the first change to the entry, so a
     # refused update writes nothing.
     with updating_projects() as projects:

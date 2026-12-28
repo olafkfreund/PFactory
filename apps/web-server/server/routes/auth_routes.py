@@ -20,7 +20,7 @@ from pydantic import BaseModel, EmailStr, Field, SecretStr
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..auth import _try_decode_jwt
+from ..auth import _is_legacy_api_token, _try_decode_jwt  # noqa: TID252
 from ..config import get_settings
 from ..database import Organization, OrgMember, User
 from ..database.engine import get_db
@@ -197,12 +197,24 @@ async def get_current_user(request: Request, db: AsyncSession = Depends(get_db))
     status_code=status.HTTP_201_CREATED,
     summary="Create a new user account",
 )
-async def register(body: RegisterRequest, db: AsyncSession = Depends(get_db)):
+async def register(body: RegisterRequest, request: Request, db: AsyncSession = Depends(get_db)):
     """Register a new user.
 
     Creates the user record, a default *Personal* organization, and adds
     the user as its owner.  Returns JWT access and refresh tokens.
+
+    Not open: the request must carry the deployment's shared token.
     """
+    settings = get_settings()
+    bearer = request.headers.get("Authorization", "").removeprefix("Bearer ")
+    if not (
+        settings.DISABLE_AUTH
+        or (settings.LEGACY_SHARED_TOKEN_FULL_ACCESS and _is_legacy_api_token(bearer))
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Registration is closed; send the deployment API token",
+        )
     # Check for existing user
     result = await db.execute(select(User).where(User.email == body.email))
     if result.scalar_one_or_none() is not None:

@@ -691,7 +691,7 @@ def get_evidence_artifact(spec_id: str, test_id: str, artifact: str) -> Response
     try:
         resolved = artifact_path.resolve()
         evidence_base_resolved = evidence_base.resolve()
-        if (
+        if not evidence_base_resolved.is_relative_to(spec_dir.resolve()) or (
             not str(resolved).startswith(str(evidence_base_resolved) + "/")
             and resolved != evidence_base_resolved
         ):
@@ -781,20 +781,19 @@ async def merge_accepted_tests(  # noqa: PLR0912 - destination adds a guard bran
         tf = v.get("test_file")
         if not tf:
             continue
-        p = Path(tf)
-        if not p.is_absolute():
-            p = spec_dir / tf
+        p = spec_dir / tf
+        # verdicts are agent output: a path under the spec, no link, no `..`
+        root = spec_dir.resolve()
+        rel = next((p.relative_to(b) for b in (spec_dir, root) if p.is_relative_to(b)), None)
+        if rel is None or p.resolve() != root / rel:
+            raise HTTPException(status_code=400, detail="test_file must stay in the task folder")
         if not p.is_file():
             continue
         try:
             content = p.read_text(encoding="utf-8")
         except OSError:
             continue
-        try:
-            rel = str(p.relative_to(spec_dir))  # e.g. tests/unit/test_x.py
-        except ValueError:
-            rel = p.name
-        files.append((rel, content))
+        files.append((str(rel), content))  # e.g. tests/unit/test_x.py
 
     if not files:
         raise HTTPException(

@@ -30,6 +30,7 @@ from server.auth import (
 from server.database.engine import get_db
 from server.pty.access import project_id_for_path
 from server.routes.project_authz import (
+    is_deployment_admin,
     require_plan_access,
     require_project_role,
     visible_project_ids,
@@ -105,6 +106,8 @@ def _is_secret_path(path: Path) -> bool:
         path.name == ".env"
         or path.name.startswith(".env.")
         or path.name in {"secrets.json", "credentials.json"}
+        # .git/config can hold a remote's token
+        or any(part.lower() == ".git" for part in path.parts)
     )
 
 
@@ -170,6 +173,11 @@ async def discover_projects(
     visible = await visible_project_ids(getattr(request.state, "user", None), db)
     base_owner = project_id_for_path(str(base))
     if base_owner is not None and base_owner not in visible:
+        raise HTTPException(status_code=404, detail="Project not found")
+    # a host folder outside every project; 404 as for any hidden path
+    if base_owner is None and not await is_deployment_admin(
+        getattr(request.state, "user", None), db
+    ):
         raise HTTPException(status_code=404, detail="Project not found")
 
     if not base.exists():

@@ -340,6 +340,11 @@ def test_add_project_stamps_creator_org(env, tmp_path, monkeypatch):
     from server.routes import projects
 
     monkeypatch.setattr(projects, "confine_to_workspace", lambda p: Path(p))
+
+    async def _admin(*_args):  # a local path needs one; this test is about the stamp
+        return True
+
+    monkeypatch.setattr(projects, "is_deployment_admin", _admin)
     req = SimpleNamespace(state=SimpleNamespace(user={"id": "solo"}))
     body = projects.ProjectCreate(path=str(tmp_path / "proj"))
     out = env.run(lambda db: projects.add_project(body, req, db))
