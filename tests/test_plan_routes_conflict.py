@@ -389,3 +389,7 @@ def test_mcp_task_contract_during_a_run_says_to_retry(monkeypatch):
 
     with pytest.raises(mcp_rpc._ToolError, match="retry"):
         mcp_rpc._tool_get_task_contract({})
+
+
+def test_a_repeat_reject_is_409(monkeypatch):
+    assert _status(monkeypatch, "reject", pp.ApprovalError("already rejected")) == 409

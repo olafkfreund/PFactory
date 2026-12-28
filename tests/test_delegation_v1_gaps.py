@@ -85,6 +85,7 @@ def _stub_proc(returncode: int = 0, wait_delay: float = 0.0):
         return returncode
 
     proc.wait = _wait
+    proc.returncode = returncode
     proc.kill = MagicMock()
     return proc
 
@@ -118,10 +119,16 @@ async def test_run_delegation_awaits_planner_before_reading_plan(tmp_path: Path)
 
     proc = MagicMock()
     proc.wait = _fake_wait
+    proc.returncode = 0
     proc.kill = MagicMock()
 
     mock_agent = MagicMock()
     mock_agent.start_task_execution = AsyncMock(return_value=proc)
+    mock_agent.running_tasks = {}
+    mock_agent._task_profiles = {}
+    mock_agent._update_plan_status = AsyncMock()
+    mock_agent.is_running_anywhere = AsyncMock(return_value=False)
+    mock_agent._save_board_now = AsyncMock()
 
     mock_provider = MagicMock()
     mock_provider.repo = "acme/widgets"
@@ -158,7 +165,7 @@ async def test_run_delegation_awaits_planner_before_reading_plan(tmp_path: Path)
 
 @pytest.mark.asyncio
 async def test_run_delegation_planner_timeout_does_not_block(tmp_path: Path, monkeypatch):
-    """A hung planner is killed and the runner proceeds with degraded comment."""
+    """A hung planner is killed and nothing is handed over (#1305)."""
     from server.services import delegation_runner
 
     monkeypatch.setattr(delegation_runner, "PLANNER_TIMEOUT_SECONDS", 0.05)
@@ -177,6 +184,11 @@ async def test_run_delegation_planner_timeout_does_not_block(tmp_path: Path, mon
 
     mock_agent = MagicMock()
     mock_agent.start_task_execution = AsyncMock(return_value=proc)
+    mock_agent.running_tasks = {}
+    mock_agent._task_profiles = {}
+    mock_agent._update_plan_status = AsyncMock()
+    mock_agent.is_running_anywhere = AsyncMock(return_value=False)
+    mock_agent._save_board_now = AsyncMock()
 
     mock_provider = MagicMock()
     mock_provider.repo = "acme/widgets"
@@ -191,8 +203,8 @@ async def test_run_delegation_planner_timeout_does_not_block(tmp_path: Path, mon
         "server.websockets.events.emit_task_status", new=AsyncMock()
     ), patch(
         "server.websockets.events.broadcast_event", new=AsyncMock()
-    ):
-        result = await delegation_runner.run_delegation(
+    ), pytest.raises(delegation_runner.NotDelegatedError):
+        await delegation_runner.run_delegation(
             project_id="proj-1",
             project_path=project_path,
             spec_id="001-gh99-hang",
@@ -201,11 +213,8 @@ async def test_run_delegation_planner_timeout_does_not_block(tmp_path: Path, mon
         )
 
     proc.kill.assert_called_once()
-    assert result["status"] == "delegated"
-    # Degraded comment is still posted + Copilot still assigned.
-    assert result["commentPosted"] is True
-    posted_body = mock_provider.add_comment.await_args.args[1]
-    assert "_Plan structure unavailable._" in posted_body
+    mock_provider.add_comment.assert_not_awaited()
+    mock_provider.assign_to_user.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------
@@ -225,12 +234,17 @@ async def test_run_delegation_skips_comment_if_marker_already_present(
     spec_dir.mkdir(parents=True)
     (spec_dir / "spec.md").write_text("# Title\n\nBody")
     (spec_dir / "test_plan.json").write_text(
-        json.dumps({"acceptance_criteria": ["a"], "subtasks": []})
+        json.dumps({"subtasks": [{"description": "do it"}]})
     )
 
     proc = _stub_proc()
     mock_agent = MagicMock()
     mock_agent.start_task_execution = AsyncMock(return_value=proc)
+    mock_agent.running_tasks = {}
+    mock_agent._task_profiles = {}
+    mock_agent._update_plan_status = AsyncMock()
+    mock_agent.is_running_anywhere = AsyncMock(return_value=False)
+    mock_agent._save_board_now = AsyncMock()
 
     mock_provider = MagicMock()
     mock_provider.repo = "acme/widgets"

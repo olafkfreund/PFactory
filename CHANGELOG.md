@@ -2,6 +2,116 @@
 
 ## Unreleased
 
+## 0.10.0 - 2026-12-28
+
+### Security
+
+- Reading stored secrets, changing deployment settings or credentials, running installs, logins, pulls and updates on the host, opening or driving a terminal, `/api/contract-events`, writing the host GitHub token into a project, detecting tools and accounts on the host, listing the host GitHub account, registering a project from a local path, scanning host folders outside a project, typing in the live agent console, and reading server logs or cross-project search now need a deployment administrator: the shared API token, a local user with role `admin`, or an OIDC user who is admin or owner of the OIDC default organization. Other signed-in users get 403, including project admins who used terminals before. An administrator's API key needs the `admin` scope; `task:merge` keys no longer pass, so automation on these routes needs a new key. See `guides/api-tokens.md`.
+- Repositories are cloned with `core.symlinks=false`, so a link in a repository cannot point at a host file.
+- No request follows a link that is already on disk out of a project, its task folder or its clone, for reading, writing or deleting. A project that relies on such a link (for example a `.venv` pointing into the system) shows an error on that file.
+- A personal `acw_` key works only in its own organization; changing members, roles or organizations, revoking keys, erasing a user and reading the audit log need the `admin` scope. Automation with narrower keys on these routes needs a new key.
+- Let only people you trust start agent runs, clone projects or set a project's MCP commands: agents run commands as the server user.
+- `POST /api/auth/register` is closed: it needs the shared API token (or auth switched off).
+- `POST /api/users/{user_id}/gdpr-erasure` needs that user or a deployment administrator.
+- `GET /api/settings/token` returns only the last 4 characters; `GET /api/settings` masks stored keys and drops undeclared ones for non-administrators, and masks undeclared key, token, secret and password entries for administrators.
+- OIDC installs: map an identity-provider group to `admin` (`oidc.groupToRole` / `APP_OIDC_GROUP_TO_ROLE`), or no SSO user is an administrator.
+- Before and after upgrading, follow the steps in `guides/api-tokens.md` (check automation keys; shared token, JWT secret and `acw_` keys first; then accounts, audit, KMS key, other secrets).
+
+### Bug Fixes
+
+- One issue is now handed to Copilot or GitLab Duo only once per project. Before, two tasks
+  linked to the same issue could both be handed over, so the work could be paid for twice. Start
+  and Auto-Fix now refuse the second one and change nothing, also when both run at the same
+  moment, and also when the first hand-over was never confirmed. Auto-Fix does not build such an
+  issue here either (#1318).
+- Ticking "Delegate coding to the project's autonomous agent" no longer ends in a paid build here.
+  When such a task cannot be handed over (it has no linked issue, which is so for every task made
+  in the wizard today, or the project's git provider has no agent), Start now says so and starts
+  nothing. Recover, plan approval, a finished spec creation, automatic continuation and retries no
+  longer start a build of a ticked task here; what a run already going has built keeps its state,
+  and otherwise press Start to hand it over. When a start is refused, the card shows where the server has it.
+  `POST /api/tasks` and task updates now keep the choice, and the task page shows it (#1312).
+- A task handed to Copilot or GitLab Duo is now followed by the server itself, also with no page
+  open and with Auto-Fix off. Every 5 minutes (`APP_DELEGATION_FOLLOW_INTERVAL_MINUTES`, `0` turns
+  it off) the agent's pull request is noticed, open, merged or closed without merging, and a
+  hand-over with none after 24 hours is marked declined. Nothing is started. After the upgrade, old
+  hand-overs with no pull request are marked declined on the first check. A Copilot pull request is
+  now also recognised with the `gh` provider, and `#12` no longer matches `#123` (#1310).
+- Start on a task that is already handed to Copilot or GitLab Duo is now refused and runs
+  nothing, so the plan is not paid for twice and no second agent is assigned. A hand-over the
+  provider refused, or that the agent declined, can be started again; after an unanswered one,
+  check the issue and use Recover. Two clicks on one Auto-Fix issue make one spec. A planning
+  run for a hand-over no longer marks the task as completed (#1308).
+- An issue is no longer shown as delegated to Copilot or GitLab Duo when nobody was assigned,
+  or when the planner failed, ran out of time or made no plan. The task and the Auto-Fix item
+  say why, and you can start it again (#1305).
+- A delegated issue's planning run is no longer continued as a full paid build on this server
+  (#1305).
+- A `gh` call that may write (a comment, a new issue, a merge) is no longer repeated after a
+  time-out; it may have reached GitHub the first time (Factory#4072).
+- A `gh` call that runs out of time now ends in time, also when something it started
+  still holds its output (Factory#4068).
+- Auto-Fix no longer starts a run for every new issue at once (#1299). One poll of a project
+  starts at most 3, oldest first; the rest wait for a later poll, and the log and the `check-new`
+  answer (`waiting`) say how many. Change the limit with `APP_AUTO_FIX_MAX_STARTS_PER_ROUND`
+  (0 starts none). Overlapping polls of one project no longer start an issue twice, and the page
+  no longer sends a second start for each issue the server had just started. Waiting issues start
+  only on a later poll: every 5 minutes while the project's GitHub Issues page is open, on Refresh,
+  or on a direct `check-new` call. On GitHub a poll now reads the newest 1000 open issues (was 100).
+  **This can mean more paid runs than before:** open issues older than the newest 100 are now
+  started too, oldest first, a few per poll, until none are left. If that backlog should not start,
+  turn Auto-Fix off or set `APP_AUTO_FIX_MAX_STARTS_PER_ROUND=0` before upgrading.
+  A poll of a project with Auto-Fix off now starts nothing, also from a tab that was left open or a
+  direct `check-new` call. Switching it off during a round stops the starts still to come; a run
+  already starting is not stopped. GitLab and Azure DevOps still read 100. A poll also skips an issue a task
+  was already made from, and is refused when the project's local folder is missing. Reload open
+  portal tabs after upgrading: an old tab still sends the second start, and on delegated projects
+  that repeats the paid planner run.
+- A repeated emit no longer reuses issues made for another version of the plan or in another
+  repository (#1296). Before, child issues were matched by key alone, so a new plan's child could be
+  skipped and linked to an old issue. Such an emit is now refused and a dry run says why; an
+  interrupted emit of the same plan still resumes without duplicates. A session stored before this
+  change has only its repository checked.
+- **docker compose (#1284):** settings in `.env` now reach the app. A data folder that uid
+  65532 cannot write now stops the app with the one `chown` command to run, instead of a
+  traceback. No file is re-owned for you. Values in an existing `.env` that were ignored now
+  apply, so check it before upgrading (triager write flags, API keys and paths included), then
+  run `docker compose up -d --build`. Images built earlier may contain `./data`: do not share
+  them. Needs Docker Compose 2.24.0+ or `podman-compose` 1.2.0+.
+  A comma-separated `APP_CORS_ORIGINS` no longer stops the server at startup.
+- GitLab lists apply the label and branch filter on the server and read every page up to the limit, so labelled issues behind the first page are found. Azure DevOps work items count as closed in every process, custom states included (the hub's fix, Factory#4062).
+- Approve, Reject, Apply suggestions and Send stay busy when you leave a plan and come back while the request still runs. A second approve of an approved, unchanged plan is refused with 409 and the first approver and time are kept; a signed-in user can still approve after a token approval. A second reject of a rejected plan is refused with 409 too. If a request never answers, reload the page (#1286).
+- The Helm chart now has the `extraEnv` value its values file mentions (#1291). Entries are added to
+  the app container as written, so secrets can come from `valueFrom`. Before, the value was ignored.
+  If your values already hold `extraEnv`, it takes effect now: it must be a list and must not repeat
+  a variable the chart sets. Agent sessions see such a variable only if it is allowlisted or named
+  in `PFACTORY_AGENT_ENV_EXTRA`. The values file no longer says Azure managed identity works through
+  `AZURE_USE_MSI`: it is not supported for the sandboxed agent yet.
+- A refused or failed Send (emit) or Re-process keeps the server's reason on the page, and the typed
+  edit stays marked unsaved unless the server saved it first. Before, the reason vanished at once and
+  the edit looked saved. After any refused action on a plan, waivers included, the page reads the plan
+  and the board again. A refused action or a refused new plan no longer replaces the planning page
+  with the error and a Retry button (#1295).
+- An emitted or discarded plan is final (#1274). Approve, reject and process are refused like an
+  edit is, over REST and MCP, so a published plan is no longer marked rejected or planned again.
+  An emitted plan cannot be discarded. A discarded plan also refuses waive, re-gate, access
+  approval, emit and stage polling. The portal hides or disables these actions and says why. A
+  rejected plan can still be processed again. Sessions already moved off emitted or discarded are
+  not repaired.
+- A Markdown plan with a `gherkin` code block (or a code block full of "shall" lines) is read as
+  Markdown when it has bullets or table rows under an **Acceptance Criteria** heading, or a line
+  starting `AC#N:`, outside the block. The scenarios in the block are then not criteria.
+  Otherwise it imports as before, also with bullets or tables under other headings. So does a
+  plan whose Acceptance Criteria section itself holds the `Scenario:` or "shall" block.
+- Rows of a Markdown table under an acceptance or requirements heading are now criteria when the
+  document has no bullets there and no `AC#N:` lines, one per row with the cells joined by `|`. A
+  document that has either is read as before and its tables add nothing. A spec-kit `spec.md`
+  reads only tables with a Criterion or Criteria column (#1292).
+- Plan import keeps every acceptance criterion: a `#` line inside a code fence is no longer a heading, DOCX tables stay where they stand (rows under an acceptance or requirements heading are criteria), and a UTF-8 byte-order mark no longer hides the first line (#1279).
+- Ordinary wording such as "Password: at least 12 characters" or "{token: <jwt>}" is no longer reported as a hardcoded secret, so such a plan can be approved. A value that looks like a secret, or a doubtful one, is still reported, also when such a value follows later in the same paragraph or list item. A plan that was already blocked keeps its stored review until you re-process it (#1278).
+- A dry run, or a live emit refused by governance, keeps the epic and child issue numbers an earlier live emit recorded, so the next live emit reuses them. Before, it dropped the child numbers and the next live emit created those issues again. A session that already lost them cannot emit its issues again: a dry run shows an error naming the epic and a live emit is refused with it; create only a missing child by hand (a hosted session already `emitted` returns its record) (#1273).
+- The plan pane no longer goes blank, or shows another plan's error, when an action or a load for a plan you have left finishes. Re-process is off while another plan action runs (#1275).
+
 ## 0.9.13 — a plan is discarded only in the state you saw (2026-12-25)
 
 - Discard takes an optional `expected_status`. A session in another status is kept and the answer is 409 with `code: status_mismatch`, so an approval made after the caller read the session is not undone. Without the field nothing changes. The stale-ingest sweep now sends it, so a session approved during a sweep is kept (#1271).

@@ -14,10 +14,12 @@ Provides:
 """
 
 import logging
+import os
 import re
 from datetime import datetime
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -66,6 +68,11 @@ def _slugify(text: str) -> str:
     return text
 
 
+def _reserved_slug() -> str:
+    """The SSO default org: owning it can make an SSO user a deployment administrator."""
+    return os.environ.get("APP_OIDC_DEFAULT_ORG_SLUG", "default")
+
+
 async def _ensure_unique_slug(
     db: AsyncSession, slug: str, exclude_org_id: str | None = None
 ) -> str:
@@ -83,7 +90,7 @@ async def _ensure_unique_slug(
             query = query.where(Organization.id != exclude_org_id)
 
         result = await db.execute(query)
-        if result.scalar_one_or_none() is None:
+        if result.scalar_one_or_none() is None and candidate != _reserved_slug():
             return candidate
 
         candidate = f"{slug}-{counter}"
@@ -159,6 +166,35 @@ class OrgMemberResponse(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+async def refuse_narrow_key(
+    request: Request, db: AsyncSession, org_id: str | None = None, *, write: bool = True
+) -> None:
+    """403 for a personal API key used past what it was made for.
+
+    A key bound to one organization works on no other; a route that names none
+    counts as the default organization. A write needs the ``admin`` scope.
+    Browser sessions and the shared token are not keys and pass.
+    """
+    principal = getattr(request.state, "user", None)
+    if not principal or not principal.get("api_key_id"):
+        return
+    if org_id is None:
+        slug = os.environ.get("APP_OIDC_DEFAULT_ORG_SLUG", "default")
+        org_id = await db.scalar(select(Organization.id).where(Organization.slug == slug))
+    if principal.get("org_id") not in (None, org_id) or (
+        write and "admin" not in (principal.get("scopes") or ())
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This API key does not allow this action",
+        )
+
+
+async def require_wide_key(request: Request, db: Annotated[AsyncSession, Depends(get_db)]) -> None:
+    """:func:`refuse_narrow_key` for a route that names no organization."""
+    await refuse_narrow_key(request, db)
+
+
 class OrgRoleChecker:
     """Callable dependency that verifies the current user has at least the
     specified role within the organization identified by the ``org_id``
@@ -182,9 +218,14 @@ class OrgRoleChecker:
     async def __call__(
         self,
         org_id: str,
+        request: Request,
         current_user: User = Depends(get_current_user),
         db: AsyncSession = Depends(get_db),
     ) -> OrgMember:
+        # an API key: its own org only, and `admin` to change or to use admin rights
+        write = request.method not in ("GET", "HEAD") or self.minimum_level >= _role_level("admin")
+        await refuse_narrow_key(request, db, org_id, write=write)
+
         # Verify the organization exists
         result = await db.execute(select(Organization).where(Organization.id == org_id))
         org = result.scalar_one_or_none()
@@ -233,6 +274,7 @@ def require_org_role(minimum_role: str) -> OrgRoleChecker:
 
 @router.post(
     "",
+    dependencies=[Depends(require_wide_key)],
     response_model=OrgResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Create a new organization",
@@ -428,7 +470,8 @@ async def update_organization(
                 Organization.id != org_id,
             )
         )
-        if slug_check.scalar_one_or_none() is not None:
+        reserved = new_slug == _reserved_slug() and new_slug != org.slug
+        if reserved or slug_check.scalar_one_or_none() is not None:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"The slug '{new_slug}' is already in use.",

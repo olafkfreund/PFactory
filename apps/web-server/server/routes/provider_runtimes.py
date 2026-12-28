@@ -17,8 +17,10 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
+
+from server.routes.project_authz import require_deployment_admin
 
 # Add apps/backend to sys.path so ``import provider_runtime`` resolves (the
 # canonical pattern used by routes/mcp.py + services/auto_fix_service.py).
@@ -56,7 +58,11 @@ def list_provider_runtimes(check_latest: bool = True) -> dict:
     return {"runtimes": [_status_dict(s) for s in pr.get_all_status(check_latest=check_latest)]}
 
 
-@router.post("/{name}/pin", summary="Pin (or clear) a provider runtime version")
+@router.post(
+    "/{name}/pin",
+    dependencies=[Depends(require_deployment_admin)],
+    summary="Pin (or clear) a provider runtime version",
+)
 def pin_provider_runtime(name: str, body: _VersionBody) -> dict:
     try:
         pr.set_pin(name, body.version)
@@ -67,7 +73,11 @@ def pin_provider_runtime(name: str, body: _VersionBody) -> dict:
     return _status_dict(pr.get_status(name, check_latest=False))
 
 
-@router.post("/{name}/update", summary="Install/update a provider runtime (live)")
+@router.post(
+    "/{name}/update",
+    dependencies=[Depends(require_deployment_admin)],
+    summary="Install/update a provider runtime (live)",
+)
 def update_provider_runtime(name: str, body: _VersionBody) -> dict:
     try:
         result = pr.run_install(name, body.version)

@@ -21,6 +21,12 @@ from factory_common.logsafe import sanitize_log
 from server.database.engine import get_db
 from server.error_ref import error_message
 from server.services import run_leases, task_log_store
+from server.services.delegation_runner import (
+    PRESS_START,
+    AlreadyDelegatedError,
+    delegation_asked,
+    refuse_start,
+)
 from server.services.git_utils import git_run, safe_spec_component
 
 from ..paths import get_data_dir, get_data_file
@@ -28,6 +34,7 @@ from ..services.git_utils import run_git_command
 from .project_authz import (
     is_service_principal,
     require_body_project_access,
+    require_deployment_admin,
     require_path_project_role,
     require_project_role,
     require_task_access,
@@ -123,6 +130,8 @@ class TaskMetadata(BaseModel):
     model: str | None = None
     thinkingLevel: str | None = None
     requireReviewBeforeCoding: bool | None = None
+    # Hand the coding to Copilot / GitLab Duo on Start
+    enableDelegation: bool | None = None  # noqa: N815 - API field name
     # Execution mode: 'quick' uses simplified prompts (~70% fewer tokens)
     mode: str | None = None  # 'quick' or 'full'
     # Phase-specific model/thinking configuration (Auto profile)
@@ -180,6 +189,7 @@ class TaskMetadataUpdate(BaseModel):
     model: str | None = None
     thinkingLevel: str | None = None
     requireReviewBeforeCoding: bool | None = None
+    enableDelegation: bool | None = None  # noqa: N815 - API field name
     category: str | None = None
     priority: str | None = None
     complexity: str | None = None
@@ -1595,6 +1605,7 @@ async def update_task(task_id: str, update: TaskUpdate):
                 "mode",
                 "requireReviewBeforeCoding",
                 "selectedSkills",
+                "enableDelegation",
             ]
             for field in model_fields:
                 if field in metadata_dict:
@@ -1704,6 +1715,12 @@ async def approve_plan(task_id: str, request: ApprovePlanRequest = ApprovePlanRe
             detail="Task not found",
         )
 
+    # #1308: before the approval or any status is written, or a run is stopped.
+    try:
+        refuse_start(project_id, spec_id, spec_dir)
+    except AlreadyDelegatedError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=e.detail) from None
+
     # Import ReviewState from backend
     import sys
 
@@ -1716,6 +1733,10 @@ async def approve_plan(task_id: str, request: ApprovePlanRequest = ApprovePlanRe
     # Approve the plan
     review_state = ReviewState.load(spec_dir)
     review_state.approve(spec_dir, approved_by="web_user")
+
+    # #1312: only Start hands over, so a ticked task is not restarted here.
+    hand_over = delegation_asked(spec_dir)
+    new_status = "backlog" if hand_over else "in_progress"
 
     # Update test_plan.json status back to in_progress
     plan_file = spec_dir / "test_plan.json"
@@ -1732,15 +1753,17 @@ async def approve_plan(task_id: str, request: ApprovePlanRequest = ApprovePlanRe
             )
 
             # Update BOTH status and planStatus fields
-            plan["status"] = "in_progress"
-            plan["planStatus"] = "in_progress"
+            plan["status"] = new_status
+            plan["planStatus"] = new_status
             plan.pop("reviewReason", None)
 
             plan_file.write_text(json.dumps(plan, indent=2))
             plan_updated = True
             _refresh_board(project_id, spec_dir)
             logger.info(
-                "[ApprovePlan] Updated plan file - status: in_progress, planStatus: in_progress"
+                "[ApprovePlan] Updated plan file - status: %s, planStatus: %s",
+                new_status,
+                new_status,
             )
         except (json.JSONDecodeError, OSError) as e:
             logger.error("[ApprovePlan] Failed to update plan file: %s", sanitize_log(e))
@@ -1750,12 +1773,12 @@ async def approve_plan(task_id: str, request: ApprovePlanRequest = ApprovePlanRe
     # Emit status change via WebSocket
     from ..websockets.events import emit_task_status
 
-    await emit_task_status(task_id, "in_progress")
+    await emit_task_status(task_id, new_status)
 
     auto_restarted = False
 
     # Auto-restart if requested
-    if request.auto_restart:
+    if request.auto_restart and not hand_over:
         try:
             from ..services.agent_service import get_agent_service
 
@@ -1808,7 +1831,9 @@ async def approve_plan(task_id: str, request: ApprovePlanRequest = ApprovePlanRe
     return {
         "success": True,
         "task_id": task_id,
-        "message": "Plan approved" + (" and task restarted" if auto_restarted else ""),
+        "message": "Plan approved"
+        + (" and task restarted" if auto_restarted else "")
+        + (f". {PRESS_START}" if hand_over else ""),
         "autoRestarted": auto_restarted,
     }
 
@@ -4473,7 +4498,7 @@ def get_terminal_command(terminal: str, path: str) -> list[str]:
     return terminal_commands.get(terminal, terminal_commands.get("system", ["xterm"]))
 
 
-@router.post("/worktree/open-in-ide")
+@router.post("/worktree/open-in-ide", dependencies=[Depends(require_deployment_admin)])
 async def open_worktree_in_ide(
     request: OpenInIDERequest,
     http_request: Request,
@@ -4532,7 +4557,7 @@ async def open_worktree_in_ide(
         return {"success": False, "error": "Failed to open IDE"}
 
 
-@router.post("/worktree/open-in-terminal")
+@router.post("/worktree/open-in-terminal", dependencies=[Depends(require_deployment_admin)])
 async def open_worktree_in_terminal(
     request: OpenInTerminalRequest,
     http_request: Request,
@@ -4588,7 +4613,7 @@ async def open_worktree_in_terminal(
         return {"success": False, "error": "Failed to open terminal"}
 
 
-@router.post("/worktree/detect-tools")
+@router.post("/worktree/detect-tools", dependencies=[Depends(require_deployment_admin)])
 async def detect_worktree_tools():
     """
     Detect installed IDEs and terminal emulators on the system.

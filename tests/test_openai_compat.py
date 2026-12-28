@@ -30,6 +30,15 @@ if str(_WEB_SERVER) not in sys.path:
 # Minimal FastAPI application containing only the settings router
 # ---------------------------------------------------------------------------
 
+
+@pytest.fixture(autouse=True)
+def _sign_in_off(monkeypatch):
+    """These apps carry no caller; the administrator check has its own tests."""
+    from server.routes import project_authz  # noqa: PLC0415 - path set above
+
+    monkeypatch.setattr(project_authz, "_auth_disabled", lambda: True)
+
+
 @pytest.fixture(scope="module")
 def _app() -> FastAPI:
     """Minimal FastAPI app with only the settings router mounted."""
@@ -103,9 +112,7 @@ class TestListOpenAICompatModels:
             )
 
         # Must always return 200 with a structured error body — never a bare 500
-        assert resp.status_code == 200, (
-            f"Expected 200 (structured error), got {resp.status_code}"
-        )
+        assert resp.status_code == 200, f"Expected 200 (structured error), got {resp.status_code}"
         data = resp.json()
         assert data.get("success") is False, (
             f"Expected 'success': false in error response, got: {data}"
@@ -127,7 +134,7 @@ class TestListOpenAICompatModels:
                 {"id": "mistral-7b-instruct"},
                 {"id": "llama3"},
                 {"id": "text-embedding-ada-002"},  # should be filtered out
-                {"id": "bge-m3"},                  # should be filtered out
+                {"id": "bge-m3"},  # should be filtered out
             ]
         }
 
@@ -195,9 +202,7 @@ class TestOpenAICompatConnectionTest:
                 json={"baseUrl": "http://127.0.0.1:19999"},
             )
 
-        assert resp.status_code == 200, (
-            f"Expected 200 with failure body, got {resp.status_code}"
-        )
+        assert resp.status_code == 200, f"Expected 200 with failure body, got {resp.status_code}"
         data = resp.json()
         assert data.get("success") is False, (
             f"Expected 'success': false when server unreachable, got: {data}"
@@ -280,5 +285,3 @@ class TestOpenAICompatConnectionTest:
         assert resp.status_code == 200
         data = resp.json()
         assert data.get("success") is False
-
-

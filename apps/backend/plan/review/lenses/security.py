@@ -13,18 +13,12 @@ from typing import TYPE_CHECKING
 
 from plan.review.lenses.base import register_lens
 from plan.review.models import Finding, LensScore
+from plan.review.secret_scan import find_secret
 
 if TYPE_CHECKING:
     from plan.decompose.models import EpicPlan
     from plan.models import NormalizedPlan
 
-_SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"(?i)\b(?:password|passwd|pwd)\s*[:=]\s*\S+"),
-    re.compile(r"(?i)\b(?:api[_-]?key|secret|token)\s*[:=]\s*\S+"),
-    re.compile(r"(?i)\baws_secret_access_key\s*[:=]\s*\S+"),
-    re.compile(r"(?i)-----BEGIN [A-Z ]*PRIVATE KEY-----"),
-    re.compile(r"(?i)\bAKIA[0-9A-Z]{16}\b"),
-)
 # Anything that constitutes "we thought about access control". Beyond the obvious
 # auth words this includes cloud-native identity primitives an engineering SOW uses
 # instead of a literal "login": IAM, IRSA, mTLS, service accounts, least-privilege,
@@ -60,25 +54,23 @@ class SecurityLens:
         blocking = False
 
         text = _scan_text(plan)
-        for pat in _SECRET_PATTERNS:
-            match = pat.search(text)
-            if match:
-                blocking = True
-                score = 0.0
-                findings.append(
-                    Finding(
-                        title="Hardcoded secret in plaintext",
-                        detail=(
-                            "A credential appears in the plan "
-                            f"(matched {match.group(0)[:40]!r}). Move it to a "
-                            "secrets manager."
-                        ),
-                        severity="critical",
-                        source=self.name,
-                        blocking=True,
-                    )
+        secret = find_secret(text)
+        if secret:
+            blocking = True
+            score = 0.0
+            findings.append(
+                Finding(
+                    title="Hardcoded secret in plaintext",
+                    detail=(
+                        "A credential appears in the plan "
+                        f"(matched {secret[:40]!r}). Move it to a "
+                        "secrets manager."
+                    ),
+                    severity="critical",
+                    source=self.name,
+                    blocking=True,
                 )
-                break
+            )
 
         # Public exposure from live infra — drill into each adapter's policies so
         # findings name the actual resource (e.g. the security group) + ports/CIDRs,
@@ -146,7 +138,7 @@ class SecurityLens:
 def _scan_text(plan: NormalizedPlan) -> str:
     parts = [plan.title, plan.description, plan.raw_text or ""]
     parts.extend(c.text for c in plan.criteria)
-    return "\n".join(p for p in parts if p)
+    return "\n\n".join(p for p in parts if p)
 
 
 register_lens(SecurityLens())

@@ -127,6 +127,10 @@ you can read precisely why a plan was or was not considered ready. Examples:
   acceptance-criteria IDs that no child addresses, so a gap is named, not hidden.
 - `no-blocking-findings` is **never waivable**: a hardcoded secret or policy violation
   hard-stops emission, full stop.
+  The secret check reads `password:`, `token=` and similar, plus key formats. It skips only
+  a `<placeholder>` and a sentence that starts with a word such as "at", "must" or "read",
+  and only when nothing later in that paragraph or list item looks like a value; anything doubtful is
+  reported. Put a blank line after such a sentence if a later identifier gets it reported.
 - `decompose-trustworthy` records when the LLM decomposition fell back to the heuristic,
   so you know whether you are trusting the model or the deterministic path.
 - `ac-testable` flags vague criteria (e.g. fewer than three words) as advisory — it warns

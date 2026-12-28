@@ -55,7 +55,7 @@ export function isDone(s: SessionSummary): boolean {
 }
 
 export function isFailed(s: SessionSummary): boolean {
-  if (isDismissed(s)) return false;
+  if (isDismissed(s) || s.status === 'emitted') return false; // final (#1274)
   return s.status === 'failed' || s.status === 'rejected' || s.gates_passed === false;
 }
 
@@ -158,6 +158,11 @@ export function PlanBoard({
   const [failureOnly, setFailureOnly] = useState(false);
   const busy = usePlanStore((state) => state.actionBusy);
   const actionError = usePlanStore((state) => state.actionError);
+  const actionErrorSessionId = usePlanStore((state) => state.actionErrorSessionId);
+  // A reason from a plan that is not the open one is named when shown, not when stored.
+  const actionErrorTitle = actionErrorSessionId !== selectedId
+    ? sessions.find((s) => s.session_id === actionErrorSessionId)?.title
+    : undefined;
   const [alarm, setAlarm] = useState<{ key: string; event: string | number } | undefined>(undefined);
   const prevFailedRef = useRef<Set<string> | null>(null);
 
@@ -426,11 +431,13 @@ export function PlanBoard({
 
       {actionError && (
         <p role="alert" className="text-sm text-destructive">
+          {actionErrorTitle && `${actionErrorTitle}: `}
           {actionError === 'dismissUnavailable' ? t('tasks:pipeline.dismissUnavailable') : actionError}
         </p>
       )}
 
-      {loading ? (
+      {/* An open plan stays mounted while a new one is ingested, so its typed edit is kept. */}
+      {loading && !(selectedId && sessionsLoaded) ? (
         <div role="status" className="f-state">{t('tasks:pipeline.loadingPlans', 'Loading plans…')}</div>
       ) : error ? (
         <div role="alert" className="f-state">

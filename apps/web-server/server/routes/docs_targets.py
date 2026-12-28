@@ -23,7 +23,7 @@ import urllib.error
 import urllib.request
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field, HttpUrl, SecretStr
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..database import DocsTargetConnection, User
 from ..database.engine import get_db
 from .auth_routes import get_current_user
+from .project_authz import is_service_principal, require_deployment_admin
 
 logger = logging.getLogger(__name__)
 
@@ -286,10 +287,11 @@ async def delete_target(
     await db.commit()
 
 
-@router.post("/test", response_model=DocsTargetTestResponse)
+@router.post(
+    "/test", dependencies=[Depends(require_deployment_admin)], response_model=DocsTargetTestResponse
+)
 async def test_arbitrary(
     body: DocsTargetTestRequest,
-    user: User = Depends(get_current_user),
 ) -> DocsTargetTestResponse:
     """Test arbitrary credentials before saving (the Settings 'Test' button)."""
     import asyncio
@@ -303,14 +305,25 @@ async def test_arbitrary(
     )
 
 
-@router.post("/{target_id}/test", response_model=DocsTargetTestResponse)
+@router.post(
+    "/{target_id}/test",
+    dependencies=[Depends(require_deployment_admin)],
+    response_model=DocsTargetTestResponse,
+)
 async def test_stored(
     target_id: str,
-    user: User = Depends(get_current_user),
+    request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> DocsTargetTestResponse:
     """Test the credentials of a stored connection."""
     import asyncio
 
-    conn = await _get_owned(target_id, user, db)
+    # the shared token has no user row, so it has no own targets to filter by
+    if is_service_principal(request.state.user):
+        conn = await db.get(DocsTargetConnection, target_id)
+        if conn is None:
+            raise HTTPException(status_code=404, detail="Docs target not found")
+    else:
+        user = await get_current_user(request, db)
+        conn = await _get_owned(target_id, user, db)
     return await asyncio.to_thread(_probe, conn.kind, conn.base_url, conn.api_token, conn.space)

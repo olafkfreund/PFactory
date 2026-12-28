@@ -33,7 +33,9 @@ import pytest
 if isinstance(sys.modules.get("claude_agent_sdk"), MagicMock):
     sys.modules.pop("claude_agent_sdk", None)
     sys.modules.pop("claude_agent_sdk.types", None)
-    sys.modules.pop("agents.tools_pkg.tools.task_control", None)
+# Outside the ``if``: another file may have dropped the mock already and left
+# this module cached with the mocked ``tool`` decorator (#1285).
+sys.modules.pop("agents.tools_pkg.tools.task_control", None)
 
 try:
     import claude_agent_sdk  # noqa: F401 — used only to detect availability

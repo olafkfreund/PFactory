@@ -111,6 +111,13 @@ docker exec pfactory cat /home/nonroot/.pfactory/.token
 - URL: `http://localhost:${HOST_PORT:-3114}`
 - Data (token, projects DB) persists in `${PFACTORY_DATA_DIR:-./data}`,
   mounted at `/home/nonroot/.pfactory`.
+- Settings in `.env` next to `docker-compose.yml` reach the app (Docker Compose
+  2.24.0+ or `podman-compose` 1.2.0+).
+- Upgrading an existing install: check `.env` first
+  ([what now applies](../ContainerAPP.md#environment-variables)), then run
+  `docker compose up -d --build`.
+- On Linux a new data folder needs one `chown`; the app log prints the command.
+  See [ContainerAPP.md](../ContainerAPP.md#data-folder).
 
 ---
 
@@ -183,6 +190,38 @@ kubectl -n pfactory create secret generic pfactory-oidc \
 Optional operator secrets (see comments in `charts/pfactory/values.yaml`):
 `claude-remote-credentials` (Remote Control), `pfactory-mcp-credentials`
 (MCP cloud-provider creds), `pfactory-metrics` (scrape bearer token).
+
+### Emitting again
+
+A live emit reuses the epic and child issues this session already created and
+creates only the missing ones. A dry run, or a live emit refused by governance,
+does not change that record.
+
+What was created is only reused for the same plan and the same repository
+(#1296). A live emit is refused, and a dry run shows the same error, when:
+
+- the session already created issues in another repository. Emit to that
+  repository, or discard the session and submit the plan again. A session that
+  is already `emitted` cannot be discarded: submit the plan as a new session.
+- the plan was edited or processed again and now gives a different epic or child
+  issues. Close the issues the earlier version created, discard the session,
+  then submit the plan again.
+
+A hosted session already `emitted` still just returns its stored record, for the
+same repository. An older spelling of it (a URL, `.git`) counts as the same. A
+session stored before #1296 has no note of the plan version: the repository is
+checked, and the issues are taken to belong to the current plan.
+
+A session that lost its child numbers to a dry run or a refused emit before #1273
+cannot emit its issues again: a dry run shows an error that names the epic, and a
+live emit is refused with it (a hosted session already `emitted` just returns its
+stored record). Search the repository for `Part of #<epic>` and create by hand
+only a child issue that is missing.
+
+GitHub can hold an issue whose number PFactory never saved: the emit was
+interrupted, a create call failed or timed out after GitHub accepted it, or the
+plan could not be saved. The next emit creates it again, so check the repository
+before emitting after any of these.
 
 ### Running more than one replica
 

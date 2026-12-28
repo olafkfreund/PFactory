@@ -18,11 +18,12 @@ import threading
 import time
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, SecretStr
 
 from factory_common.logsafe import sanitize_log
 from server.paths import atomic_write_secret_json
+from server.routes.project_authz import require_deployment_admin
 
 # apps/backend on sys.path so the shared user-prefix helpers resolve (same
 # pattern as routes/provider_runtimes.py).
@@ -574,7 +575,7 @@ def _broadcast_cli_auth_event(
 # ---------------------------------------------------------------------------
 
 
-@router.get("/cli-accounts/detect")
+@router.get("/cli-accounts/detect", dependencies=[Depends(require_deployment_admin)])
 async def detect_cli_accounts():
     """Detect both Codex and Gemini CLIs and their credential status."""
     loop = asyncio.get_event_loop()
@@ -587,14 +588,14 @@ async def detect_cli_accounts():
     }
 
 
-@router.get("/cli-accounts/{cli}/status")
+@router.get("/cli-accounts/{cli}/status", dependencies=[Depends(require_deployment_admin)])
 async def get_cli_status(cli: str):
     """Get detailed status for a specific CLI."""
     _validate_cli(cli)
     return _get_cli_status(cli).model_dump()
 
 
-@router.post("/cli-accounts/{cli}/import")
+@router.post("/cli-accounts/{cli}/import", dependencies=[Depends(require_deployment_admin)])
 async def import_cli_credentials(cli: str):
     """Import existing credentials from the CLI's default location."""
     _validate_cli(cli)
@@ -653,7 +654,7 @@ async def import_cli_credentials(cli: str):
         return {"success": False, "error": "No Gemini credentials found at ~/.gemini/settings.json"}
 
 
-@router.post("/cli-accounts/{cli}/api-key")
+@router.post("/cli-accounts/{cli}/api-key", dependencies=[Depends(require_deployment_admin)])
 async def set_cli_api_key(cli: str, body: APIKeyRequest):
     """Save a manual API key for a CLI."""
     _validate_cli(cli)
@@ -668,7 +669,7 @@ async def set_cli_api_key(cli: str, body: APIKeyRequest):
     return {"success": True, "message": f"API key saved for {cli}"}
 
 
-@router.post("/cli-accounts/{cli}/start-login")
+@router.post("/cli-accounts/{cli}/start-login", dependencies=[Depends(require_deployment_admin)])
 async def start_cli_login(cli: str, request: Request):
     """Start terminal-based login polling.
 
@@ -715,7 +716,9 @@ async def start_cli_login(cli: str, request: Request):
         }
 
 
-@router.post("/cli-accounts/{cli}/start-login-terminal")
+@router.post(
+    "/cli-accounts/{cli}/start-login-terminal", dependencies=[Depends(require_deployment_admin)]
+)
 async def start_cli_login_terminal(cli: str, request: Request):
     """Start an interactive terminal session that runs the CLI login command.
 
@@ -744,17 +747,18 @@ async def start_cli_login_terminal(cli: str, request: Request):
     from ..pty.manager import get_pty_manager
 
     manager = get_pty_manager()
-    terminal_id = manager.create_session(
+    # bound to the caller, so only they (or the service principal) can attach
+    session = manager.create_session(
         cwd=str(Path.home()),
-        shell=None,
-        env=None,
+        owner_id=(getattr(request.state, "user", None) or {}).get("id"),
     )
+    terminal_id = session.id
 
     # Send the auth command to the terminal after a brief delay
     # to let the shell initialize
     def _send_auth_command():
         time.sleep(0.5)
-        manager.write(terminal_id, auth_command + "\n")
+        session.write(auth_command + "\n")
 
     threading.Thread(target=_send_auth_command, daemon=True).start()
 
@@ -789,7 +793,7 @@ async def start_cli_login_terminal(cli: str, request: Request):
     }
 
 
-@router.post("/cli-accounts/{cli}/install")
+@router.post("/cli-accounts/{cli}/install", dependencies=[Depends(require_deployment_admin)])
 def install_or_update_cli(cli: str):
     """Install or update a CLI tool via npm.
 
@@ -906,7 +910,7 @@ def install_or_update_cli(cli: str):
     }
 
 
-@router.delete("/cli-accounts/{cli}")
+@router.delete("/cli-accounts/{cli}", dependencies=[Depends(require_deployment_admin)])
 async def remove_cli_account(cli: str):
     """Remove stored credentials for a CLI."""
     _validate_cli(cli)

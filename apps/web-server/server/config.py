@@ -4,13 +4,15 @@ Configuration settings for PFactory Web Server.
 Settings are loaded from environment variables with sensible defaults.
 """
 
+import json
 import os
 import secrets
 import sys
 from pathlib import Path
+from typing import Annotated
 
 from pydantic import Field, field_validator
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, NoDecode
 
 from .paths import get_data_dir, get_data_file, write_secret_file
 
@@ -65,7 +67,8 @@ class Settings(BaseSettings):
 
     # CORS — localhost defaults. Override or extend via APP_CORS_ORIGINS env var.
     # Accepts a comma-separated string ("https://a.com,https://b.com") or a JSON list.
-    CORS_ORIGINS: list[str] = [
+    # NoDecode: the env source must not JSON-decode a comma-separated value.
+    CORS_ORIGINS: Annotated[list[str], NoDecode] = [
         "http://localhost:3115",
         "http://localhost:3000",
         "https://localhost:3115",
@@ -79,8 +82,7 @@ class Settings(BaseSettings):
         if isinstance(v, str):
             stripped = v.strip()
             if stripped.startswith("["):
-                # Let pydantic handle JSON-list form natively
-                return stripped
+                return json.loads(stripped)
             return [s.strip() for s in stripped.split(",") if s.strip()]
         return v
 
@@ -90,6 +92,12 @@ class Settings(BaseSettings):
 
     # Task execution
     MAX_CONCURRENT_TASKS: int = 5
+    # Paid runs one Auto-Fix poll of a project may start; the rest wait (#1299).
+    AUTO_FIX_MAX_STARTS_PER_ROUND: int = Field(default=3, ge=0)
+
+    # Minutes between the server's own checks on delegated tasks (#1310); 0 = off.
+    # Env override APP_DELEGATION_FOLLOW_INTERVAL_MINUTES.
+    DELEGATION_FOLLOW_INTERVAL_MINUTES: int = Field(default=5, ge=0)
 
     # Liveness watchdog (#95) — periodic sweep that flags a silent in-flight
     # stage as `stalled`. OFF by default; opt in with APP_LIVENESS_SWEEP_ENABLED.

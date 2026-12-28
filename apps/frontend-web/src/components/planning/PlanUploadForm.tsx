@@ -60,7 +60,9 @@ export function PlanUploadForm({ onSuccess, onCancel, fetchFn }: Props) {
     store.setFetchFn(fetchFn);
   }
 
-  const { loading, error } = store;
+  const { loading } = store;
+  // An ingest refusal is the board message that belongs to no session.
+  const error = store.actionErrorSessionId === null ? store.actionError : null;
 
   // Load the intake categories (#1) for the picker. Best-effort: a fetch failure
   // just leaves the picker empty — ingest still works (auto-detect).
@@ -131,7 +133,7 @@ export function PlanUploadForm({ onSuccess, onCancel, fetchFn }: Props) {
       }
       onSuccess?.(session);
     } catch {
-      // error is stored in the store
+      // the reason is stored in the store
     }
   };
 

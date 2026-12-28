@@ -39,6 +39,9 @@ logger = logging.getLogger(__name__)
 _COMMENT_PAGE_SIZE = 100
 _COMMENT_MAX_PAGES = 20
 
+# The same per-page cap applies to the issue and merge request lists.
+_LIST_PAGE_SIZE = 100
+
 
 @dataclass
 class GitLabProvider(FanoutCommentsMixin):
@@ -163,40 +166,28 @@ class GitLabProvider(FanoutCommentsMixin):
     async def fetch_prs(self, filters: PRFilters | None = None) -> list[PRData]:
         """Fetch merge requests list with optional filters."""
         filters = filters or PRFilters()
-        params: dict[str, Any] = {"per_page": filters.limit}
+        params: dict[str, Any] = {}
 
         if filters.state == "open":
             params["state"] = "opened"
         elif filters.state in ("closed", "merged"):
             params["state"] = filters.state
 
+        # Filtered by GitLab, so the limit counts matching rows only.
+        if filters.labels:
+            params["labels"] = ",".join(filters.labels)
+        if filters.base_branch:
+            params["target_branch"] = filters.base_branch
+        if filters.head_branch:
+            params["source_branch"] = filters.head_branch
+
         async with self._client() as client:
-            resp = await client.get(
-                f"/api/v4/projects/{self._project_id}/merge_requests", params=params
+            mr_list = await self._list_up_to(
+                client, "merge_requests", params, filters.limit
             )
-            resp.raise_for_status()
-            mr_list = resp.json()
 
             results = []
             for mr in mr_list:
-                # Apply labels filter
-                if filters.labels:
-                    mr_labels = mr.get("labels") or []
-                    if not all(label in mr_labels for label in filters.labels):
-                        continue
-
-                # Apply branch filter
-                if (
-                    filters.base_branch
-                    and mr.get("target_branch") != filters.base_branch
-                ):
-                    continue
-                if (
-                    filters.head_branch
-                    and mr.get("source_branch") != filters.head_branch
-                ):
-                    continue
-
                 # Fetch full MR details (including diffs) for conformance
                 try:
                     full_pr = await self.fetch_pr(mr["iid"])
@@ -368,30 +359,54 @@ class GitLabProvider(FanoutCommentsMixin):
     ) -> list[IssueData]:
         """Fetch issues with optional filters."""
         filters = filters or IssueFilters()
-        params: dict[str, Any] = {"per_page": filters.limit}
+        params: dict[str, Any] = {}
 
         if filters.state == "open":
             params["state"] = "opened"
         elif filters.state == "closed":
             params["state"] = "closed"
 
+        # Filtered by GitLab, so the limit counts matching issues only.
+        if filters.labels:
+            params["labels"] = ",".join(filters.labels)
+
         async with self._client() as client:
+            issues = await self._list_up_to(client, "issues", params, filters.limit)
+        return [self._parse_issue_data(issue) for issue in issues]
+
+    async def _list_up_to(
+        self,
+        client: httpx.AsyncClient,
+        resource: str,
+        params: dict[str, Any],
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        """Read up to ``limit`` rows of a project list, following ``x-next-page``.
+
+        Reads one row past the limit where there is one, so a cut is logged.
+        Rows are keyed by ``iid``: a new item shifts the pages and repeats a row.
+        """
+        if limit <= 0:
+            return []
+        rows: dict[int, dict[str, Any]] = {}
+        page: str | None = "1"
+        while page and len(rows) <= limit:
             resp = await client.get(
-                f"/api/v4/projects/{self._project_id}/issues", params=params
+                f"/api/v4/projects/{self._project_id}/{resource}",
+                params={**params, "per_page": _LIST_PAGE_SIZE, "page": page},
             )
             resp.raise_for_status()
-            issues_list = resp.json()
-
-            results = []
-            for issue in issues_list:
-                # Labels filter
-                if filters.labels:
-                    issue_labels = issue.get("labels") or []
-                    if not all(label in issue_labels for label in filters.labels):
-                        continue
-
-                results.append(self._parse_issue_data(issue))
-            return results
+            seen = len(rows)
+            rows.update((row["iid"], row) for row in resp.json())
+            # A page with nothing new ends the read: a repeating server must not loop.
+            page = resp.headers.get("x-next-page") if len(rows) > seen else None
+        if len(rows) > limit:
+            logger.warning(
+                "GitLab %s list cut at limit=%d; more match the filters",
+                resource,
+                limit,
+            )
+        return list(rows.values())[:limit]
 
     async def create_issue(
         self,
@@ -466,6 +481,19 @@ class GitLabProvider(FanoutCommentsMixin):
             )
             issue_resp.raise_for_status()
             return issue_resp.json()["id"]
+
+    async def update_pr_comment(
+        self, pr_number: int, comment_id: int | str, body: str
+    ) -> None:
+        """Rewrite one note of a merge request; an issue's notes are not reachable."""
+        iid = as_issue_int(pr_number, "GitLab")
+        note_id = as_issue_int(comment_id, "GitLab")  # nothing else in the path
+        async with self._client() as client:
+            resp = await client.put(
+                f"/api/v4/projects/{self._project_id}/merge_requests/{iid}/notes/{note_id}",
+                json={"body": body},
+            )
+            resp.raise_for_status()
 
     async def fetch_comments(
         self, issue_number: IssueRef, since: datetime | None = None
@@ -568,7 +596,9 @@ class GitLabProvider(FanoutCommentsMixin):
     # insensitive) for callers that want explicit naming.
     _DUO_ALIASES = frozenset({"copilot", "duo", "gitlab-duo"})
 
-    async def assign_to_user(self, issue_number: IssueRef, assignees: list[str]) -> None:
+    async def assign_to_user(
+        self, issue_number: IssueRef, assignees: list[str]
+    ) -> bool | None:
         """Trigger a GitLab Duo Workflow against the issue (#98, V1.5).
 
         Mirrors the GitHub provider's ``assign_to_user`` contract: when
@@ -582,27 +612,29 @@ class GitLabProvider(FanoutCommentsMixin):
         endpoint surface live during the V1 smoke test (see #92
         comment trail).
 
-        Silently no-ops on auth/entitlement failures (401/403) so the
-        tracker can detect the missed assignment by re-reading the issue.
+        Does not raise when the Duo call is refused. Returns False then, and
+        None when the answer (5xx) does not say whether a workflow started.
         """
         iid = as_issue_int(issue_number, "GitLab")
         if not assignees:
-            return
+            return False
 
         wants_duo = any(a.strip().lower() in self._DUO_ALIASES for a in assignees)
         regular_logins = [
             a for a in assignees if a.strip().lower() not in self._DUO_ALIASES
         ]
 
+        started: bool | None = True
         if wants_duo:
-            await self._trigger_duo_workflow(iid)
+            started = await self._trigger_duo_workflow(iid)
 
         # Regular GitLab assignment for any non-Duo usernames (mirrors the
         # behavior the GitHub provider has for non-Copilot users).
         if regular_logins:
             await self._assign_users(iid, regular_logins)
+        return started
 
-    async def _trigger_duo_workflow(self, issue_iid: int) -> None:
+    async def _trigger_duo_workflow(self, issue_iid: int) -> bool | None:
         """POST to /api/v4/ai/duo_workflows/workflows with the issue context.
 
         Uses ``Authorization: Bearer`` auth (the Duo endpoints reject
@@ -614,7 +646,7 @@ class GitLabProvider(FanoutCommentsMixin):
             logger.warning(
                 "[gitlab_provider] Duo Workflow requires a GitLab token; skipping assignment"
             )
-            return
+            return False
 
         # Resolve the GitLab project's numeric ID. The Duo endpoint wants
         # ``project_id`` as a string, but it'll accept the URL-encoded
@@ -669,33 +701,32 @@ class GitLabProvider(FanoutCommentsMixin):
         async with httpx.AsyncClient(timeout=30.0, follow_redirects=False) as client:
             resp = await client.post(url, headers=bearer_headers, json=payload)
 
-        if resp.status_code in (200, 201):
+        if resp.is_success:
             logger.info(
-                "[gitlab_provider] Duo Workflow triggered for issue=%d (workflow id=%s)",
+                "[gitlab_provider] Duo Workflow triggered for issue=%d: %s",
                 issue_iid,
-                resp.json().get("id", "?") if resp.content else "?",
+                resp.text[:200],
             )
-            return
+            return True
 
         if resp.status_code in (401, 403):
-            # Most likely no Duo seat on this token. Silent no-op so the
-            # tracker can detect this by polling for the resulting MR.
+            # Most likely no Duo seat on this token.
             logger.warning(
                 "[gitlab_provider] Duo Workflow returned %d for issue=%d — "
                 "likely no Duo entitlement on the configured token",
                 resp.status_code,
                 issue_iid,
             )
-            return
+            return False
 
-        # 4xx (other) / 5xx — log + return without raising. The runner's
-        # post-call assignee re-check handles "did this actually fire?".
+        # 3xx and other 4xx: refused. 5xx: it may have started, so unknown.
         logger.warning(
             "[gitlab_provider] Duo Workflow returned %d for issue=%d: %s",
             resp.status_code,
             issue_iid,
             (resp.text or "")[:200],
         )
+        return False if resp.is_redirect or resp.is_client_error else None
 
     async def _assign_users(self, issue_iid: int, usernames: list[str]) -> None:
         """Assign a regular GitLab issue to one or more users by username."""

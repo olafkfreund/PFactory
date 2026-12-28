@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 from typing import Any, cast
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 
 _BACKEND_DIR = Path(__file__).resolve().parents[3] / "backend"
 if str(_BACKEND_DIR) not in sys.path:
@@ -23,9 +23,15 @@ if str(_BACKEND_DIR) not in sys.path:
 from client_errors import client_error  # noqa: E402
 from plan.emit.contract_sync import ContractSyncRegistry, SyncError  # noqa: E402
 from plan.service import SERVICE, PlanService, StaleSessionError  # noqa: E402
+from server.routes.project_authz import require_deployment_admin  # noqa: E402
 from server.tenancy import TENANT_HEADER, multi_tenant_enabled, resolve_tenant  # noqa: E402
 
-router = APIRouter(prefix="/api/contract-events", tags=["contract-sync"])
+# Automation posts here with the shared token; the reads cross every project.
+router = APIRouter(
+    prefix="/api/contract-events",
+    tags=["contract-sync"],
+    dependencies=[Depends(require_deployment_admin)],
+)
 
 # Process-lifetime registry of reconciled downstream state, keyed by correlation.
 REGISTRY = ContractSyncRegistry()

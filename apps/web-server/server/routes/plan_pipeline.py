@@ -45,6 +45,7 @@ if str(_BACKEND_DIR) not in sys.path:
 
 from client_errors import client_error  # noqa: E402
 from plan.repo_ref import PROVIDER_GIT_HOST, parse_repo_ref, qualify_repo  # noqa: E402
+from plan.review.approval import ApprovalError  # noqa: E402
 from plan.review.readiness.waiver import WaiverError  # noqa: E402
 from plan.service import (  # noqa: E402
     SERVICE,
@@ -916,6 +917,8 @@ async def reject(
         raise HTTPException(status_code=409, detail=client_error(exc)) from exc
     except StaleSessionError as exc:  # another replica changed the session (#758)
         raise HTTPException(status_code=409, detail=client_error(exc)) from exc
+    except ApprovalError as exc:  # already rejected (#1286)
+        raise HTTPException(status_code=409, detail=client_error(exc)) from exc
     except PlanServiceError as exc:
         raise HTTPException(status_code=400, detail=client_error(exc)) from exc
 
@@ -930,8 +933,8 @@ async def discard(
     """Abandon a session outright (#360) — "this should not exist".
 
     Distinct from ``/reject``, which means "this plan is wrong, fix it" and
-    requires a processed session. ``/discard`` is valid from any status, so it
-    works on an ingested session that was never planned — the case that
+    requires a processed session. ``/discard`` is valid from any status except
+    ``emitted``, so it works on an ingested session that was never planned — the case that
     previously had no exit at all and left the cockpit's Active list
     accumulating cards no action could clear.
 

@@ -43,6 +43,11 @@ _COMMENT_MAX_PAGES = 10
 _COMMENT_API_VERSION = "7.1-preview.4"
 
 
+# Work item state categories that mean the item is no longer open work. State
+# names differ per process and per work item type; the categories do not.
+_FINISHED_CATEGORIES = ("Completed", "Removed")
+
+
 def _wiql_literal(value: str) -> str:
     """Render ``value`` as a WIQL single-quoted string literal.
 
@@ -82,6 +87,7 @@ class AzureDevOpsProvider(FanoutCommentsMixin):
     _project: str | None = None
     _base_url: str = "https://dev.azure.com"
     _project_dir: str | None = None
+    _finished_cache: dict[str, dict[str, str]] | None = field(default=None, repr=False)
 
     def __post_init__(self):
         # Fallback parsing organization and project from repo string if needed
@@ -369,13 +375,45 @@ class AzureDevOpsProvider(FanoutCommentsMixin):
     # -------------------------------------------------------------------------
     async def fetch_issue(self, number: IssueRef) -> IssueData:
         """Fetch an Azure DevOps work item."""
+        wi = await self._fetch_work_item(number)
+        return self._parse_work_item(wi, await self._finished_states())
+
+    async def _fetch_work_item(self, number: IssueRef) -> dict[str, Any]:
         iid = as_issue_int(number, "Azure DevOps")
         url = f"{self._base_url}/{self._org}/{self._proj}/_apis/wit/workitems/{iid}?api-version=7.1"
         async with self._client() as client:
             resp = await client.get(url)
             resp.raise_for_status()
-            wi = resp.json()
-            return self._parse_work_item(wi)
+            item: dict[str, Any] = resp.json()
+            return item
+
+    async def _finished_states(self) -> dict[str, dict[str, str]]:
+        """Finished states per work item type, as ``{type: {state: category}}``.
+
+        One request per provider instance; works for custom processes too.
+        """
+        if self._finished_cache is None:
+            project = f"{self._base_url}/{self._org}/{self._proj}"
+            url = f"{project}/_apis/wit/workitemtypes?api-version=7.1"
+            async with self._client() as client:
+                resp = await client.get(url)
+                resp.raise_for_status()
+                types = resp.json().get("value") or []
+            self._finished_cache = {
+                t["name"]: {
+                    s["name"]: s["category"]
+                    for s in t.get("states") or []
+                    if s.get("category") in _FINISHED_CATEGORIES
+                }
+                for t in types
+            }
+            if not any(self._finished_cache.values()):
+                logger.warning(
+                    "Azure DevOps project %s lists no finished work item states; "
+                    "every item reads as open",
+                    self._proj,
+                )
+        return self._finished_cache
 
     async def fetch_issues(
         self, filters: IssueFilters | None = None
@@ -386,12 +424,34 @@ class AzureDevOpsProvider(FanoutCommentsMixin):
             f"{self._base_url}/{self._org}/{self._proj}/_apis/wit/wiql?api-version=7.1"
         )
 
-        # Build WIQL state filter
+        # Build WIQL state filter, per work item type: one type's finished
+        # state name may be another type's open one.
         state_condition = ""
-        if filters.state == "open":
-            state_condition = "AND [System.State] <> 'Closed'"
-        elif filters.state == "closed":
-            state_condition = "AND [System.State] = 'Closed'"
+        # Looked up for every state: a failure inside the per-item loop below
+        # would be logged and would silently drop the item.
+        states_by_type = await self._finished_states()
+        if filters.state in ("open", "closed"):
+            finished = [
+                (
+                    _wiql_literal(wi_type),
+                    ", ".join(_wiql_literal(state) for state in states),
+                )
+                for wi_type, states in states_by_type.items()
+                if states
+            ]
+            if filters.state == "open":
+                state_condition = " ".join(
+                    f"AND ([System.WorkItemType] <> {t} OR [System.State] NOT IN ({s}))"
+                    for t, s in finished
+                )
+            elif finished:
+                matches = " OR ".join(
+                    f"([System.WorkItemType] = {t} AND [System.State] IN ({s}))"
+                    for t, s in finished
+                )
+                state_condition = f"AND ({matches})"
+            else:
+                return []
 
         wiql_query = f"""
         SELECT [System.Id], [System.Title], [System.State]
@@ -443,10 +503,12 @@ class AzureDevOpsProvider(FanoutCommentsMixin):
                 {"op": "add", "path": "/fields/System.Tags", "value": "; ".join(labels)}
             )
 
+        # Read before creating: a failed lookup must not follow a successful POST.
+        finished = await self._finished_states()
         async with self._patch_client() as client:
             resp = await client.post(url, json=patch)
             resp.raise_for_status()
-            return self._parse_work_item(resp.json())
+            return self._parse_work_item(resp.json(), finished)
 
     async def reopen_issue(self, number: IssueRef) -> bool:
         """Not supported: reopening needs a target state the caller cannot name."""
@@ -455,11 +517,31 @@ class AzureDevOpsProvider(FanoutCommentsMixin):
     async def close_issue(self, number: IssueRef, comment: str | None = None) -> bool:
         """Close an ADO work item."""
         wi_id = as_issue_int(number, "Azure DevOps")
+        try:
+            item = await self.fetch_issue(number)
+        except httpx.HTTPStatusError as e:
+            logger.error(f"Cannot close ADO work item {wi_id}: {e}")
+            return False
+        if item.state == "closed":
+            return True
+        wi_type = item.raw_data.get("fields", {}).get("System.WorkItemType", "")
+        states = (await self._finished_states()).get(wi_type, {})
+        completed = [name for name, cat in states.items() if cat == "Completed"]
+        if not completed:
+            logger.error(
+                "Cannot close ADO work item %d: type %r has no Completed state",
+                wi_id,
+                wi_type,
+            )
+            return False
+        target = "Closed" if "Closed" in completed else completed[0]
+
+        # Only now: a closing comment must not land on an item that is not being closed.
         if comment:
             await self.add_comment(number, comment)
 
         url = f"{self._base_url}/{self._org}/{self._proj}/_apis/wit/workitems/{wi_id}?api-version=7.1"
-        patch = [{"op": "add", "path": "/fields/System.State", "value": "Closed"}]
+        patch = [{"op": "add", "path": "/fields/System.State", "value": target}]
         async with self._patch_client() as client:
             resp = await client.patch(url, json=patch)
             return resp.status_code == 200
@@ -654,8 +736,8 @@ class AzureDevOpsProvider(FanoutCommentsMixin):
         iid = as_issue_int(issue_or_pr_number, "Azure DevOps")
         # For simplicity, we implement tag updating on the work item
         try:
-            full_wi = await self.fetch_issue(str(iid))
-            existing_tags = full_wi.labels
+            wi = await self._fetch_work_item(iid)
+            existing_tags = self._parse_work_item(wi, {}).labels
             all_tags = list(set(existing_tags + labels))
 
             url = f"{self._base_url}/{self._org}/{self._proj}/_apis/wit/workitems/{iid}?api-version=7.1"
@@ -675,8 +757,8 @@ class AzureDevOpsProvider(FanoutCommentsMixin):
         """Remove tags from work item."""
         iid = as_issue_int(issue_or_pr_number, "Azure DevOps")
         try:
-            full_wi = await self.fetch_issue(str(iid))
-            existing_tags = full_wi.labels
+            wi = await self._fetch_work_item(iid)
+            existing_tags = self._parse_work_item(wi, {}).labels
             filtered_tags = [t for t in existing_tags if t not in labels]
 
             url = f"{self._base_url}/{self._org}/{self._proj}/_apis/wit/workitems/{iid}?api-version=7.1"
@@ -739,7 +821,9 @@ class AzureDevOpsProvider(FanoutCommentsMixin):
     # -------------------------------------------------------------------------
     # Formatting utilities
     # -------------------------------------------------------------------------
-    def _parse_work_item(self, wi: dict[str, Any]) -> IssueData:
+    def _parse_work_item(
+        self, wi: dict[str, Any], finished: dict[str, dict[str, str]]
+    ) -> IssueData:
         fields = wi.get("fields", {})
         tags_str = fields.get("System.Tags") or ""
         labels = [t.strip() for t in tags_str.split(";")] if tags_str else []
@@ -756,7 +840,10 @@ class AzureDevOpsProvider(FanoutCommentsMixin):
             author=fields.get("System.CreatedBy", {}).get("uniqueName")
             or fields.get("System.CreatedBy", {}).get("displayName")
             or "",
-            state="closed" if fields.get("System.State") == "Closed" else "open",
+            state="closed"
+            if fields.get("System.State")
+            in finished.get(fields.get("System.WorkItemType"), {})
+            else "open",
             labels=labels,
             created_at=self._parse_datetime(fields.get("System.CreatedDate")),
             updated_at=self._parse_datetime(fields.get("System.ChangedDate")),

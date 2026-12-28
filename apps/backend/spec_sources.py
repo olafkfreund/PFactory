@@ -92,10 +92,64 @@ _EARS_SHALL = re.compile(r"\bshall\b", re.IGNORECASE)
 
 def detect_format(text: str, *, filename: str | None = None) -> SpecFormat:
     """Best-effort format detection from filename + content."""
-    if filename:
-        low = filename.lower()
-        if low.endswith(".feature"):
-            return SpecFormat.GHERKIN
+    if filename and filename.lower().endswith(".feature"):
+        return SpecFormat.GHERKIN
+    found = _sniff(text)
+    if found is SpecFormat.MARKDOWN:
+        return found
+    lines = text.splitlines()
+    code = _code_lines(lines)
+    prose = "\n".join(ln for ln, c in zip(lines, code, strict=True) if not c)
+    # Only a code block says Gherkin or EARS: the document stays Markdown if
+    # its Markdown lists criteria of its own (#1292).
+    if _sniff(prose) is not found and _stays_markdown(lines, code):
+        return SpecFormat.MARKDOWN
+    return found
+
+
+def _stays_markdown(lines: list[str], code: list[bool]) -> bool:
+    """True when the text outside code blocks lists acceptance criteria.
+
+    A bullet or table row under an "Acceptance Criteria" heading, or a line
+    starting "AC#N:". Not when that section (if it lists none, any "acceptance"
+    section) holds a code block with "Scenario:" or "shall" lines: the block may
+    be the criteria, whatever stands around it.
+    """
+    headings = markdown_headings(lines)
+    deeper = _has_deeper_ac_heading(headings)
+    rows = _table_rows(lines, code)
+    in_section, depth, name = False, 0, ""
+    # Level of the open "Acceptance Criteria" heading; its subheadings stay inside.
+    ac_level = 0
+    ac_bullets = ac_rows = ac_line = False
+    # parse_markdown reads rows only without these, and it looks inside code too.
+    bullets, inline = False, any(_AC_INLINE.search(ln) for ln in lines)
+    # One entry per block that may be the criteria: is it under "acceptance criteria"?
+    blocks: set[bool] = set()
+    for i, (ln, h) in enumerate(zip(lines, headings, strict=True)):
+        bullets |= bool(in_section and not h and _BULLET.match(ln))
+        if h:
+            in_section, depth, nested = _ac_section_state(
+                h, in_section=in_section, section_depth=depth, title_may_open=not deeper
+            )
+            if not nested:
+                name = h.group(2).lower()
+            level = len(h.group(1))
+            if not ac_level or level <= ac_level:
+                ac_level = level if in_section and "acceptance criteria" in name else 0
+        elif code[i]:
+            says = _GHERKIN_SCENARIO.match(ln) or _EARS_SHALL.search(ln)
+            if says and (ac_level or (in_section and "acceptance" in name)):
+                blocks.add(bool(ac_level))
+        else:
+            ac_line |= bool(_AC_INLINE.match(ln.lstrip(" \t-*+")))
+            ac_bullets |= bool(ac_level and in_section and _BULLET.match(ln))
+            ac_rows |= bool(ac_level and rows.get(i, ("",))[0])
+    listed = ac_bullets or (ac_rows and not bullets and not inline)
+    return (listed or ac_line) and not (True in blocks if listed else blocks)
+
+
+def _sniff(text: str) -> SpecFormat:
     if _GHERKIN_FEATURE.search(text) and _GHERKIN_SCENARIO.search(text):
         return SpecFormat.GHERKIN
     # EARS if a clear majority of non-empty, non-heading lines use "shall".
@@ -120,10 +174,104 @@ def _number(criteria: list[str]) -> list[AcceptanceCriterion]:
     ]
 
 
-def _first_h1(text: str, default: str) -> str:
-    for ln in text.splitlines():
+# A fence may open on a list line ("- ```sh"); it never closes on one.
+_FENCE = re.compile(r"^\s*((?:(?:[-*+]|\d+[.)])\s+)?)(`{3,}|~{3,})(.*)$")
+
+
+def _opens_fence(match: re.Match[str]) -> bool:
+    # CommonMark: a backtick fence's info string has no backtick, so
+    # "```a``` then b" is a code span, not a fence (#1197).
+    if match.group(2)[0] == "`" and "`" in match.group(3):
+        return False
+    # "- ``` opens a block" is prose about a fence
+    return not (match.group(1) and len(match.group(3).split()) > 1)
+
+
+def fenced_lines(lines: list[str], *, unclosed: bool = True) -> list[bool]:
+    """True for each fence line and each line inside a code fence (#1115).
+
+    A fence opens with three or more backticks or tildes and closes only on a
+    line of the same character, at least as long, with nothing after it. A
+    backtick run does not open a fence when the rest of its line has a backtick.
+    A fence that never closes runs to the end; ``unclosed=False`` reads it as text.
+    """
+    marks: list[bool] = []
+    opening = ""
+    start = 0
+    for i, line in enumerate(lines):
+        match = _FENCE.match(line)
+        if not opening:
+            if match and not _opens_fence(match):
+                match = None
+            opening = match.group(2) if match else ""
+            start = i
+            marks.append(bool(match))
+        else:
+            marks.append(True)
+            if (
+                match
+                and not match.group(1)
+                and match.group(2)[0] == opening[0]
+                and len(match.group(2)) >= len(opening)
+                and not match.group(3).strip()
+            ):
+                opening = ""
+    if opening and not unclosed:
+        marks[start:] = [False] * (len(marks) - start)
+    return marks
+
+
+def _is_wrapper(lines: list[str]) -> bool:
+    """True when the whole document is one ```markdown (or ```md) fence.
+
+    A block inside it opens with an info string or another fence; the first bare
+    fence that can close the wrapper must be the last line.
+    """
+    first = re.match(r"^\s*(`{3,}|~{3,})\s*(?:markdown|md)\s*$", lines[0], re.IGNORECASE)
+    if not first:
+        return False
+    wrapper, inner = first.group(1), ""
+    for i, line in enumerate(lines[1:], 1):
+        match = _FENCE.match(line)
+        if not match:
+            continue
+        prefix, run, info = match.group(1), match.group(2), match.group(3).strip()
+        closing = inner or wrapper
+        if not prefix and not info and run[0] == closing[0] and len(run) >= len(closing):
+            if not inner:
+                return i == len(lines) - 1
+            inner = ""
+        elif not inner and _opens_fence(match):
+            inner = run
+    return False
+
+
+def _code_lines(lines: list[str]) -> list[bool]:
+    """The lines that are code. A ```markdown fence around the whole document is not."""
+    scan = list(lines)
+    filled = [i for i, ln in enumerate(scan) if ln.strip()]
+    if filled and _is_wrapper([scan[i] for i in filled]):
+        scan[filled[0]] = scan[filled[-1]] = ""
+    return fenced_lines(scan, unclosed=False)
+
+
+def markdown_headings(lines: list[str]) -> list[re.Match[str] | None]:
+    """The heading match per line; a "#" line inside a code fence is not one.
+
+    A ```markdown fence around the whole document is not code. Neither are
+    fences that would leave the document with no heading at all.
+    """
+    code = _code_lines(lines)
+    found = [None if c else _HEADING.match(ln) for ln, c in zip(lines, code, strict=True)]
+    return found if any(found) else [_HEADING.match(ln) for ln in lines]
+
+
+def _first_h1(text: str, default: str, *, fences: bool = True) -> str:
+    lines = text.splitlines()
+    headings = markdown_headings(lines) if fences else [_HEADING.match(ln) for ln in lines]
+    for ln, heading in zip(lines, headings, strict=True):
         s = ln.strip()
-        if s.startswith("# "):
+        if heading is not None and s.startswith("# "):
             return s[2:].strip()
     return default
 
@@ -132,6 +280,14 @@ _BULLET = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(.*\S)\s*$")
 _HEADING = re.compile(r"^\s*(#{1,6})\s+(.*\S)\s*$")
 _AC_INLINE = re.compile(r"\bAC\s*#?\s*\d+\s*[:.\-]\s*(.*\S)", re.IGNORECASE)
 _AC_HEADING_WORDS = ("acceptance criteria", "acceptance", "requirements")
+
+
+def _has_deeper_ac_heading(headings: list[re.Match[str] | None]) -> bool:
+    """True when a heading below level 1 names the acceptance criteria."""
+    return any(
+        m and len(m.group(1)) > 1 and any(w in m.group(2).lower() for w in _AC_HEADING_WORDS)
+        for m in headings
+    )
 
 
 def _ac_section_state(
@@ -156,16 +312,93 @@ def _ac_section_state(
     return False, section_depth, False
 
 
+def bullet_criteria_rows(lines: list[str], rows: dict[int, bool]) -> None:
+    """Bullet the table rows that stand under an acceptance-criteria heading."""
+    headings = markdown_headings(lines)
+    deeper = _has_deeper_ac_heading(headings)
+    in_section, depth = False, 0
+    for i, h in enumerate(headings):
+        if h:
+            in_section, depth, _ = _ac_section_state(
+                h, in_section=in_section, section_depth=depth, title_may_open=not deeper
+            )
+        elif in_section and i in rows and not rows[i] and not lines[i].startswith("- "):
+            lines[i] = f"- {lines[i]}"
+
+
 # ── markdown ───────────────────────────────────────────────────────────
 
+# Matched with all whitespace removed: "\s*" groups here backtrack quadratically.
+_TABLE_RULE = re.compile(r"^\|?:?-+:?(?:\|:?-+:?)*\|?$")
+_CELL_BREAK = re.compile(r"(?<!\\)\|")
+# A column header that says the table lists the criteria.
+_CRITERIA_COLUMNS = frozenset(
+    {"criterion", "criteria", "acceptance criterion", "acceptance criteria"}
+)
 
-def parse_markdown(text: str, *, title: str | None = None) -> NormalizedSpec:
+
+def _cells(line: str) -> list[str]:
+    parts = (c.strip().replace("\\|", "|") for c in _CELL_BREAK.split(line))
+    return [c for c in parts if c]
+
+
+def _table_rows(lines: list[str], code: list[bool]) -> dict[int, tuple[str, bool]]:
+    """Line index of each pipe-table line -> (criterion text, is a criteria table).
+
+    The text is "" for the header and delimiter rows.
+    """
+    rows: dict[int, tuple[str, bool]] = {}
+    in_table = named = False
+    for i, ln in enumerate(lines):
+        if code[i] or "|" not in ln or _BULLET.match(ln) or _HEADING.match(ln):
+            in_table = False
+        elif in_table:
+            rows[i] = " | ".join(_cells(ln)), named
+        elif _TABLE_RULE.match("".join(ln.split())) and i and "|" in lines[i - 1]:
+            named = any(c.strip("*_` ").lower() in _CRITERIA_COLUMNS for c in _cells(lines[i - 1]))
+            rows[i - 1] = rows[i] = "", named
+            in_table = True
+    return rows
+
+
+def _table_criteria(
+    lines: list[str],
+    headings: list[re.Match[str] | None],
+    code: list[bool],
+    *,
+    any_table: bool,
+) -> list[str]:
+    """Table rows in the criteria section: of criteria tables, else of any table."""
+    rows = _table_rows(lines, code)
+    deeper = _has_deeper_ac_heading(headings)
+    named: list[str] = []
+    other: list[str] = []
+    in_section, depth = False, 0
+    for i, h in enumerate(headings):
+        if h:
+            in_section, depth, _ = _ac_section_state(
+                h, in_section=in_section, section_depth=depth, title_may_open=not deeper
+            )
+        elif in_section:
+            row, is_named = rows.get(i, ("", False))
+            if row:
+                (named if is_named else other).append(row)
+    return named or (other if any_table else [])
+
+
+def parse_markdown(
+    text: str, *, title: str | None = None, fences: bool = True, any_table: bool = True
+) -> NormalizedSpec:
     """Parse acceptance criteria from a markdown doc.
 
     Strategy (first that yields ≥1 criterion wins):
       1. Bullets/numbered items under an "Acceptance Criteria" /
          "Acceptance" / "Requirements" heading.
       2. Any ``AC#N: ...`` inline lines anywhere in the doc.
+      3. The rows of a table under such a heading (#1292): those of a table
+         with a "Criterion" or "Criteria" column, else of any table (not with
+         ``any_table=False``). The header row is a label, never a criterion.
+         A document that step 1 or 2 reads never gets rows added.
 
     Everything that is *not* the title heading and not the acceptance-criteria
     section becomes ``description`` (PFactory#385). The prose sections of a spec
@@ -174,19 +407,18 @@ def parse_markdown(text: str, *, title: str | None = None) -> NormalizedSpec:
     "the factory understood the rest" and "the rest was thrown away".
     """
     lines = text.splitlines()
-    title = title or _first_h1(text, "Untitled spec")
+    # A "#" line inside a code fence is a comment, not a heading (#1279).
+    every = [_HEADING.match(ln) for ln in lines]
+    headings = markdown_headings(lines) if fences else every
+    given_title = title
+    title = title or _first_h1(text, "Untitled spec", fences=fences)
 
     # A document *titled* "… Requirements & Acceptance Criteria" is not one
     # giant acceptance-criteria section: its real AC section is a heading
     # further down. Letting the title open the section swallows every prose
     # line above that heading, because in-section non-bullet text is dropped.
     # Only fall back to the title when nothing deeper opens a section.
-    deeper_ac_heading = any(
-        (m := _HEADING.match(ln))
-        and len(m.group(1)) > 1
-        and any(w in m.group(2).lower() for w in _AC_HEADING_WORDS)
-        for ln in lines
-    )
+    deeper_ac_heading = _has_deeper_ac_heading(headings)
 
     # 1) collect bullets under an acceptance heading; everything else is prose
     criteria: list[str] = []
@@ -195,8 +427,7 @@ def parse_markdown(text: str, *, title: str | None = None) -> NormalizedSpec:
     section_depth = 0  # heading level that opened the AC section
     title_seen = False
     continuing = False  # inside a bullet whose text may wrap onto later lines
-    for ln in lines:
-        h = _HEADING.match(ln)
+    for ln, h in zip(lines, headings, strict=True):
         if h:
             # Real specs group their criteria by requirement -- "### PROF-001 —
             # Display Name" under "## Acceptance Criteria". Every heading used
@@ -236,6 +467,13 @@ def parse_markdown(text: str, *, title: str | None = None) -> NormalizedSpec:
             continue
         prose.append(ln)
 
+    if not criteria and any(
+        e and not h and any(w in e.group(2).lower() for w in _AC_HEADING_WORDS)
+        for e, h in zip(every, headings, strict=True)
+    ):
+        # The criteria section itself is fenced; read it as before.
+        return parse_markdown(text, title=given_title, fences=False, any_table=any_table)
+
     # 2) fall back to inline AC#N markers. Those lines stay in the prose too:
     # duplicating them costs nothing, whereas a second exclusion pass would
     # risk dropping a line that merely mentions an AC.
@@ -244,6 +482,15 @@ def parse_markdown(text: str, *, title: str | None = None) -> NormalizedSpec:
             m = _AC_INLINE.search(ln)
             if m:
                 criteria.append(m.group(1))
+
+    # 3) tables, only where the two ways above found nothing: a document that
+    # imported before gives the same result (#1292).
+    code = _code_lines(lines)
+    # A fenced criteria section, or a whole document in a bare fence.
+    unmask = not fences or not any(h and not c for h, c in zip(every, code, strict=True))
+    masks = [code, [False] * len(lines)] if unmask else [code]
+    found = (_table_criteria(lines, headings, m, any_table=any_table) for m in masks)
+    criteria = criteria or next(filter(None, found), [])
 
     acs = _number(criteria)
     if not acs:
@@ -370,7 +617,8 @@ def ingest(
 
     ``fmt`` forces a format; otherwise it is auto-detected.
     """
-    if not text or not text.strip():
+    text = (text or "").removeprefix("\ufeff")  # a BOM hides a heading on line 1
+    if not text.strip():
         raise SpecSourceError("empty source.")
     fmt = fmt or detect_format(text, filename=filename)
     return _PARSERS[fmt](text, title=title)

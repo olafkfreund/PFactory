@@ -12,6 +12,7 @@ apps/web-server/static/
 .gitignore
 
 # Runtime/sensitive data
+data/
 .pfactory/
 .worktrees/
 .claude/

@@ -22,7 +22,9 @@ interface Props {
 export function PlanEditor({ session, onUpdated }: Props) {
   const { t } = useTranslation('common');
   const store = usePlanStore();
-  const { sessionLoading, error } = store;
+  const { sessionLoading, actionBusy, error } = store;
+  const status: string = session.status; // the type lacks 'discarded'
+  const finalStatus = status === 'emitted' || status === 'discarded' ? status : null;
 
   const [title, setTitle] = useState(session.plan.title);
   const [description, setDescription] = useState(session.plan.description);
@@ -62,7 +64,7 @@ export function PlanEditor({ session, onUpdated }: Props) {
         onUpdated?.(updated);
       }
     } catch {
-      // error surfaced via store.error
+      // the store keeps the reason; SessionDetail shows it
     }
   };
 
@@ -75,6 +77,7 @@ export function PlanEditor({ session, onUpdated }: Props) {
         <Input
           id="edit-title"
           value={title}
+          disabled={!!finalStatus}
           onChange={(e) => { setTitle(e.target.value); markDirty(); }}
           aria-label={t('planEditor.planTitleAria')}
           data-testid="edit-title"
@@ -94,6 +97,7 @@ export function PlanEditor({ session, onUpdated }: Props) {
         <Textarea
           id="edit-description"
           value={description}
+          disabled={!!finalStatus}
           onChange={(e) => { setDescription(e.target.value); markDirty(); }}
           rows={24}
           aria-label={t('planEditor.planDescriptionAria')}
@@ -114,6 +118,7 @@ export function PlanEditor({ session, onUpdated }: Props) {
             </span>
             <Textarea
               value={c.text}
+              disabled={!!finalStatus}
               onChange={(e) => handleUpdateCriterion(c.id, e.target.value)}
               rows={2}
               aria-label={t('planEditor.criterionAria', { id: c.id })}
@@ -122,6 +127,7 @@ export function PlanEditor({ session, onUpdated }: Props) {
             <button
               type="button"
               aria-label={t('planEditor.removeCriterion', { id: c.id })}
+              disabled={!!finalStatus}
               onClick={() => handleRemoveCriterion(c.id)}
               className="mt-2 rounded p-1 hover:bg-destructive/10 hover:text-destructive transition-colors text-muted-foreground"
             >
@@ -134,6 +140,7 @@ export function PlanEditor({ session, onUpdated }: Props) {
           <Input
             placeholder={t('planEditor.newCriterionPlaceholder')}
             value={newCriterionText}
+            disabled={!!finalStatus}
             onChange={(e) => setNewCriterionText(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && handleAddCriterion()}
             aria-label={t('planEditor.newCriterionAria')}
@@ -145,7 +152,7 @@ export function PlanEditor({ session, onUpdated }: Props) {
             variant="outline"
             size="sm"
             onClick={handleAddCriterion}
-            disabled={!newCriterionText.trim()}
+            disabled={!newCriterionText.trim() || !!finalStatus}
             aria-label={t('planEditor.addCriterion')}
           >
             <Plus className="h-3.5 w-3.5" aria-hidden />
@@ -183,7 +190,8 @@ export function PlanEditor({ session, onUpdated }: Props) {
         </Button>
         <Button
           onClick={handleReprocess}
-          disabled={sessionLoading}
+          // The store drops a save while another action runs, so do not offer it.
+          disabled={sessionLoading || actionBusy !== null || !!finalStatus}
           data-testid="reprocess-btn"
           aria-label={t('planEditor.reprocessAria')}
         >
@@ -195,6 +203,11 @@ export function PlanEditor({ session, onUpdated }: Props) {
           {t('planEditor.reprocess')}
         </Button>
       </div>
+      {finalStatus && (
+        <p role="status" className="text-sm text-muted-foreground" data-testid="final-notice">
+          {t(`finalSession.${finalStatus}`)}
+        </p>
+      )}
     </div>
   );
 }

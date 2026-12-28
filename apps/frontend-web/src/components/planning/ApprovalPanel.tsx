@@ -95,6 +95,8 @@ export function ApprovalPanel({ session, onUpdated }: Props) {
 
   const isApproved = session.status === 'approved';
   const isRejected = session.status === 'rejected';
+  const status: string = session.status; // the type lacks 'discarded'
+  const finalStatus = status === 'emitted' || status === 'discarded' ? status : null;
   const displayError = localError ?? error;
 
   return (
@@ -166,8 +168,14 @@ export function ApprovalPanel({ session, onUpdated }: Props) {
         </div>
       )}
 
+      {finalStatus && (
+        <p role="status" className="text-sm text-muted-foreground" data-testid="final-notice">
+          {t(`finalSession.${finalStatus}`)}
+        </p>
+      )}
+
       {/* Gates not passed warning */}
-      {!gatesPassed && review && (
+      {!gatesPassed && review && !finalStatus && (
         <div
           role="alert"
           className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/5 px-3 py-2 text-sm text-warning"
@@ -215,7 +223,7 @@ export function ApprovalPanel({ session, onUpdated }: Props) {
       )}
 
       {/* Approve / Reject form */}
-      {!isApproved && !isRejected && (
+      {!isApproved && !isRejected && !finalStatus && (
         <div className="flex flex-col gap-4">
           <div className="flex flex-col gap-1.5">
             <label htmlFor="approver-name" className="text-sm font-medium text-foreground">

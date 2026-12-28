@@ -75,7 +75,7 @@ jobs:
           set -o pipefail
           mkdir -p /tmp/gate
           for f in check_banned_constructs.py gate_evidence.py; do
-            curl -fsSL \
+            curl -fsSL --retry 5 --retry-delay 5 \
               "https://raw.githubusercontent.com/${HUB_REPO}/${HUB_CHECKER_REF}/scripts/$f" \
               -o "/tmp/gate/$f"
             echo "$f sha256: $(sha256sum "/tmp/gate/$f" | cut -d" " -f1)"

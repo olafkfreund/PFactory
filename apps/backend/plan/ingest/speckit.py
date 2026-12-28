@@ -32,7 +32,13 @@ from pathlib import Path
 
 from plan.decompose.models import ChildIssue, EpicPlan
 from plan.models import NormalizedPlan
-from spec_sources import AcceptanceCriterion, NormalizedSpec, SpecFormat, parse_markdown
+from spec_sources import (
+    AcceptanceCriterion,
+    NormalizedSpec,
+    SpecFormat,
+    markdown_headings,
+    parse_markdown,
+)
 
 # ── candidate file locations (first hit wins) ───────────────────────────────
 _SPEC_NAMES = ("spec.md", "specification.md")
@@ -161,7 +167,7 @@ def _read(path: Path | None) -> str | None:
     if path is None:
         return None
     try:
-        return path.read_text(encoding="utf-8")
+        return path.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError):
         return None
 
@@ -192,7 +198,8 @@ def parse_spec(text: str, *, feature: str) -> NormalizedSpec:
     flows (decomposition then synthesizes a single feature).
     """
     try:
-        spec = parse_markdown(text, title=None)
+        # A data table (Key Entities) under Requirements is not a criteria list.
+        spec = parse_markdown(text, title=None, any_table=False)
         criteria = spec.criteria
         title = spec.title
     except Exception:  # noqa: BLE001 — a spec with no parseable ACs is criteria-less, not fatal
@@ -218,9 +225,14 @@ def _strip_spec_label(title: str) -> str:
     return re.sub(r"(?i)^(feature\s+)?spec(ification)?\s*[:.\-]\s*", "", title).strip() or title
 
 
+def _headings(lines: list[str]) -> list[re.Match[str] | None]:
+    """The heading match per line; a "#" line inside a code fence is not one."""
+    found = markdown_headings(lines)
+    return [_HEADING.match(ln) if h else None for ln, h in zip(lines, found, strict=True)]
+
+
 def _spec_title(text: str) -> str:
-    for ln in text.splitlines():
-        m = _HEADING.match(ln)
+    for m in _headings(text.splitlines()):
         if m:
             return _strip_spec_label(m.group(1))
     return ""
@@ -230,8 +242,8 @@ def _section_lines(text: str, heading_words: tuple[str, ...]) -> list[str]:
     """Collect the body lines under any heading matching ``heading_words``."""
     out: list[str] = []
     in_section = False
-    for ln in text.splitlines():
-        h = _HEADING.match(ln)
+    lines = text.splitlines()
+    for ln, h in zip(lines, _headings(lines), strict=True):
         if h:
             in_section = any(w in h.group(1).lower() for w in heading_words)
             continue
