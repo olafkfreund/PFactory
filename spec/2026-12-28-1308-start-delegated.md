@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1308
 intent: intent/2026-12-28-1308-start-delegated.md
 ---
