@@ -1760,7 +1760,9 @@ async def approve_plan(task_id: str, request: ApprovePlanRequest = ApprovePlanRe
             plan_updated = True
             _refresh_board(project_id, spec_dir)
             logger.info(
-                "[ApprovePlan] Updated plan file - status: in_progress, planStatus: in_progress"
+                "[ApprovePlan] Updated plan file - status: %s, planStatus: %s",
+                new_status,
+                new_status,
             )
         except (json.JSONDecodeError, OSError) as e:
             logger.error("[ApprovePlan] Failed to update plan file: %s", sanitize_log(e))

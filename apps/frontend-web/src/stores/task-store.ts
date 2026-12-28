@@ -562,7 +562,10 @@ export async function startTask(taskId: string, options?: { parallel?: boolean; 
   if (!result) return;
   toast({ variant: 'destructive', title: 'Task not started', description: result.error });
   // A failed start can still have moved the card: show where the server has it.
-  if (task) await loadTasks(task.projectId);
+  // Not over the board of a project selected meanwhile.
+  if (task && useProjectStore.getState().selectedProjectId === task.projectId) {
+    await loadTasks(task.projectId);
+  }
 }
 
 /**

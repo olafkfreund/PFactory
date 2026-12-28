@@ -224,6 +224,16 @@ def _issue_number(value: object) -> int | None:
     return value if type(value) is int and value > 0 else None
 
 
+def _refuse_changed(hands_over: bool, wants_delegation: bool, can_take: bool) -> None:
+    """start_task decided on an earlier read; never build on a changed one (#1312)."""
+    changed = not (wants_delegation and can_take) if hands_over else wants_delegation
+    if changed:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Not started: the task or project settings changed. Press Start again.",
+        )
+
+
 async def _start_task(  # noqa: PLR0913
     task_id: str,
     request: StartTaskRequest,
@@ -283,6 +293,11 @@ async def _start_task(  # noqa: PLR0913
     ).lower()
     issue_number = _issue_number(delegation.get("githubIssueNumber"))
     wants_delegation = bool(delegation.get("enableDelegation"))
+    _refuse_changed(
+        hands_over,
+        wants_delegation,
+        provider_type in ("github", "gitlab") and issue_number is not None,
+    )
 
     if not hands_over and (not test_plan.exists() or not plan_is_valid):
         # Need to run spec creation first - read title/description from requirements.json

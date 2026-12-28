@@ -65,6 +65,7 @@ ASSIGNMENT_REFUSED = (
 )
 # For routes that would build here a task the person asked to hand over (#1312).
 PRESS_START = "'Delegate coding' is ticked: nothing was started here. Press Start to hand it over."
+HELD_BACK = "'Delegate coding' is ticked: nothing more is started here."
 # The whole HTTP answer: our own text, never an exception's.
 NOT_DELEGATED = "Not delegated. The task says why."
 

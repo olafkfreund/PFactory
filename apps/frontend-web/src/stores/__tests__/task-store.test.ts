@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { Task } from '../../shared/types';
 import { toast } from '../../hooks/use-toast';
+import { useProjectStore } from '../project-store';
 import { loadTasks, startTask, useTaskStore } from '../task-store';
 
 vi.mock('../../hooks/use-toast', () => ({ toast: vi.fn() }));
@@ -52,6 +53,7 @@ async function start(answer: unknown, server: unknown = { success: false }) {
     startTask: vi.fn().mockResolvedValue(answer),
     getTasks: vi.fn().mockResolvedValue(server),
   });
+  useProjectStore.setState({ selectedProjectId: 'p1' });
   useTaskStore.setState({ tasks: [card] });
 
   await startTask('t1');
@@ -82,4 +84,21 @@ it('a duplicate click leaves the card as it was', async () => {
 
 it('a successful start shows the card in progress', async () => {
   expect((await start({ success: true })).status).toBe('in_progress');
+});
+
+it('a refused start does not replace another project\'s board', async () => {
+  let answer!: (value: typeof refusal) => void;
+  const getTasks = vi.fn().mockResolvedValue({ success: true, data: [card] });
+  vi.stubGlobal('API', { startTask: () => new Promise((done) => { answer = done; }), getTasks });
+  useProjectStore.setState({ selectedProjectId: 'p1' });
+  useTaskStore.setState({ tasks: [card] });
+
+  const starting = startTask('t1');
+  useProjectStore.setState({ selectedProjectId: 'p2' });
+  useTaskStore.setState({ tasks: [{ ...card, id: 't2', projectId: 'p2' }] });
+  answer(refusal);
+  await starting;
+
+  expect(getTasks).not.toHaveBeenCalled();
+  expect(useTaskStore.getState().tasks.map((task) => task.id)).toEqual(['t2']);
 });

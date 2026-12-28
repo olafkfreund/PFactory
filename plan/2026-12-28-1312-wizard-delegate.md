@@ -98,7 +98,11 @@ Revert the PR. No data migration.
 
 ## Deviations
 
-None yet.
+- Spec creation: a ticked task is parked in `backlog` only if nothing is past planning; work already built keeps its end state and gets a log reason instead.
+- Spec creation reads and writes only the task's own spec folder, not the newest one; without that folder nothing is started or written.
+- Auto-continuation and retries start no further round for a task ticked meanwhile; the log says why.
+- Start answers 409 when the tick, provider or issue changes between its two reads.
+- The page reads the tasks back after a refused start only if that project is still selected.
 
 ## Evidence
 
@@ -125,3 +129,9 @@ None yet.
 - agy-plan r1 F4 No test for the shown reason; spec and plan said untested => fixed (apps/frontend-web/src/stores/__tests__/task-store.test.ts)
 - agy-plan r1 F5 Booleans, zero and negatives passed as a linked issue number => fixed (apps/web-server/server/routes/execution.py)
 - agy-plan r1 F6 project-routing test fix listed in files without a step => fixed (plan/2026-12-28-1312-wizard-delegate.md)
+- agy-diff r1: 5 findings
+- agy-diff r1 F1 [blocker] Finished work was parked, and the newest spec folder was taken for the task's own => fixed (apps/web-server/server/services/agent_process_monitor.py)
+- agy-diff r1 F2 [blocker] Auto-continuation built a task ticked meanwhile => fixed (apps/web-server/server/services/agent_process_monitor.py)
+- agy-diff r1 F3 A failed Start could show another project's tasks on the board => fixed (apps/frontend-web/src/stores/task-store.ts)
+- agy-diff r1 F4 The provider was read twice and could change in between => fixed (apps/web-server/server/routes/execution.py)
+- agy-diff r1 F5 Plan approval logged the wrong status => fixed (apps/web-server/server/routes/tasks.py)

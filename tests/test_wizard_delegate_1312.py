@@ -22,6 +22,7 @@ from server.background import delegation_follow
 from server.routes import execution, projects, tasks
 from server.services import auto_fix_service, project_paths
 from server.services.agent_service import AgentService
+from server.services.task_log_writer import TaskPhase
 
 # What the wizard sends with the box ticked.
 WIZARD = {"sourceType": "manual", "enableDelegation": True}
@@ -202,7 +203,10 @@ async def test_recover_does_not_restart_a_ticked_task_here(env: Env) -> None:
 
 
 @pytest.mark.asyncio
-async def test_approving_the_plan_does_not_start_a_ticked_task_here(env: Env) -> None:
+async def test_approving_the_plan_does_not_start_a_ticked_task_here(
+    env: Env, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO")
     spec_dir = await env.create(LINKED | {"requireReviewBeforeCoding": True})
     assert (await env.start(spec_dir))["status"] == "human_review"
     (spec_dir / "test_plan.json").write_text(json.dumps({"phases": [], "status": "human_review"}))
@@ -212,6 +216,8 @@ async def test_approving_the_plan_does_not_start_a_ticked_task_here(env: Env) ->
     assert answer["autoRestarted"] is False
     assert "Press Start" in answer["message"]
     assert json.loads((spec_dir / "test_plan.json").read_text())["status"] == "backlog"
+    assert "status: backlog" in caplog.text
+    assert "status: in_progress" not in caplog.text
     env.local_run.assert_not_awaited()
     assert (await env.start(spec_dir))["status"] == "delegated"
 
@@ -251,3 +257,150 @@ async def test_a_finished_spec_creation_builds_only_an_unticked_task(
     assert (plan.get("status") == "backlog") is ticked
     log = spec_dir / "task_logs.json"
     assert (log.exists() and "Press Start to hand it over" in log.read_text()) is ticked
+
+
+def _plan(spec_dir: Path, status: str) -> None:
+    phases = [{"phase": 1, "subtasks": [{"id": "1.1", "status": status}]}]
+    plan = {"phases": phases, "status": "in_progress"}
+    (spec_dir / "test_plan.json").write_text(json.dumps(plan))
+
+
+def _saved(spec_dir: Path) -> str:
+    return str(json.loads((spec_dir / "test_plan.json").read_text())["status"])
+
+
+def _log(spec_dir: Path) -> str:
+    log = spec_dir / "task_logs.json"
+    return log.read_text() if log.exists() else ""
+
+
+async def _finish(at: Env, task: str, code: int = 0, **kwargs: Any) -> AgentService:
+    """Run the monitor over a process that has ended with ``code``."""
+    service = AgentService()
+    service.start_task_execution = at.local_run  # type: ignore[method-assign]
+    service._sync_worktree_files = AsyncMock()  # type: ignore[method-assign]
+    proc = FakeProc(code)
+    service.running_tasks[f"p1:{task}"] = proc  # type: ignore[assignment]
+    await service._monitor_process(f"p1:{task}", proc, project_path=at.root, **kwargs)  # type: ignore[arg-type]
+    return service
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", [0, 1])
+async def test_a_ticked_task_that_was_built_is_not_parked(env: Env, code: int) -> None:
+    spec_dir = await env.create(LINKED)
+    _plan(spec_dir, "completed")
+
+    await _finish(env, spec_dir.name, code)
+
+    env.local_run.assert_not_awaited()
+    assert _saved(spec_dir) == "human_review"  # where every ended run waits
+    assert "nothing more is started" in _log(spec_dir)
+    assert "Press Start" not in _log(spec_dir)
+
+
+@pytest.mark.asyncio
+async def test_another_tasks_newer_folder_is_never_read_or_written(env: Env) -> None:
+    own = await env.create({})
+    _plan(own, "pending")
+    other = own.parent / "999-other"
+    other.mkdir()
+    (other / "task_metadata.json").write_text(json.dumps({"enableDelegation": True}))
+    _plan(other, "pending")
+    before = sorted((p.name, p.read_text()) for p in other.iterdir())
+
+    await _finish(env, own.name)
+
+    assert env.local_run.await_args.kwargs["spec_id"] == own.name
+    assert sorted((p.name, p.read_text()) for p in other.iterdir()) == before
+
+
+@pytest.mark.asyncio
+async def test_a_task_without_its_own_folder_is_not_started(env: Env) -> None:
+    other = await env.create(LINKED)
+    _plan(other, "pending")
+    before = sorted((p.name, p.read_text()) for p in other.iterdir())
+
+    await _finish(env, "998-gone")
+
+    env.local_run.assert_not_awaited()
+    assert sorted((p.name, p.read_text()) for p in other.iterdir()) == before
+
+
+@pytest.mark.asyncio
+async def test_no_continuation_round_for_a_task_ticked_meanwhile(env: Env) -> None:
+    spec_dir = await env.create(LINKED)
+    _plan(spec_dir, "pending")
+
+    await _finish(env, spec_dir.name, spec_id=spec_dir.name, cmd=["run.py"], env={"A": "1"})
+
+    env.local_run.assert_not_awaited()
+    assert _saved(spec_dir) == "human_review"
+    assert "nothing more is started" in _log(spec_dir)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model", "retry"),
+    [("gpt-5", "_retry_task_with_fallback_model"), ("sonnet", "_retry_task_with_profile")],
+)
+async def test_no_retry_for_a_task_ticked_meanwhile(
+    env: Env, monkeypatch: pytest.MonkeyPatch, model: str, retry: str
+) -> None:
+    spec_dir = await env.create(LINKED)
+    _plan(spec_dir, "pending")
+    again = AsyncMock(return_value=None)
+    monkeypatch.setattr(AgentService, retry, again)
+    monkeypatch.setattr(AgentService, "_should_retry_with_failover", lambda _s: True)
+    monkeypatch.setattr(AgentService, "_is_early_failure", lambda _s, _d, _c: True)
+    profile = {"attempt": 1, "model": model, "profileId": "a"}
+    monkeypatch.setattr(
+        AgentService,
+        "_get_current_phase",
+        lambda self, task: self._task_profiles.setdefault(task, profile) and TaskPhase.CODING,
+    )
+    service = AgentService()
+    service.start_task_execution = env.local_run  # type: ignore[method-assign]
+    service._sync_worktree_files = AsyncMock()  # type: ignore[method-assign]
+    task_id = f"p1:{spec_dir.name}"
+    service._task_profiles[task_id] = profile
+    proc = FakeProc(1)
+    service.running_tasks[task_id] = proc  # type: ignore[assignment]
+
+    await service._monitor_process(task_id, proc, env.root, spec_dir.name, ["run.py"], {"A": "1"})  # type: ignore[arg-type]
+
+    again.assert_not_awaited()
+    assert _saved(spec_dir) == "human_review"  # where a failed run waits
+    assert "nothing more is started" in _log(spec_dir)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("first", "then"),
+    [
+        (("github", LINKED), ("azure_devops", LINKED)),
+        (("github", LINKED), ("github", {})),
+        (("github", {}), ("github", LINKED)),
+    ],
+)
+async def test_start_refuses_when_the_hand_over_changes_underneath(
+    env: Env, monkeypatch: pytest.MonkeyPatch, first: Any, then: Any
+) -> None:
+    spec_dir = await env.create(first[1])
+    (spec_dir / "test_plan.json").write_text(json.dumps({"phases": []}))
+    real = execution._start_task
+
+    async def changed(*args: Any) -> Any:
+        env.set_provider(then[0])
+        requirements = json.loads((spec_dir / "requirements.json").read_text())
+        requirements["metadata"] = then[1]
+        (spec_dir / "requirements.json").write_text(json.dumps(requirements))
+        (spec_dir / "task_metadata.json").write_text(json.dumps(then[1]))
+        return await real(*args)
+
+    monkeypatch.setattr(execution, "_start_task", changed)
+
+    assert "changed" in await env.refused(spec_dir)
+
+    env.local_run.assert_not_awaited()
+    env.provider.assign_to_user.assert_not_awaited()
