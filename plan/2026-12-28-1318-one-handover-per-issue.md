@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1318
 spec: spec/2026-12-28-1318-one-handover-per-issue.md
 author: olafkfreund
