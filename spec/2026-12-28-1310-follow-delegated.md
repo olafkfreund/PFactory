@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1310
 intent: intent/2026-12-28-1310-follow-delegated.md
 ---
