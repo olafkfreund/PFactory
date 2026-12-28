@@ -118,3 +118,4 @@ None yet.
 - agy-plan r1 F3 [blocker] A hand-over could join a full build and still assign => fixed (apps/web-server/server/services/delegation_runner.py)
 - agy-plan r1 F4 Spec creation, Recover and approval wrote or killed before refusing => fixed (apps/web-server/server/routes/execution.py)
 - agy-plan r1 F5 Tests missed simultaneous clicks, other paths, failed planner, declined => fixed (tests/test_start_delegated_1308.py)
+- agy-diff r1: 0 findings
