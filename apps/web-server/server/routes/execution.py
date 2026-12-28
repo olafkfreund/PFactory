@@ -26,6 +26,7 @@ from server.services.delegation_runner import (
     claim,
     delegation_asked,
     handed_over,
+    issue_claim,
     refuse_start,
     unconfirmed,
 )
@@ -179,21 +180,30 @@ async def start_task(task_id: str, request: StartTaskRequest, raw_request: Reque
     # hand-over holds its claim from here, before anything is written or stopped.
     hands_over = _hands_over(project_id, spec_dir)
     try:
-        with claim(spec_dir) if hands_over else contextlib.nullcontext():
+        refuse_start(project_id, spec_id, spec_dir)  # this task's own answer first
+        # #1318: the issue's claim before the task's, as in Auto-Fix.
+        with (
+            issue_claim(project_path, hands_over) if hands_over else contextlib.nullcontext(),
+            claim(spec_dir) if hands_over else contextlib.nullcontext(),
+        ):
             if hands_over:
-                await check_hand_over(project_id, spec_id, spec_dir, get_agent_service())
-            else:
-                refuse_start(project_id, spec_id, spec_dir)
-                if blocker := _cannot_hand_over(project_id, spec_dir):
-                    raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=blocker)
+                await check_hand_over(
+                    project_id, spec_id, spec_dir, get_agent_service(), hands_over
+                )
+            elif blocker := _cannot_hand_over(project_id, spec_dir):
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=blocker)
             return await _start_task(task_id, request, raw_request, project_id, spec_id, hands_over)
     except AlreadyDelegatedError as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=e.detail) from None
 
 
-def _hands_over(project_id: str, spec_dir: Path) -> bool:
-    """Whether Start gives this task to Copilot/Duo instead of building it."""
-    return delegation_asked(spec_dir) and _cannot_hand_over(project_id, spec_dir) is None
+def _hands_over(project_id: str, spec_dir: Path) -> int | None:
+    """The issue Start gives to Copilot/Duo instead of building the task, or None."""
+    from server.services.auto_fix_service import _read_task_metadata  # noqa: PLC0415
+
+    if not delegation_asked(spec_dir) or _cannot_hand_over(project_id, spec_dir):
+        return None
+    return _issue_number(_read_task_metadata(spec_dir).get("githubIssueNumber"))
 
 
 def _cannot_hand_over(project_id: str, spec_dir: Path) -> str | None:
@@ -224,9 +234,9 @@ def _issue_number(value: object) -> int | None:
     return value if type(value) is int and value > 0 else None
 
 
-def _refuse_changed(hands_over: bool, wants_delegation: bool, can_take: bool) -> None:
+def _refuse_changed(hands_over: int | None, wants_delegation: bool, takes: int | None) -> None:
     """start_task decided on an earlier read; never build on a changed one (#1312)."""
-    changed = not (wants_delegation and can_take) if hands_over else wants_delegation
+    changed = not (wants_delegation and takes == hands_over) if hands_over else wants_delegation
     if changed:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -240,7 +250,7 @@ async def _start_task(  # noqa: PLR0913
     raw_request: Request,
     project_id: str,
     spec_id: str,
-    hands_over: bool,
+    hands_over: int | None,
 ) -> dict[str, Any]:
     """:func:`start_task` once it is known that something may run."""
     project_path = resolve_project_path(project_id)
@@ -296,7 +306,7 @@ async def _start_task(  # noqa: PLR0913
     _refuse_changed(
         hands_over,
         wants_delegation,
-        provider_type in ("github", "gitlab") and issue_number is not None,
+        issue_number if provider_type in ("github", "gitlab") else None,
     )
 
     if not hands_over and (not test_plan.exists() or not plan_is_valid):
@@ -609,7 +619,7 @@ async def _start_task(  # noqa: PLR0913
                 spec_id=spec_id,
                 issue_number=issue_number,
                 provider=provider,
-                claimed=hands_over,
+                claimed=hands_over is not None,
             )
         except AlreadyDelegatedError:
             raise  # start_task answers 409
