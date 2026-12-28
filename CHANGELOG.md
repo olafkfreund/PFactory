@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Bug Fixes
+
+- Two servers that start on an empty database at the same time both come up. With login switched off, the
+  second one could fail on the default user the first had just created (#1325).
+
 ## 0.10.1 - 2026-12-28
 
 ### Features

@@ -71,6 +71,13 @@ None yet.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_default_user_race.py` without the retry → 1 failed, 2 passed (IntegrityError on the users table)
+- 1: `pytest tests/test_default_user_race.py` → 3 passed
+- 1: `pytest` over every test file that names init_db or the engine module → root 336 passed, 6 skipped, web 63 passed
+- O1: `pytest tests/test_default_user_race.py` → 3 passed
+- O2: `pytest tests/test_default_user_race.py` → 3 passed
+- O3: `pytest tests/test_default_user_race.py` → 3 passed
+
 ## Review triage
 
 - agy-plan r1: 3 findings
