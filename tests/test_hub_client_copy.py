@@ -1,4 +1,4 @@
-"""The copy of the hub's GitHub layer has two fixes (Factory#4068, Factory#4070).
+"""The copy of the hub's GitHub layer has its fixes (Factory#4068, #4070, #4072, #4074).
 
 The hub tests every case; these show that this copy has them. A stand-in ``gh``
 and a mock transport only: no request leaves the process.
@@ -21,6 +21,7 @@ if _BACKEND not in sys.path:
     sys.path.insert(0, _BACKEND)
 
 from runners.github import gh_client  # noqa: E402
+from runners.github.providers.github_provider import GitHubProvider  # noqa: E402
 from runners.github.providers.gitlab_provider import GitLabProvider  # noqa: E402
 
 # Below the client's 5 s limit for a kill that did not work.
@@ -64,3 +65,59 @@ def test_a_merge_request_comment_can_be_changed(monkeypatch: pytest.MonkeyPatch)
 
     path = "/api/v4/projects/group%2Frepo/merge_requests/42/notes/7"
     assert seen == [("PUT", path, {"body": "new"})]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the stand-in is a shell script")
+@pytest.mark.parametrize(("command", "runs"), [("comment", 1), ("view", 2)])
+def test_a_write_that_times_out_is_not_done_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, runs: int
+) -> None:
+    log = tmp_path / "runs"
+    gh = tmp_path / "gh"
+    gh.write_text(f"#!/bin/sh\necho x >> '{log}'\nexec sleep 20\n")
+    gh.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    client = gh_client.GHClient(project_dir=tmp_path, max_retries=2, enable_rate_limiting=False)
+
+    with pytest.raises(gh_client.GHTimeoutError):
+        asyncio.run(client.run(["pr", command, "7"], timeout=0.5))
+
+    assert log.read_text().count("x") == runs
+
+
+@pytest.mark.parametrize(("status", "expected"), [(201, True), (403, False), (502, None)])
+def test_a_refused_duo_call_is_reported(
+    monkeypatch: pytest.MonkeyPatch, status: int, expected: bool | None
+) -> None:
+    async def post(*_args: object, **_kwargs: object) -> httpx.Response:
+        return httpx.Response(status, text="answer")
+
+    async def info() -> dict[str, int]:
+        return {"id": 5}
+
+    provider = GitLabProvider(_repo="group/repo", _token="glpat-fake")  # noqa: S106
+    monkeypatch.setattr(provider, "get_repository_info", info)
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+
+    assert asyncio.run(provider.assign_to_user(7, ["Copilot"])) is expected
+
+
+@pytest.mark.parametrize(("bots", "expected"), [(["copilot-swe-agent"], True), ([], False)])
+def test_an_ignored_copilot_assignment_is_reported(
+    monkeypatch: pytest.MonkeyPatch, bots: list[str], expected: bool
+) -> None:
+    bot = {"login": "copilot-swe-agent", "__typename": "Bot", "id": "B"}
+    assigned = {"assignedActors": {"nodes": [{"login": name} for name in bots]}}
+    answers: list[dict[str, object]] = [
+        {"data": {"repository": {"id": "R", "suggestedActors": {"nodes": [bot]}}}},
+        {"data": {"repository": {"issue": {"id": "I"}}}},
+        {"data": {"replaceActorsForAssignable": {"assignable": assigned}}},
+    ]
+
+    async def graphql(*_args: object, **_kwargs: object) -> dict[str, object]:
+        return answers.pop(0)
+
+    provider = GitHubProvider(_repo="acme/widgets", _gh_client=object())
+    monkeypatch.setattr(provider, "_graphql", graphql)
+
+    assert asyncio.run(provider.assign_to_user(7, ["Copilot"])) is expected

@@ -4,6 +4,8 @@
 
 ### Bug Fixes
 
+- A `gh` call that may write (a comment, a new issue, a merge) is no longer repeated after a
+  time-out; it may have reached GitHub the first time (Factory#4072).
 - A `gh` call that runs out of time now ends in time, also when something it started
   still holds its output (Factory#4068).
 - Auto-Fix no longer starts a run for every new issue at once (#1299). One poll of a project

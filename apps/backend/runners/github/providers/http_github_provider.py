@@ -249,9 +249,9 @@ class HttpGitHubProvider:
             return False
         return True
 
-    async def assign_to_user(self, issue_number: IssueRef, assignees: list[str]) -> None:
+    async def assign_to_user(self, issue_number: IssueRef, assignees: list[str]) -> bool | None:
         """Assign users or the Copilot agent; the algorithm is shared with the gh provider."""
-        await assign_actors(
+        return await assign_actors(
             self._graphql, repo=self._repo, issue_number=issue_number, assignees=assignees
         )
 

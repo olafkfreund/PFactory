@@ -195,17 +195,17 @@ async def assign_actors(
     repo: str,
     issue_number: str | int,
     assignees: list[str],
-) -> None:
+) -> bool | None:
     """Assign users or the Copilot Coding Agent to an issue over GraphQL.
 
     Shared by both GitHub providers so the Copilot semantics cannot drift
     between the gh-CLI transport and the token transport; ``graphql`` is each
-    provider's own transport. Silently returns when the agent is disabled or no
-    actor resolves, so the caller verifies by re-reading the issue.
+    provider's own transport. Returns False, without raising, when the agent is
+    disabled, no actor resolves, or the answer does not show the agent assigned.
     """
     number = as_issue_int(issue_number, "GitHub")  # GraphQL ``Int!``; fail before any call
     if not assignees:
-        return
+        return False
 
     owner, name = repo.split("/", 1)
     wants_copilot = any(a.strip().lower() == COPILOT_ALIAS for a in assignees)
@@ -243,9 +243,8 @@ async def assign_actors(
         )
         if bot_id is None:
             # Copilot Coding Agent isn't enabled / available — silent
-            # no-op per the protocol contract. The tracker will detect
-            # this by re-fetching the issue's assignees.
-            return
+            # no-op per the protocol contract.
+            return False
         actor_ids.append(bot_id)
 
     for login in regular_logins:
@@ -261,7 +260,7 @@ async def assign_actors(
             actor_ids.append(user_id)
 
     if not actor_ids:
-        return
+        return False
 
     # Resolve the issue's node ID.
     issue_resp = await graphql(
@@ -279,15 +278,36 @@ async def assign_actors(
     issue_node = ((issue_resp.get("data") or {}).get("repository") or {}).get("issue") or {}
     assignable_id = issue_node.get("id")
     if not assignable_id:
-        return
+        return False
 
-    await graphql(
+    answer = await graphql(
         """
         mutation($assignableId: ID!, $actorIds: [ID!]!) {
           replaceActorsForAssignable(
             input: {assignableId: $assignableId, actorIds: $actorIds}
-          ) { assignable { ... on Issue { number } } }
+          ) {
+            assignable {
+              ... on Issue {
+                assignees(first: 20) { nodes { login } }
+                assignedActors(first: 20) { nodes { ... on Bot { login } ... on User { login } } }
+              }
+            }
+          }
         }
         """,
         {"assignableId": assignable_id, "actorIds": actor_ids},
     )
+    if not wants_copilot:
+        return True
+    # GitHub accepts the call and assigns nobody when the agent is switched off.
+    mutated = (answer.get("data") or {}).get("replaceActorsForAssignable") or {}
+    assignable = mutated.get("assignable") or {}
+    # ``assignees`` is a list of Users only by the schema; bots are in ``assignedActors``.
+    logins = {
+        str(node.get("login", "")).lower()
+        for field in ("assignees", "assignedActors")
+        for node in (assignable.get(field) or {}).get("nodes") or []
+        if node
+    }
+    # Without the issue in it, the answer does not say.
+    return bool(logins & {COPILOT_ALIAS, COPILOT_BOT_LOGIN}) if assignable else None

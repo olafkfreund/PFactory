@@ -596,7 +596,9 @@ class GitLabProvider(FanoutCommentsMixin):
     # insensitive) for callers that want explicit naming.
     _DUO_ALIASES = frozenset({"copilot", "duo", "gitlab-duo"})
 
-    async def assign_to_user(self, issue_number: IssueRef, assignees: list[str]) -> None:
+    async def assign_to_user(
+        self, issue_number: IssueRef, assignees: list[str]
+    ) -> bool | None:
         """Trigger a GitLab Duo Workflow against the issue (#98, V1.5).
 
         Mirrors the GitHub provider's ``assign_to_user`` contract: when
@@ -610,27 +612,29 @@ class GitLabProvider(FanoutCommentsMixin):
         endpoint surface live during the V1 smoke test (see #92
         comment trail).
 
-        Silently no-ops on auth/entitlement failures (401/403) so the
-        tracker can detect the missed assignment by re-reading the issue.
+        Does not raise when the Duo call is refused. Returns False then, and
+        None when the answer (5xx) does not say whether a workflow started.
         """
         iid = as_issue_int(issue_number, "GitLab")
         if not assignees:
-            return
+            return False
 
         wants_duo = any(a.strip().lower() in self._DUO_ALIASES for a in assignees)
         regular_logins = [
             a for a in assignees if a.strip().lower() not in self._DUO_ALIASES
         ]
 
+        started: bool | None = True
         if wants_duo:
-            await self._trigger_duo_workflow(iid)
+            started = await self._trigger_duo_workflow(iid)
 
         # Regular GitLab assignment for any non-Duo usernames (mirrors the
         # behavior the GitHub provider has for non-Copilot users).
         if regular_logins:
             await self._assign_users(iid, regular_logins)
+        return started
 
-    async def _trigger_duo_workflow(self, issue_iid: int) -> None:
+    async def _trigger_duo_workflow(self, issue_iid: int) -> bool | None:
         """POST to /api/v4/ai/duo_workflows/workflows with the issue context.
 
         Uses ``Authorization: Bearer`` auth (the Duo endpoints reject
@@ -642,7 +646,7 @@ class GitLabProvider(FanoutCommentsMixin):
             logger.warning(
                 "[gitlab_provider] Duo Workflow requires a GitLab token; skipping assignment"
             )
-            return
+            return False
 
         # Resolve the GitLab project's numeric ID. The Duo endpoint wants
         # ``project_id`` as a string, but it'll accept the URL-encoded
@@ -697,33 +701,32 @@ class GitLabProvider(FanoutCommentsMixin):
         async with httpx.AsyncClient(timeout=30.0, follow_redirects=False) as client:
             resp = await client.post(url, headers=bearer_headers, json=payload)
 
-        if resp.status_code in (200, 201):
+        if resp.is_success:
             logger.info(
-                "[gitlab_provider] Duo Workflow triggered for issue=%d (workflow id=%s)",
+                "[gitlab_provider] Duo Workflow triggered for issue=%d: %s",
                 issue_iid,
-                resp.json().get("id", "?") if resp.content else "?",
+                resp.text[:200],
             )
-            return
+            return True
 
         if resp.status_code in (401, 403):
-            # Most likely no Duo seat on this token. Silent no-op so the
-            # tracker can detect this by polling for the resulting MR.
+            # Most likely no Duo seat on this token.
             logger.warning(
                 "[gitlab_provider] Duo Workflow returned %d for issue=%d — "
                 "likely no Duo entitlement on the configured token",
                 resp.status_code,
                 issue_iid,
             )
-            return
+            return False
 
-        # 4xx (other) / 5xx — log + return without raising. The runner's
-        # post-call assignee re-check handles "did this actually fire?".
+        # 3xx and other 4xx: refused. 5xx: it may have started, so unknown.
         logger.warning(
             "[gitlab_provider] Duo Workflow returned %d for issue=%d: %s",
             resp.status_code,
             issue_iid,
             (resp.text or "")[:200],
         )
+        return False if resp.is_redirect or resp.is_client_error else None
 
     async def _assign_users(self, issue_iid: int, usernames: list[str]) -> None:
         """Assign a regular GitLab issue to one or more users by username."""
