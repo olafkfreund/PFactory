@@ -18,6 +18,9 @@ there's exactly one place that knows how to:
 Without a plan, or when the assignment is refused, the task and the queue item
 say why and :class:`NotDelegatedError` is raised (#1305).
 
+An issue is handed over once per project (#1318): :func:`issue_claim`, then the
+task's claim, then a look at the other tasks.
+
 A task is handed over once (#1308), under one file lock (:func:`claim`) from
 before the planner until the assignment is answered. :data:`MARKER_FILE` is
 written before the assignment and marked confirmed after the answer. It goes on
@@ -36,6 +39,7 @@ import contextlib
 import fcntl
 import json
 import logging
+import re
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -63,6 +67,9 @@ ASSIGNMENT_REFUSED = (
     "the provider did not accept the assignment. Check that Copilot (GitLab: Duo) "
     "is switched on for this repository and that the token may start it"
 )
+# For routes that would build here a task the person asked to hand over (#1312).
+PRESS_START = "'Delegate coding' is ticked: nothing was started here. Press Start to hand it over."
+HELD_BACK = "'Delegate coding' is ticked: nothing more is started here."
 # The whole HTTP answer: our own text, never an exception's.
 NOT_DELEGATED = "Not delegated. The task says why."
 
@@ -76,6 +83,11 @@ UNCONFIRMED = (
     "is not confirmed. Check the issue first, then use Recover. Nothing was started."
 )
 RUN_GOING = "A run of this task is already going. Nothing was handed over or started."
+ISSUE_STARTING = "This issue is already being started. Nothing was started."
+ISSUE_TAKEN = (
+    "Another task handed this issue to Copilot or GitLab Duo, or may have. Check the "
+    "issue and that task first. Nothing was started."
+)
 MARKER_FILE = "delegation.json"
 LOCK_FILE = "delegation.lock"
 # Queue statuses that alone say so: hand-overs from before the marker.
@@ -109,6 +121,63 @@ def claim(spec_dir: Path) -> contextlib.AbstractContextManager[None]:
     return file_claim(spec_dir / LOCK_FILE)
 
 
+def issue_claim(project_path: Path, issue_number: int) -> contextlib.AbstractContextManager[None]:
+    """One start of an issue at a time; take it before the task's :func:`claim`."""
+    (project_path / ".pfactory").mkdir(exist_ok=True)
+    return file_claim(
+        project_path / ".pfactory" / f"issue-{int(issue_number)}.lock", ISSUE_STARTING
+    )
+
+
+def _repo(project_id: str) -> str:
+    from server.routes.projects import load_projects  # noqa: PLC0415
+
+    settings = (load_projects().get(project_id) or {}).get("settings") or {}
+    return str(settings.get("gitRepo") or "")
+
+
+def _marker_record(project_id: str, marker: Path) -> dict[str, Any]:
+    """The issue and repository a task was handed over for."""
+    from server.services.auto_fix_service import _read_task_metadata  # noqa: PLC0415
+
+    try:
+        record = json.loads(marker.read_text())
+    except (OSError, ValueError):
+        record = None  # unreadable: it still counts
+    if isinstance(record, dict) and "issueNumber" in record:
+        return record
+    # A marker from before it named them.
+    for item in _queue_items(project_id, marker.parent.name):
+        return item
+    number = _read_task_metadata(marker.parent).get("githubIssueNumber")
+    if number is None and (named := re.match(r"\d+-(?:gh|mr)(\d+)-", marker.parent.name)):
+        number = named[1]  # Auto-Fix names the task's folder after its issue
+    return {"issueNumber": number}
+
+
+def refuse_taken_issue(project_id: str, project_path: Path, spec_id: str, number: int) -> None:
+    """Raise when another task has, or may have, handed this issue over (#1318)."""
+    from server.services.auto_fix_service import get_queue  # noqa: PLC0415
+
+    repo = _repo(project_id)
+
+    def same(record: dict[str, Any]) -> bool:
+        other = record.get("repo")  # unknown counts as this one
+        return str(record.get("issueNumber")) == str(number) and (
+            not repo or not other or other == repo
+        )
+
+    queued = any(
+        i.get("specId") != spec_id and i.get("status") in HANDED_OVER_STATUSES and same(i)
+        for i in get_queue(project_id)
+    )
+    if queued or any(
+        marker.parent.name != spec_id and same(_marker_record(project_id, marker))
+        for marker in (project_path / ".pfactory" / "specs").glob(f"*/{MARKER_FILE}")
+    ):
+        raise AlreadyDelegatedError(ISSUE_TAKEN)
+
+
 def handing_over(spec_dir: Path) -> bool:
     """Whether a hand-over of this task is running, on any replica."""
     try:
@@ -136,6 +205,13 @@ def handed_over(project_id: str, spec_id: str, spec_dir: Path) -> bool:
     return (spec_dir / MARKER_FILE).exists() or _queued_as_handed_over(project_id, spec_id)
 
 
+def delegation_asked(spec_dir: Path) -> bool:
+    """Whether the task is to be handed over, not built here."""
+    from server.services.auto_fix_service import _read_task_metadata  # noqa: PLC0415
+
+    return bool(_read_task_metadata(spec_dir).get("enableDelegation"))
+
+
 def unconfirmed(project_id: str, spec_id: str, spec_dir: Path) -> bool:
     """Whether the only record says the assignment was never answered."""
     if _queued_as_handed_over(project_id, spec_id):
@@ -158,10 +234,11 @@ def refuse_start(
 
 
 async def check_hand_over(
-    project_id: str, spec_id: str, spec_dir: Path, agent_service: Any
+    project_id: str, spec_id: str, spec_dir: Path, agent_service: Any, issue_number: int
 ) -> None:
-    """Under the claim: refuse a second hand-over, and one next to another run."""
+    """Under both claims: refuse a second hand-over, and one next to another run."""
     refuse_start(project_id, spec_id, spec_dir, own_planner=True)
+    refuse_taken_issue(project_id, spec_dir.parents[2], spec_id, issue_number)
     if await agent_service.is_running_anywhere(f"{project_id}:{spec_id}"):
         raise AlreadyDelegatedError(RUN_GOING)
 
@@ -187,14 +264,18 @@ async def run_delegation(  # noqa: PLR0913
     Copilot was assigned). Raises :class:`NotDelegatedError` when the planner
     failed, timed out or made no plan, or the assignment was refused, and
     :class:`AlreadyDelegatedError` when the task is already handed over or
-    running. ``claimed`` says the caller already holds :func:`claim`.
+    running. ``claimed`` says the caller already holds :func:`issue_claim` and
+    :func:`claim`.
     """
     spec_id = safe_spec_component(spec_id)  # #335: barrier before it becomes a path
     spec_dir = project_path / ".pfactory" / "specs" / spec_id
     from server.services.agent_service import get_agent_service  # noqa: PLC0415
 
-    with contextlib.nullcontext() if claimed else claim(spec_dir):
-        await check_hand_over(project_id, spec_id, spec_dir, get_agent_service())
+    with (
+        contextlib.nullcontext() if claimed else issue_claim(project_path, issue_number),
+        contextlib.nullcontext() if claimed else claim(spec_dir),
+    ):
+        await check_hand_over(project_id, spec_id, spec_dir, get_agent_service(), issue_number)
         _queue_for_tracker(project_id, spec_id, issue_number)
         return await _hand_over(
             project_id=project_id,
@@ -287,7 +368,8 @@ async def _hand_over(
     delegated_at = datetime.now(UTC).isoformat()
     marker = spec_dir / MARKER_FILE
     # Before the call: if its answer is lost, the agent may still have started.
-    write_json_atomic(marker, {"delegatedAt": delegated_at, "confirmed": False})
+    record = {"delegatedAt": delegated_at, "issueNumber": issue_number, "repo": _repo(project_id)}
+    write_json_atomic(marker, {**record, "confirmed": False})
     await _announce_assignment(project_path, project_id, spec_id)
     try:
         answer = await provider.assign_to_user(str(issue_number), ["Copilot"])
@@ -310,7 +392,7 @@ async def _hand_over(
         delegatedAt=delegated_at,
         updatedAt=delegated_at,
     )
-    write_json_atomic(marker, {"delegatedAt": delegated_at, "confirmed": True})
+    write_json_atomic(marker, {**record, "confirmed": True})
     await agent_service._update_plan_status(
         project_path, spec_id, "backlog", task_id, emit_events=False
     )
@@ -413,19 +495,17 @@ def _planner_failure(spec_dir: Path, proc: Any, timed_out: bool) -> str | None:
 
 def _queue_for_tracker(project_id: str, spec_id: str, issue_number: int) -> None:
     """Set the queue item to planning; Start and the wizard may have none yet."""
-    from server.routes.projects import load_projects  # noqa: PLC0415
     from server.services.auto_fix_service import _upsert_queue_item  # noqa: PLC0415
 
     now = datetime.now(UTC).isoformat()
     if _queue_items(project_id, spec_id):
         _mark_queue(project_id, spec_id, status="planning", error=None, updatedAt=now)
         return
-    settings = (load_projects().get(project_id) or {}).get("settings") or {}
     _upsert_queue_item(
         project_id,
         {
             "issueNumber": issue_number,
-            "repo": settings.get("gitRepo", ""),
+            "repo": _repo(project_id),
             "status": "planning",
             "specId": spec_id,
             "createdAt": now,

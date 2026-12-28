@@ -335,15 +335,16 @@ export const webAPI: API & { _isWebMode: boolean } = {
     // Prevent duplicate start requests
     if (pendingTaskStarts.has(taskId)) {
       log.warn(`Task ${taskId} start already in progress, ignoring duplicate request`);
-      return;
+      return Promise.resolve(undefined);
     }
     log.info(`Starting task: ${taskId}`, options);
     pendingTaskStarts.add(taskId);
-    post(`/tasks/${taskId}/start`, options ?? {})
+    return post(`/tasks/${taskId}/start`, options ?? {})
       .then((result) => {
         if (!result.success) {
           log.error(`Failed to start task ${taskId}`, result.error);
         }
+        return result;
       })
       .finally(() => {
         // Clear pending state after a short delay to handle rapid clicks
