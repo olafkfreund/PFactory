@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
 from fastapi.responses import PlainTextResponse
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -53,6 +53,7 @@ from plan.service import (  # noqa: E402
     ArtifactSessionError,
     EmitInProgressError,
     PlanInputError,
+    PlanMismatchError,
     PlanService,
     PlanServiceError,
     PlanSession,
@@ -60,6 +61,7 @@ from plan.service import (  # noqa: E402
     StaleSessionError,
     StatusMismatchError,
     UserApprovalRequiredError,
+    plan_version,
 )
 from plan.service_helpers import agent_identity_for  # noqa: E402
 from server.services import project_paths  # noqa: E402
@@ -194,6 +196,7 @@ def _session_dict(session) -> dict:
     # board + detail views always have the kanban column (#5).
     data = session.model_dump()
     data["board_state"] = session.board_state()
+    data["plan_version"] = plan_version(session)
     return data
 
 
@@ -625,6 +628,19 @@ class PlanUpdateBody(_StrictBody):
     title: str | None = None
     description: str | None = None
     criteria: list[dict[str, str]] | None = None
+    # #1316: the whole text, parsed like an intake, only over the version that was read.
+    text: str | None = None
+    expected_version: str | None = None
+
+    @model_validator(mode="after")
+    def _text_needs_its_version(self) -> PlanUpdateBody:
+        if (self.text is None) != (self.expected_version is None):
+            raise ValueError("text and expected_version go together")
+        if self.text is not None and (
+            self.title is not None or self.description is not None or self.criteria is not None
+        ):
+            raise ValueError("text replaces the whole plan; leave out the other fields")
+        return self
 
 
 async def _guard_session(session_id: str, request: Request, db: AsyncSession) -> PlanSession:
@@ -690,7 +706,21 @@ async def process(
                 criteria=updates.criteria,
             )
             saved = "the edit was saved; "
+        if updates is not None and updates.text is not None:
+            return _session_dict(
+                await SERVICE.process_async(
+                    session_id, text=updates.text, expected_version=updates.expected_version
+                )
+            )
         return _session_dict(await SERVICE.process_async(session_id))
+    except PlanMismatchError as exc:
+        detail = {
+            "code": "plan_mismatch",
+            "message": client_error(exc),
+            "status": exc.status,
+            "plan_version": exc.plan_version,
+        }
+        raise HTTPException(status_code=409, detail=detail) from exc
     # Stale: another replica changed the session (#758). In progress: it is already running (#1209).
     except EmitInProgressError as exc:
         raise HTTPException(status_code=409, detail=saved + client_error(exc)) from exc

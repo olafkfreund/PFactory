@@ -112,7 +112,15 @@ None yet.
 
 ## Evidence
 
-None yet.
+- 1 red: `pytest tests/test_plan_process_expected_version.py` → 50 failed, 12 passed, on the unchanged code
+- 1: `pytest tests/test_plan_process_expected_version.py` → 62 passed
+- 1: `pytest tests/test_*.py` → 7128 passed, 60 skipped, 4 failed; run over 40 processes at once. The 4 (`test_agent_env_sites.py`, `test_memory_lock.py`, `test_remote_control_wiring.py`) pass alone, here and on dev: `pytest` on the three files → 24 passed
+- 1: `ruff check` on the two source files → 37 findings, the same as dev
+- 2: `python -c "yaml.safe_load(open('openapi.yaml'))"` → loads, `PlanSession` has `plan_version`
+- O1: `pytest tests/test_plan_process_expected_version.py` → 62 passed, the version tests among them
+- O2: `pytest tests/test_plan_process_expected_version.py` → 62 passed, the parser-output test among them
+- O3: `pytest tests/test_plan_process_expected_version.py` → 62 passed, the race tests among them
+- O4: `pytest tests/test_plan_process_updates_route.py` and the six other files of the Tests command → 343 tests, none failed
 
 ## Review triage
 

@@ -136,15 +136,51 @@ paths:
       description: >-
         Runs enrich → detect → decompose → synthesize → feasibility → review
         gates → annotate. Produces decomposed epics + child issues and cited
-        review verdicts. Idempotent per content hash.
+        review verdicts. Idempotent per content hash. An optional body changes
+        the plan first; any review and approval it had are dropped.
       parameters:
         - $ref: '#/components/parameters/SessionId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                title: { type: string, nullable: true }
+                description: { type: string, nullable: true }
+                criteria:
+                  type: array
+                  nullable: true
+                  items: { type: object, additionalProperties: { type: string } }
+                text:
+                  type: string
+                  nullable: true
+                  description: >-
+                    The whole new text, parsed like an intake. Replaces the
+                    description, the criteria and the original text. Needs
+                    expected_version and none of the fields above.
+                expected_version:
+                  type: string
+                  nullable: true
+                  description: The `plan_version` that `text` may replace.
       responses:
         '200':
           description: Pipeline completed; session advanced to awaiting approval.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/PlanSession' }
+        '400':
+          description: The new text is empty or has no acceptance criteria. Nothing changed.
+        '409':
+          description: >-
+            With text over another version, `detail` is an object
+            {code: plan_mismatch, message, status, plan_version} and nothing
+            changed. When the session is held by a run or an emit, or changed
+            meanwhile, `detail` is a string.
+        '422':
+          description: The fields do not go together, or one is unknown.
 
   /api/plan/sessions/{session_id}/approve:
     post:
@@ -398,6 +434,9 @@ components:
       type: object
       properties:
         session_id: { type: string }
+        plan_version:
+          type: string
+          description: Changes with the text, the status and the review. Send it as expected_version.
         status:
           type: string
           enum: [ingested, processing, awaiting_approval, approved, rejected, emitted, failed]

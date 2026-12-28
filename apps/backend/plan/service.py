@@ -28,7 +28,7 @@ from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from functools import partial, wraps
 from pathlib import Path
-from typing import Any, Concatenate, ParamSpec, Protocol, TypeVar, cast
+from typing import Any, Concatenate, NamedTuple, ParamSpec, Protocol, TypeVar, cast
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
@@ -109,6 +109,8 @@ _FINAL_STATUSES = frozenset({"emitted", "discarded"})
 __all__ = [
     "BoardColumn",
     "EmitInProgressError",
+    "PlanMismatchError",
+    "PlanRevision",
     "PlanService",
     "PlanServiceError",
     "PlanSession",
@@ -117,6 +119,7 @@ __all__ = [
     "StaleSessionError",
     "StatusMismatchError",
     "board_state",
+    "plan_version",
 ]
 
 
@@ -541,6 +544,15 @@ class StatusMismatchError(PlanServiceError):
         super().__init__(f"session {session_id!r} is {status!r}, not {expected!r}")
         self.status = status
         self.expected = expected
+
+
+class PlanMismatchError(PlanServiceError):
+    """The plan is not the version the caller read (#1316). Routes answer 409."""
+
+    def __init__(self, session: PlanSession) -> None:
+        super().__init__(f"the plan of session {session.session_id!r} changed; read it again")
+        self.status = session.status
+        self.plan_version = plan_version(session)
 
 
 class SessionStoreError(Exception):
@@ -980,6 +992,37 @@ def _other_repo(stored: str | None, repo: str) -> bool:
         return text.rstrip("/").removesuffix(".git")
 
     return stored is not None and stored != "" and key(stored) != key(repo)
+
+
+def plan_version(session: PlanSession) -> str:
+    """An id of what a caller read: the text, the status and the review (#1316).
+
+    ``compute_hash`` alone leaves out ``raw_text``, which the review rules read, and
+    an approval or a waiver does not change it.
+    """
+    review = session.review.model_dump(mode="json") if session.review else None
+    content = [session.status, session.plan.canonical_content(), session.plan.raw_text, review]
+    return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
+
+
+class PlanRevision(NamedTuple):
+    """New text for a plan, parsed, and the version it may replace (#1316)."""
+
+    plan: NormalizedPlan
+    expected_version: str
+
+
+def _parse_revision(session: PlanSession, text: str, expected_version: str | None) -> PlanRevision:
+    """Parse ``text`` as its intake would. Raises :class:`PlanInputError`."""
+    if not text.strip():
+        raise PlanInputError("text cannot be empty")
+    try:
+        plan = ingest_text(
+            text, source_channel=session.plan.source_channel, title=session.plan.title
+        )
+    except ValueError as exc:
+        raise PlanInputError(str(exc)) from exc
+    return PlanRevision(plan, expected_version or "")
 
 
 def _stale_reuse(session: PlanSession, plan_hash: str, repo: str) -> str:
@@ -2212,7 +2255,14 @@ class PlanService:
     ) -> None:
         self._disabled_sources_resolver = resolver
 
-    def process(self, session_id: str, *, external_runner=None, llm=None) -> PlanSession:
+    def process(
+        self,
+        session_id: str,
+        *,
+        external_runner=None,
+        llm=None,
+        revision: PlanRevision | None = None,
+    ) -> PlanSession:
         """Detect → plan-type → enrich → decompose → synthesize → review gates.
 
         When no ``external_runner`` is supplied, the provider-MCP runner is used by
@@ -2244,6 +2294,8 @@ class PlanService:
         ):
             self._mirror(session)
             return session
+        if revision is not None:
+            session = self._apply_revision(session_id, revision)
         if session.status in _FINAL_STATUSES:
             self._mirror(session)  # a granted row goes back to what the session says
             _refuse_final(session, "runs")
@@ -2431,7 +2483,13 @@ class PlanService:
         return cached[2]
 
     async def process_async(
-        self, session_id: str, *, external_runner=None, llm=None
+        self,
+        session_id: str,
+        *,
+        external_runner=None,
+        llm=None,
+        text: str | None = None,
+        expected_version: str | None = None,
     ) -> PlanSession:
         """Run :meth:`process` off the event loop, under the admission cap.
 
@@ -2451,23 +2509,33 @@ class PlanService:
             the cap holds ACROSS replicas and survives a restart.
           - no durable store   → the in-process :class:`asyncio.Semaphore`
             (single-pod dev only).
+
+        ``text`` replaces the plan's text, only over ``expected_version`` (#1316).
         """
         self.refuse_unseen(f"session {session_id!r}")  # never plan unguarded (#1223)
         session = await asyncio.to_thread(self.get, session_id)  # may wait on the store (#1258)
         if session.source_artifacts is not None:
             raise ArtifactSessionError("artifact session: re-submit instead")
+        # Only a revision is passed on, so a bare run calls process() as before.
+        extra: dict[str, Any] = {}
+        if text is not None:
+            if plan_version(session) != expected_version:  # do not queue for a sure refusal
+                raise PlanMismatchError(session)
+            extra["revision"] = _parse_revision(session, text, expected_version)
         if _SETUP_RUN.get() is None:  # a stage setup drops its plan quietly in process()
             _refuse_final(session, "runs")
         if self._job_store is not None:
-            return await self._durable_admit(session_id, external_runner=external_runner, llm=llm)
+            return await self._durable_admit(
+                session_id, external_runner=external_runner, llm=llm, **extra
+            )
         sem = self._admission_semaphore()
         if sem is None:
             return await asyncio.to_thread(
-                self.process, session_id, external_runner=external_runner, llm=llm
+                self.process, session_id, external_runner=external_runner, llm=llm, **extra
             )
         async with sem:
             return await asyncio.to_thread(
-                self.process, session_id, external_runner=external_runner, llm=llm
+                self.process, session_id, external_runner=external_runner, llm=llm, **extra
             )
 
     @staticmethod
@@ -2499,7 +2567,7 @@ class PlanService:
                     "failed to release cancelled grant for %s", session_id, exc_info=True
                 )
 
-    async def _durable_admit(
+    async def _durable_admit(  # noqa: PLR0913 - the run's inputs and its two hooks
         self,
         session_id: str,
         *,
@@ -2507,6 +2575,7 @@ class PlanService:
         llm=None,
         operation: Callable[[], Any] | None = None,
         on_granted: Callable[[], None] | None = None,
+        revision: PlanRevision | None = None,
     ) -> Any:
         """Grant a slot via the durable store, then run ``process`` off-loop.
 
@@ -2595,14 +2664,20 @@ class PlanService:
                 if operation is not None:
                     return await asyncio.to_thread(operation)
                 return await asyncio.to_thread(
-                    self.process, session_id, external_runner=external_runner, llm=llm
+                    self.process,
+                    session_id,
+                    external_runner=external_runner,
+                    llm=llm,
+                    **({"revision": revision} if revision else {}),
                 )
             except Exception as exc:
                 # A crashed run must not leak its concurrency slot: mark the durable
                 # row failed (terminal, off `running`) with a reason so the cap
                 # frees and never-overclaim holds. Best-effort; re-raise the
                 # original error so the caller's contract is unchanged.
-                if operation is not None or isinstance(exc, SessionFinalError):
+                # #1316: a refused revision never began; its row is already set back.
+                refused = revision and isinstance(exc, (PlanMismatchError, EmitInProgressError))
+                if operation is not None or refused or isinstance(exc, SessionFinalError):
                     raise
                 try:
                     await asyncio.to_thread(
@@ -2645,6 +2720,29 @@ class PlanService:
                     return
             except Exception as exc:  # noqa: BLE001 — a renewal is best-effort
                 logger.warning("failed to renew the lease for plan %s: %s", job_id, exc)
+
+    @_one_action_at_a_time
+    def _apply_revision(self, session_id: str, revision: PlanRevision) -> PlanSession:
+        """Put the new text in, only over the version the caller read (#1316).
+
+        Called by the run itself, so its grant keeps other writers out until the
+        new text is planned. A refusal frees the granted row and changes nothing.
+        """
+        session = self.get(session_id)
+        try:
+            with self._emit_lock(session_id):
+                if plan_version(session) != revision.expected_version:
+                    raise PlanMismatchError(session)
+                _refuse_final(session, "edits")
+                session.plan.description = revision.plan.description
+                session.plan.criteria = revision.plan.criteria
+                session.plan.raw_text = revision.plan.raw_text
+                session.review = None
+                session.status = "processing"
+        except PlanServiceError:
+            self._mirror(session)
+            raise
+        return session
 
     def _detect_and_plan_type(self, session: PlanSession) -> tuple[NormalizedPlan, object]:
         """Detect → reconnoiter → route tier → enrich → plan-type select.
