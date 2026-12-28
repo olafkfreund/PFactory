@@ -83,6 +83,7 @@ pydantic `Settings`, prefix `APP_`. Read in `apps/web-server/server/config.py`.
 | `APP_MAX_TERMINALS` | `20` | No | Max concurrent PTY terminals. |
 | `APP_MAX_CONCURRENT_TASKS` | `5` | No | Max concurrently executing tasks in the web server. |
 | `APP_AUTO_FIX_MAX_STARTS_PER_ROUND` | `3` | No | New issues one Auto-Fix poll of a project may start, oldest first; the rest wait for a later poll. `0` starts none. |
+| `APP_DELEGATION_FOLLOW_INTERVAL_MINUTES` | `5` | No | Minutes between the server's checks on tasks handed to Copilot or Duo; `0` turns them off (an Auto-Fix poll still checks). |
 | `APP_CFACTORY_SEARCH_URL` | in-cluster CFactory URL | No | CFactory (cockpit) base URL that the portal proxies federated `/api/search` to. Empty disables the proxy. |
 | `APP_CFACTORY_READ_KEY` | `""` | No | Read-scoped cockpit key for the federated-search proxy. Empty disables it. |
 | `APP_LIVENESS_SWEEP_ENABLED` | `false` | No | On: periodic sweep flags silent in-flight stages as `stalled` (issue #95). |
