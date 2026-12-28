@@ -98,3 +98,8 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 3 findings
+- agy-plan r1 F1 A project without a folder would use the server's own folder => fixed (apps/web-server/server/background/delegation_follow.py)
+- agy-plan r1 F2 No test that the gh provider asks for the body => fixed (tests/test_hub_client_copy.py)
+- agy-plan r1 F3 A stored time without a zone would end the project's scan => rejected: only this server writes these times and always with a zone; an error there declines nothing and is logged
