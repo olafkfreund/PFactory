@@ -454,15 +454,14 @@ class GitHubProvider:
         self,
         issue_number: IssueRef,
         assignees: list[str],
-    ) -> None:
+    ) -> bool | None:
         """Assign an issue to users or the Copilot Coding Agent.
 
         Uses the GraphQL replaceActorsForAssignable mutation. The string
         "Copilot" (case-insensitive) is the alias for copilot-swe-agent.
-        Silently no-ops when Copilot is disabled at org/repo level so the
-        caller can detect the no-op by re-reading the issue's assignees.
+        Returns False when Copilot is disabled at org/repo level.
         """
-        await assign_actors(self._graphql, self._repo, issue_number, assignees)
+        return await assign_actors(self._graphql, self._repo, issue_number, assignees)
 
     async def _graphql(self, query: str, variables: dict[str, Any]) -> dict[str, Any]:
         """Run a GraphQL query/mutation via `gh api graphql`.
