@@ -127,6 +127,7 @@ async def test_run_delegation_awaits_planner_before_reading_plan(tmp_path: Path)
     mock_agent.running_tasks = {}
     mock_agent._task_profiles = {}
     mock_agent._update_plan_status = AsyncMock()
+    mock_agent.is_running_anywhere = AsyncMock(return_value=False)
     mock_agent._save_board_now = AsyncMock()
 
     mock_provider = MagicMock()
@@ -186,6 +187,7 @@ async def test_run_delegation_planner_timeout_does_not_block(tmp_path: Path, mon
     mock_agent.running_tasks = {}
     mock_agent._task_profiles = {}
     mock_agent._update_plan_status = AsyncMock()
+    mock_agent.is_running_anywhere = AsyncMock(return_value=False)
     mock_agent._save_board_now = AsyncMock()
 
     mock_provider = MagicMock()
@@ -241,6 +243,7 @@ async def test_run_delegation_skips_comment_if_marker_already_present(
     mock_agent.running_tasks = {}
     mock_agent._task_profiles = {}
     mock_agent._update_plan_status = AsyncMock()
+    mock_agent.is_running_anywhere = AsyncMock(return_value=False)
     mock_agent._save_board_now = AsyncMock()
 
     mock_provider = MagicMock()

@@ -33,6 +33,7 @@ from . import run_leases, task_log_store
 from .agent_failover import AgentFailoverMixin
 from .agent_process_monitor import AgentProcessMonitorMixin
 from .agent_worktree_sync import AgentWorktreeSyncMixin
+from .delegation_runner import refuse_start
 
 # TaskLogWriter moved to task_log_writer.py (Factory#255 seam b); re-exported
 # here so existing import paths keep working unchanged.
@@ -88,6 +89,8 @@ class AgentService(AgentFailoverMixin, AgentWorktreeSyncMixin, AgentProcessMonit
         self._spec_dirs: dict[str, Path] = {}
         # Track tasks that were manually stopped (to prevent _monitor_process from re-handling)
         self._task_stopped: set[str] = set()
+        # Tasks whose current run is planner-only (#1308)
+        self._planner_only: set[str] = set()
         # Track byte offset into build-progress.txt per task so the periodic
         # worktree-sync tick can emit only NEW lines as task:log events. Lets
         # the kanban detail view scroll the agent's narrative in real time
@@ -595,6 +598,8 @@ class AgentService(AgentFailoverMixin, AgentWorktreeSyncMixin, AgentProcessMonit
         # here rather than by a subprocess.
         spec_id = safe_spec_component(task_id.split(":", 1)[-1])
         spec_dir = project_path / ".pfactory" / "specs" / spec_id
+        # #1308: before the spec and plan are written.
+        refuse_start(task_id.partition(":")[0], spec_id, spec_dir)
 
         # Fix 5: Check if task requires manual review before coding
         # If requireReviewBeforeCoding is true, DON'T auto-approve (let user review the plan)
@@ -720,6 +725,8 @@ class AgentService(AgentFailoverMixin, AgentWorktreeSyncMixin, AgentProcessMonit
 
         await self._claim_lease(task_id)
         try:
+            # Again: a hand-over may have claimed the task during the awaits.
+            refuse_start(task_id.partition(":")[0], spec_id, spec_dir)
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
                 stdin=slave_fd,
@@ -799,6 +806,11 @@ class AgentService(AgentFailoverMixin, AgentWorktreeSyncMixin, AgentProcessMonit
         spec_id = safe_spec_component(spec_id)
         if task_id in self.running_tasks:
             raise ValueError(f"Task {task_id} is already running")
+        # #1308: nothing builds what an agent has. The hand-over's own planner
+        # run is the one start allowed while it is in progress.
+        project_id = task_id.partition(":")[0]
+        target = project_path / ".pfactory" / "specs" / spec_id
+        refuse_start(project_id, spec_id, target, own_planner=stop_after_planning)
 
         # Build command
         cmd = [
@@ -1056,6 +1068,8 @@ class AgentService(AgentFailoverMixin, AgentWorktreeSyncMixin, AgentProcessMonit
 
         await self._claim_lease(task_id)
         try:
+            # Again: a hand-over may have claimed the task during the awaits.
+            refuse_start(project_id, spec_id, target, own_planner=stop_after_planning)
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
                 stdin=slave_fd,

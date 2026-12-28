@@ -19,12 +19,16 @@ delegation lands in V1.5 (#98); ADO is permanently unsupported.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from factory_common.logsafe import sanitize_log
 from server.error_ref import error_message
+from server.services.delegation_runner import MARKER_FILE, AlreadyDelegatedError, claim
+from server.services.git_utils import safe_spec_component
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +67,7 @@ async def scan_delegated_tasks(project_id: str) -> dict[str, Any]:
     Returns a summary of transitions made this pass — useful for the
     caller (``check_new_and_start_all``) to surface in logs/responses.
     """
-    from .auto_fix_service import _provider_for, _upsert_queue_item, get_queue
+    from .auto_fix_service import _provider_for, get_queue
 
     queue = get_queue(project_id)
     delegated = [q for q in queue if q.get("status") == "delegated"]
@@ -132,7 +136,7 @@ async def scan_delegated_tasks(project_id: str) -> dict[str, Any]:
             updated["prUrl"] = match["url"]
             updated["updatedAt"] = now.isoformat()
             # Skipped if the item changed while we waited; the next poll looks again.
-            if _upsert_queue_item(project_id, updated, expected=item):
+            if _store(project_id, item, updated):
                 promoted.append(
                     {
                         "issueNumber": issue_number,
@@ -150,7 +154,7 @@ async def scan_delegated_tasks(project_id: str) -> dict[str, Any]:
             updated["status"] = "declined"
             updated["declinedAt"] = now.isoformat()
             updated["updatedAt"] = now.isoformat()
-            if _upsert_queue_item(project_id, updated, expected=item):
+            if _store(project_id, item, updated):
                 declined.append({"issueNumber": issue_number})
                 await _emit_status(project_id, item, "declined")
 
@@ -162,6 +166,32 @@ async def scan_delegated_tasks(project_id: str) -> dict[str, Any]:
         len(declined),
     )
     return {"checked": len(delegated), "promoted": promoted, "declined": declined}
+
+
+def _store(project_id: str, item: dict[str, Any], updated: dict[str, Any]) -> bool:
+    """Write a hand-over's queue item under its claim; a busy one waits a round.
+
+    Declined also removes the record, in the same step (#1308).
+    """
+    from server.routes.projects import load_projects  # noqa: PLC0415 - routes import services
+    from server.services.auto_fix_service import _upsert_queue_item  # noqa: PLC0415
+
+    root = (load_projects().get(project_id) or {}).get("path")
+    spec_id = item.get("specId")
+    spec_dir = None
+    if root and spec_id:
+        spec_dir = Path(root) / ".pfactory" / "specs" / safe_spec_component(spec_id)
+        if not spec_dir.is_dir():
+            spec_dir = None  # deleted: nothing to claim or to unblock
+    try:
+        with claim(spec_dir) if spec_dir else contextlib.nullcontext():
+            if not _upsert_queue_item(project_id, updated, expected=item):
+                return False
+            if spec_dir and updated["status"] == "declined":
+                (spec_dir / MARKER_FILE).unlink(missing_ok=True)
+    except AlreadyDelegatedError:
+        return False
+    return True
 
 
 def _find_copilot_pr_for_issue(open_prs: list[Any], issue_number: int) -> dict[str, Any] | None:

@@ -4,6 +4,11 @@
 
 ### Bug Fixes
 
+- Start on a task that is already handed to Copilot or GitLab Duo is now refused and runs
+  nothing, so the plan is not paid for twice and no second agent is assigned. A hand-over the
+  provider refused, or that the agent declined, can be started again; after an unanswered one,
+  check the issue and use Recover. Two clicks on one Auto-Fix issue make one spec. A planning
+  run for a hand-over no longer marks the task as completed (#1308).
 - An issue is no longer shown as delegated to Copilot or GitLab Duo when nobody was assigned,
   or when the planner failed, ran out of time or made no plan. The task and the Auto-Fix item
   say why, and you can start it again (#1305).

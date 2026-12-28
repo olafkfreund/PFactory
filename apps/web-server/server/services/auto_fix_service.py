@@ -451,13 +451,35 @@ async def start_auto_fix(project_id: str, issue_number: int) -> dict[str, Any]:
     and stop. The local coder/QA pipeline does not run for delegated tasks.
     """
     from ..routes.projects import load_projects
-    from ..services.agent_service import get_agent_service
-    from ..websockets.events import broadcast_event
 
     projects = load_projects()
     project_path = _project_path(projects, project_id)
     settings = projects[project_id].get("settings") or {}
     provider_type = (settings.get("gitProvider") or "github").lower()
+
+    from server.services.delegation_runner import file_claim  # noqa: PLC0415
+
+    # One start per issue at a time (#1308): two clicks would make two specs.
+    if not project_path.is_dir():
+        raise InputRejectedError(f"Project {project_id}: its local folder is missing")
+    (project_path / ".pfactory").mkdir(exist_ok=True)
+    with file_claim(
+        project_path / ".pfactory" / f"issue-{int(issue_number)}.lock",
+        "This issue is already being started. Nothing was started.",
+    ):
+        return await _start_issue(project_id, project_path, settings, provider_type, issue_number)
+
+
+async def _start_issue(
+    project_id: str,
+    project_path: Path,
+    settings: dict[str, Any],
+    provider_type: str,
+    issue_number: int,
+) -> dict[str, Any]:
+    """:func:`start_auto_fix` under its issue lock."""
+    from ..services.agent_service import get_agent_service
+    from ..websockets.events import broadcast_event
 
     # Find or create the spec dir
     spec_id: str | None = None
@@ -498,8 +520,13 @@ async def start_auto_fix(project_id: str, issue_number: int) -> dict[str, Any]:
     # the queue carries the right initial status.
     spec_dir = project_path / ".pfactory" / "specs" / spec_id
     from server.routes.tasks import _refresh_board  # noqa: PLC0415 - routes import this module
+    from server.services.delegation_runner import (  # noqa: PLC0415
+        check_hand_over,
+        claim,
+        refuse_start,
+        run_delegation,
+    )
 
-    _refresh_board(project_id, spec_dir)
     task_metadata = _read_task_metadata(spec_dir)
     # Delegation works on GitHub (Copilot, V1) and GitLab (Duo Workflow,
     # V1.5 #98). ADO has no autonomous-agent equivalent — the provider's
@@ -509,53 +536,59 @@ async def start_auto_fix(project_id: str, issue_number: int) -> dict[str, Any]:
         "gitlab",
     )
     initial_status = "planning" if delegate else "building"
-
-    queue_item = {
-        "issueNumber": issue_number,
-        "repo": settings.get("gitRepo", ""),
-        "status": initial_status,
-        "specId": spec_id,
-        "createdAt": now_iso,
-        "updatedAt": now_iso,
-    }
-    _upsert_queue_item(project_id, queue_item)
-
     task_id = f"{project_id}:{spec_id}"
-    agent_service = get_agent_service()
 
-    if delegate:
-        # Delegation flow (#94, #144): hand off to the shared runner so
-        # the wizard's task-start path (routes/execution.py) and Auto-Fix
-        # take the exact same code path. The runner awaits the planner
-        # subprocess (fix for gap #3 from #144) before reading the plan
-        # and posting the enrichment comment.
-        from .delegation_runner import run_delegation
-
-        provider = _provider_for(project_id)
-        result = await run_delegation(
-            project_id=project_id,
-            project_path=project_path,
-            spec_id=spec_id,
-            issue_number=issue_number,
-            provider=provider,
-        )
-
-        # Mirror the delegation outcome onto the queue so the tracker has
-        # a delegatedAt timestamp to start its 24h decline clock.
-        _upsert_queue_item(
-            project_id,
-            {
-                **queue_item,
-                "status": "delegated",
-                "delegatedAt": result["delegatedAt"],
-                "updatedAt": result["delegatedAt"],
-            },
-        )
-        return {
+    # #1308: the queue item is written under the claim only, so a lost race
+    # leaves the winner's as it was.
+    with claim(spec_dir):
+        if delegate:
+            await check_hand_over(project_id, spec_id, spec_dir, get_agent_service())
+        else:
+            refuse_start(project_id, spec_id, spec_dir, own_planner=True)
+        _refresh_board(project_id, spec_dir)
+        queue_item = {
+            "issueNumber": issue_number,
+            "repo": settings.get("gitRepo", ""),
+            "status": initial_status,
             "specId": spec_id,
-            "taskId": task_id,
-            "status": "delegated",
+            "createdAt": now_iso,
+            "updatedAt": now_iso,
         }
+        _upsert_queue_item(project_id, queue_item)
+
+        if delegate:
+            # Delegation flow (#94, #144): hand off to the shared runner so
+            # the wizard's task-start path (routes/execution.py) and Auto-Fix
+            # take the exact same code path. The runner awaits the planner
+            # subprocess (fix for gap #3 from #144) before reading the plan
+            # and posting the enrichment comment.
+            result = await run_delegation(
+                project_id=project_id,
+                project_path=project_path,
+                spec_id=spec_id,
+                issue_number=issue_number,
+                provider=_provider_for(project_id),
+                claimed=True,
+            )
+
+            # Mirror the delegation outcome onto the queue so the tracker has
+            # a delegatedAt timestamp to start its 24h decline clock.
+            _upsert_queue_item(
+                project_id,
+                {
+                    **queue_item,
+                    "status": "delegated",
+                    "delegatedAt": result["delegatedAt"],
+                    "updatedAt": result["delegatedAt"],
+                },
+            )
+            return {
+                "specId": spec_id,
+                "taskId": task_id,
+                "status": "delegated",
+            }
+
+    agent_service = get_agent_service()
 
     # ----------------------------------------------------------------------
     # Default flow: PFactory runs the full pipeline.
