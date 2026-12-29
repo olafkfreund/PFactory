@@ -340,7 +340,7 @@ async def ingest_text(
     org_id = await _ingest_org(request, body.repo, db)
     if body.process:  # a refusal in the background would only reach the log
         try:
-            cast(PlanService, SERVICE).refuse_unseen("a new session")
+            await asyncio.to_thread(cast(PlanService, SERVICE).refuse_unseen, "a new session")
         except EmitInProgressError as exc:
             raise HTTPException(status_code=409, detail=client_error(exc)) from exc
     try:
