@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1331
 tiers:
   1: "standard — a text rule in one lens, with a regression test"
