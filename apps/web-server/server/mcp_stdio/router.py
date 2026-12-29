@@ -749,6 +749,8 @@ async def proxy_plan_ingest_text(
         request,
         details={"title": body.get("title")},
     )
+    if parsed.process:
+        await _audit_mcp_write(key, ACTION_MCP_PLAN_PROCESS, "plan_session", session_id, request)
     return result
 
 

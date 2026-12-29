@@ -63,7 +63,8 @@ Revert the commit. CFactory must stop sending the field first: unknown fields ar
 
 ## Deviations
 
-None yet.
+- `apps/web-server/server/mcp_stdio/router.py` and `tests/test_mcp_stdio_proxy.py` change too:
+  the MCP intake writes a second audit entry for the run it starts (review r1 F3).
 
 ## Evidence
 
@@ -73,3 +74,8 @@ None yet.
 - O2: `test_without_process_the_session_waits` → passed
 
 ## Review triage
+
+- codex-diff r1: 3 findings
+- codex-diff r1 F1 [blocker] a refused start was only logged => fixed (tests/test_plan_ingest_cfactory_channel.py)
+- codex-diff r1 F2 without a job store a second start runs the plan twice => rejected: `/process` called twice does the same today, and only a development setup has no job store
+- codex-diff r1 F3 the MCP audit trail did not name the run => fixed (tests/test_mcp_stdio_proxy.py)

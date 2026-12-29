@@ -115,3 +115,14 @@ def test_without_process_the_session_waits(service, monkeypatch) -> None:
     monkeypatch.setattr(service, "process_async", _process)
 
     assert _ingest_and_settle()["status"] == "ingested"
+
+
+def test_a_start_that_would_be_refused_creates_no_session(service, monkeypatch) -> None:
+    monkeypatch.setattr(service, "_runs_unseen", lambda: True)
+    before = len(service.list_sessions())
+
+    with pytest.raises(HTTPException) as err:
+        _ingest_and_settle(process=True)
+
+    assert err.value.status_code == 409
+    assert len(service.list_sessions()) == before
