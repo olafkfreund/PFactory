@@ -357,7 +357,10 @@ _SIGNAL_RES = (_PERSONAL_RE, _LOCATION_RE, _PROFILING_RE, _CONTACT_RE, _STORE_RE
 _NOT_HERE_RES = (
     re.compile(r"(?i)\s(?:is|are) (?:all |explicitly )?(?:out[ -]of|not in) scope$"),
     re.compile(r"(?i)^(?:out[ -]of|not in) scope ?:"),
-    re.compile(r"(?i)^(?:there (?:is|are)|(?:it|the \w+) (?:has|have)) no\s"),
+    re.compile(
+        r"(?i)^(?:there (?:is|are)|(?:it|the (?:app|application|system|service|tool|site)) has)"
+        r" no\s"
+    ),
 )
 _CONDITION_RE = re.compile(
     r"(?i)\b(?:on|for|to|of|in|with|without|but|except|unless|until|before|after|if|when)\b"
@@ -371,15 +374,15 @@ _SENTENCE_RE = re.compile(r"(?<=[.!?;])\s+|\n\s*\n|\n(?=\s*(?:[-*]|\d+\.)\s)")
 
 
 def _only_names(words: str) -> bool:
-    """Whether every signal in this list is an item of its own: "user accounts" is,
-    "retains photos" and "photo upload limits" are not."""
-    if _CONDITION_RE.search(words):
-        return False
+    """Whether this is a plain list and every signal an item of its own: "user accounts"
+    is, "retains photos" and "photo upload limits" are not. An item of more than two
+    other words may be a statement, such as "each requires a name"."""
     for item in re.split(r",|\b(?:and|or)\b", words):
         rest = _WHOSE_RE.sub("", item.strip())
         for pattern in _SIGNAL_RES:
             rest = pattern.sub("", rest)
-        if rest.strip() and any(p.search(item) for p in _SIGNAL_RES):
+        signal = any(p.search(item) for p in _SIGNAL_RES)
+        if _CONDITION_RE.search(rest) or len(rest.split()) > (0 if signal else 2):
             return False
     return True
 
@@ -387,7 +390,7 @@ def _only_names(words: str) -> bool:
 def _not_here(sentence: str, *, listed: bool) -> bool:
     """Whether ``sentence`` only names things the plan leaves out. ``listed``: it stands
     under a heading that says so."""
-    words = " ".join(sentence.split()).strip(" .;!-*")
+    words = " ".join(sentence.split()).strip(" .;!-*#")
     for pattern in _NOT_HERE_RES:
         rest, found = pattern.subn("", words, count=1)
         if found:
@@ -404,7 +407,7 @@ def signal_text(text: str) -> str:
         if heading and (not level or len(heading[1]) <= level):
             level = len(heading[1]) if _NOT_HERE_HEADING_RE.match(line) else 0
         if heading:
-            sections += [(False, [line]), (bool(level), [])]
+            sections += [(bool(level), [line]), (bool(level), [])]
         else:
             sections[-1][1].append(line)
     return "\n".join(

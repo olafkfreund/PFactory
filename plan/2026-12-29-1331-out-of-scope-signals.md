@@ -89,3 +89,8 @@ Revert the commit.
 - codex-diff r1 F3 [blocker] a heading in one field left out the next field => fixed (apps/backend/plan/review/lenses/compliance.py)
 - codex-diff r1 F4 [blocker] a real use under a non-goals heading was dropped => fixed (apps/backend/plan/review/lenses/compliance.py)
 - codex-diff r1 F5 [blocker] an indented or deeper heading was misread => fixed (apps/backend/plan/review/lenses/compliance.py)
+- codex-diff r2: 4 findings
+- codex-diff r2 F1 [blocker] a list after "there are no" could hide required data => fixed (apps/backend/plan/review/lenses/compliance.py)
+- codex-diff r2 F2 [blocker] "the account has no" hid the account => fixed (apps/backend/plan/review/lenses/compliance.py)
+- codex-diff r2 F3 "date of birth" was read as a condition => fixed (apps/backend/plan/review/lenses/compliance.py)
+- codex-diff r2 F4 a heading below "Non-goals" still counted => fixed (apps/backend/plan/review/lenses/compliance.py)
