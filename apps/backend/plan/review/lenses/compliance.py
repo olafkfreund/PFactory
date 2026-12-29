@@ -341,11 +341,87 @@ _PENALTY = {"info": 0.0, "low": 0.05, "medium": 0.15, "high": 0.3, "critical": 0
 # ── shared helpers (also consumed by readiness + emit) ─────────────────────
 
 
+def _parts(plan: NormalizedPlan) -> list[str]:
+    parts = [plan.title, plan.description, plan.raw_text or "", *(c.text for c in plan.criteria)]
+    return [p for p in parts if p]
+
+
 def scan_text(plan: NormalizedPlan) -> str:
     """The plan text the compliance heuristics scan (title, prose, criteria)."""
-    parts = [plan.title, plan.description, plan.raw_text or ""]
-    parts.extend(c.text for c in plan.criteria)
-    return "\n".join(p for p in parts if p)
+    return "\n".join(_parts(plan))
+
+
+_SIGNAL_RES = (_PERSONAL_RE, _LOCATION_RE, _PROFILING_RE, _CONTACT_RE, _STORE_RE)
+# A statement that a thing is out of scope, or that the app has none, is no signal
+# for it (#1331). Each pattern takes the statement's own words out of a sentence.
+_NOT_HERE_RES = (
+    re.compile(r"(?i)\s(?:is|are) (?:all |explicitly )?(?:out[ -]of|not in) scope$"),
+    re.compile(r"(?i)^(?:out[ -]of|not in) scope ?:"),
+    re.compile(
+        r"(?i)^(?:there (?:is|are)|(?:it|the (?:app|application|system|service|tool|site)) has)"
+        r" no\s"
+    ),
+)
+_CONDITION_RE = re.compile(
+    r"(?i)\b(?:on|for|to|of|in|with|without|but|except|unless|until|before|after|if|when)\b"
+)
+_WHOSE_RE = re.compile(r"(?i)^(?:user|customer|member|guest|staff)\s")
+_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})\s")
+_NOT_HERE_HEADING_RE = re.compile(
+    r"(?i)^ {0,3}#{1,6}\s*(?:out\s+of\s+scope|not\s+in\s+scope|non-?goals)\W*$"
+)
+_SENTENCE_RE = re.compile(r"(?<=[.!?;])\s+|\n\s*\n|\n(?=\s*(?:[-*]|\d+\.)\s)")
+
+
+def _only_names(words: str) -> bool:
+    """Whether this is a plain list and every signal an item of its own: "user accounts"
+    is, "retains photos" and "photo upload limits" are not. An item of more than two
+    other words may be a statement, such as "each requires a name"."""
+    for item in re.split(r",|\b(?:and|or)\b", words):
+        rest = _WHOSE_RE.sub("", item.strip())
+        for pattern in _SIGNAL_RES:
+            rest = pattern.sub("", rest)
+        signal = any(p.search(item) for p in _SIGNAL_RES)
+        if _CONDITION_RE.search(rest) or len(rest.split()) > (0 if signal else 2):
+            return False
+    return True
+
+
+def _not_here(sentence: str, *, listed: bool) -> bool:
+    """Whether ``sentence`` only names things the plan leaves out. ``listed``: it stands
+    under a heading that says so."""
+    words = " ".join(sentence.split()).strip(" .;!-*#")
+    for pattern in _NOT_HERE_RES:
+        rest, found = pattern.subn("", words, count=1)
+        if found:
+            return _only_names(rest)
+    return listed and _only_names(words)
+
+
+def signal_text(text: str) -> str:
+    """One field of a plan without what it says is not part of the plan (#1331)."""
+    sections: list[tuple[bool, list[str]]] = [(False, [])]
+    level = 0  # of the heading whose section is left out; 0 for none
+    for line in text.splitlines():
+        heading = _HEADING_RE.match(line)
+        if heading and (not level or len(heading[1]) <= level):
+            level = len(heading[1]) if _NOT_HERE_HEADING_RE.match(line) else 0
+        if heading:
+            sections += [(bool(level), [line]), (bool(level), [])]
+        else:
+            sections[-1][1].append(line)
+    return "\n".join(
+        sentence
+        for listed, lines in sections
+        for sentence in _SENTENCE_RE.split("\n".join(lines))
+        if not _not_here(sentence, listed=listed)
+    )
+
+
+def signal_scan_text(plan: NormalizedPlan) -> str:
+    """What the data-class signals are searched in: each field on its own, so that a
+    heading or a sentence of one field says nothing about the next."""
+    return "\n".join(signal_text(p) for p in _parts(plan))
 
 
 def detect_data_classes(text: str) -> list[str]:
@@ -369,7 +445,7 @@ def processes_personal_data(plan: NormalizedPlan) -> bool:
     Location, matching, and user-to-user contact all imply personal data even
     when the word "profile"/"account" never appears.
     """
-    text = scan_text(plan)
+    text = signal_scan_text(plan)
     return any(p.search(text) for p in (_PERSONAL_RE, _LOCATION_RE, _PROFILING_RE, _CONTACT_RE))
 
 
@@ -505,7 +581,8 @@ class ComplianceLens:
     def evaluate(self, plan: NormalizedPlan, epic: EpicPlan) -> LensScore:  # noqa: ARG002 - Lens protocol signature
         text = scan_text(plan)
         personal = processes_personal_data(plan)
-        is_social = bool(_CONTACT_RE.search(text))
+        signals = signal_scan_text(plan)
+        is_social = bool(_CONTACT_RE.search(signals))
 
         # The customer's own enforceable policy, classified to this lens's
         # obligation topics. A clause on a topic upgrades the topic's finding
@@ -524,7 +601,7 @@ class ComplianceLens:
             if rule.signal is None:
                 if not personal:
                     continue
-            elif not rule.signal.search(text):
+            elif not rule.signal.search(signals):
                 continue
             if rule.addressed.search(text):
                 continue

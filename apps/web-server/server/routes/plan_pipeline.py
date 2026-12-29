@@ -91,6 +91,7 @@ class IngestTextBody(_StrictBody):
     # can read its existing code at process() time. Optional → greenfield.
     repo: str | None = None
     base_ref: str | None = None  # branch/tag; default repo branch when omitted
+    process: bool = False  # start planning in the background, as /process does (#1332)
 
 
 class FromIssueBody(_StrictBody):
@@ -337,6 +338,11 @@ async def ingest_text(
     db: AsyncSession = Depends(get_db),  # noqa: B008
 ) -> dict:
     org_id = await _ingest_org(request, body.repo, db)
+    if body.process:  # a refusal in the background would only reach the log
+        try:
+            await asyncio.to_thread(cast(PlanService, SERVICE).refuse_unseen, "a new session")
+        except EmitInProgressError as exc:
+            raise HTTPException(status_code=409, detail=client_error(exc)) from exc
     try:
         session = await asyncio.to_thread(
             SERVICE.ingest_text,
@@ -361,7 +367,13 @@ async def ingest_text(
         from .projects import ensure_tracked_project
 
         ensure_tracked_project(body.repo, org_id)
-    return _session_dict(session)
+    answer = _session_dict(session)
+    if body.process:
+        spawn(
+            cast(PlanService, SERVICE).process_async(session.session_id),
+            name=f"process-ingested:{session.session_id}",
+        )
+    return answer
 
 
 @router.post("/from-issue", dependencies=[Depends(require_plan_access("member"))])

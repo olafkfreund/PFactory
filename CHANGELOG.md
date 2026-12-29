@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+## 0.11.0 - 2026-12-29
+
+### Features
+
+- `POST /api/plan/sessions/ingest-text` takes `process`: planning starts by itself after the import (#1332).
+
+### Bug Fixes
+
+- The plan review no longer asks for privacy facts because of words the plan rules out, such as "no login"
+  or a list under "Out of scope" (#1331).
+
 ## 0.10.2 - 2026-12-28
 
 ### Bug Fixes

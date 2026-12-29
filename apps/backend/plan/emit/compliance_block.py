@@ -40,7 +40,7 @@ def build_compliance_block(plan: NormalizedPlan, review: PlanReview | None) -> d
         DISCLAIMER,
         declared_jurisdictions,
         detect_data_classes,
-        scan_text,
+        signal_scan_text,
     )
 
     lens_score = None
@@ -74,7 +74,7 @@ def build_compliance_block(plan: NormalizedPlan, review: PlanReview | None) -> d
         "source": _SOURCE,
         "disclaimer": DISCLAIMER,
         "jurisdictions": declared_jurisdictions(plan),
-        "data_classes": detect_data_classes(scan_text(plan)),
+        "data_classes": detect_data_classes(signal_scan_text(plan)),
         "obligations": obligations,
     }
 
