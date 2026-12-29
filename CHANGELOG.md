@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Bug Fixes
+
+- The plan review reads "it stores no personal data" and "no personal data is stored" as what they say.
+  They raised a privacy alarm that blocked the plan (#1337).
+
 ## 0.11.0 - 2026-12-29
 
 ### Features

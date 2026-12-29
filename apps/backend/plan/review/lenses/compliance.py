@@ -361,6 +361,14 @@ _NOT_HERE_RES = (
         r"(?i)^(?:there (?:is|are)|(?:it|the (?:app|application|system|service|tool|site)) has)"
         r" no\s"
     ),
+    re.compile(
+        r"(?i)^(?:it|we|the (?:app|application|system|service|tool|site))"
+        r" (?:stores?|keeps?|collects?|holds?|handles?|process(?:es)?|saves?|records?) no\s"
+    ),
+    re.compile(
+        r"(?i)^no (?P<names>.+) (?:is|are)"
+        r" (?:stored|kept|collected|held|handled|processed|saved|recorded)$"
+    ),
 )
 _CONDITION_RE = re.compile(
     r"(?i)\b(?:on|for|to|of|in|with|without|but|except|unless|until|before|after|if|when)\b"
@@ -392,7 +400,7 @@ def _not_here(sentence: str, *, listed: bool) -> bool:
     under a heading that says so."""
     words = " ".join(sentence.split()).strip(" .;!-*#")
     for pattern in _NOT_HERE_RES:
-        rest, found = pattern.subn("", words, count=1)
+        rest, found = pattern.subn(lambda m: m.groupdict().get("names", ""), words, count=1)
         if found:
             return _only_names(rest)
     return listed and _only_names(words)
