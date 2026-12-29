@@ -79,3 +79,50 @@ def test_non_pydantic_value_error_is_logged_class_only(service, monkeypatch, cap
     assert err.value.status_code == 400
     assert "ValueError" in caplog.text
     assert _SENTINEL not in caplog.text
+
+
+def _ingest_and_settle(**extra) -> dict:
+    """Ingest, then let the background work of the route finish."""
+
+    async def run() -> dict:
+        request = SimpleNamespace(headers={}, state=SimpleNamespace(user=None))
+        body = pp.IngestTextBody(text=_PLAN, channel="cfactory", **extra)
+        out = await pp.ingest_text(body, request, db=None)
+        await asyncio.gather(*(t for t in asyncio.all_tasks() if t is not asyncio.current_task()))
+        return out
+
+    return asyncio.run(run())
+
+
+def test_process_starts_the_planning_and_approves_nothing(service, monkeypatch) -> None:
+    started = []
+
+    async def _process(session_id):
+        started.append(session_id)
+
+    monkeypatch.setattr(service, "process_async", _process)
+
+    out = _ingest_and_settle(process=True)
+
+    assert started == [out["session_id"]]
+    assert out["status"] == "ingested"
+
+
+def test_without_process_the_session_waits(service, monkeypatch) -> None:
+    async def _process(session_id):
+        raise AssertionError("not asked for")
+
+    monkeypatch.setattr(service, "process_async", _process)
+
+    assert _ingest_and_settle()["status"] == "ingested"
+
+
+def test_a_start_that_would_be_refused_creates_no_session(service, monkeypatch) -> None:
+    monkeypatch.setattr(service, "_runs_unseen", lambda: True)
+    before = len(service.list_sessions())
+
+    with pytest.raises(HTTPException) as err:
+        _ingest_and_settle(process=True)
+
+    assert err.value.status_code == 409
+    assert len(service.list_sessions()) == before
