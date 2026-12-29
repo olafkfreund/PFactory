@@ -67,4 +67,9 @@ None yet.
 
 ## Evidence
 
+- 1: `pytest tests/test_plan_ingest_cfactory_channel.py tests/test_tenant_scoping.py tests/test_plan_session_org_scope.py` → 76 passed
+- 1 red: `pytest tests/test_plan_ingest_cfactory_channel.py` → 1 failed: `process` extra inputs are not permitted
+- O1: `test_process_starts_the_planning_and_approves_nothing` → passed
+- O2: `test_without_process_the_session_waits` → passed
+
 ## Review triage

@@ -91,6 +91,7 @@ class IngestTextBody(_StrictBody):
     # can read its existing code at process() time. Optional → greenfield.
     repo: str | None = None
     base_ref: str | None = None  # branch/tag; default repo branch when omitted
+    process: bool = False  # start planning in the background, as /process does (#1332)
 
 
 class FromIssueBody(_StrictBody):
@@ -361,7 +362,13 @@ async def ingest_text(
         from .projects import ensure_tracked_project
 
         ensure_tracked_project(body.repo, org_id)
-    return _session_dict(session)
+    answer = _session_dict(session)
+    if body.process:
+        spawn(
+            cast(PlanService, SERVICE).process_async(session.session_id),
+            name=f"process-ingested:{session.session_id}",
+        )
+    return answer
 
 
 @router.post("/from-issue", dependencies=[Depends(require_plan_access("member"))])
