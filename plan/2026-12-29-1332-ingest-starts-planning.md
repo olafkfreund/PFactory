@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1332
 tiers:
   1: "standard - a new optional field on an existing route, with a regression check"
