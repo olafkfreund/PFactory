@@ -27,6 +27,7 @@ from plan.review.lenses.compliance import (
     detect_data_classes,
     has_jurisdictions_section,
     processes_personal_data,
+    signal_scan_text,
 )
 
 SOCIAL_SPEC = (
@@ -491,3 +492,61 @@ def test_people_messaging_and_matching_still_count(text: str, expected_class: st
     plan = _plan(title="Word counter CLI", description=text, criteria=[])
     assert processes_personal_data(plan) is True
     assert expected_class in detect_data_classes(text)
+
+
+ROOMBOOK = "A small web app that books meeting rooms. Bookings have a room, a start and an end."
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Login, user accounts and authorization are out of scope.",
+        "Login, user accounts\nand authorization are out of scope.",
+        "User accounts are explicitly out of scope;",
+        "Out of scope: login, user accounts, chat.",
+        "There are no user accounts.",
+        "The app has no accounts or profiles.",
+        "## Out of scope\n### Payments\n- User accounts\n",
+        "## Out of scope\n- user accounts\n- profile photos\n\n## Rooms\nThree rooms.",
+    ],
+)
+def test_what_is_out_of_scope_is_no_signal(said):
+    plan = _plan(title="Rooms", description=f"{ROOMBOOK} {said}" if "#" not in said else said)
+    assert not processes_personal_data(plan)
+    assert detect_data_classes(signal_scan_text(plan)) == []
+    assert _run(plan).findings == []
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Users create accounts.",
+        "User accounts are in scope.",
+        "User accounts are needed, payments are out of scope.",
+        "Users register profiles and payments are out of scope.",
+        "Payments are out of scope. Users create accounts.",
+        "Login is out of scope, but the app stores user accounts.",
+        "There are no limits on user accounts.",
+        "The app has no accounts without an email address.",
+        "The app has no quotas and retains photos.",
+        "There are no photo upload limits.",
+        "There are no limits on uploads, photos or chat.",
+        "## Out of scope\nWe retain photos, but editing them is out of scope.",
+        "## Out of scope\n- Payments\n\n  ## Requirements\nWe retain photos.",
+        "## Out of scope\n- payments\n\n## Users\nUser accounts are kept.",
+    ],
+)
+def test_a_real_use_of_personal_data_still_counts(said):
+    plan = _plan(title="Rooms", description=f"{ROOMBOOK}\n\n{said}")
+    assert processes_personal_data(plan)
+    assert _run(plan).blocking
+
+
+def test_each_field_of_the_plan_is_read_on_its_own():
+    left_out = "## Out of scope\n- Billing"
+    assert processes_personal_data(
+        _plan(title="Rooms", description=left_out, criteria=["Members upload photos."])
+    )
+    assert not processes_personal_data(
+        _plan(title="Rooms", description="There are no user accounts.")
+    )
