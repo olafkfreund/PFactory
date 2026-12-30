@@ -32,6 +32,7 @@ from .project_authz import (
     authorize_plan_ingest,
     authorize_plan_session,
     canonical_repo_ref,
+    guarded_by,
     plan_session_filter,
     require_plan_access,
     require_project_role,
@@ -291,6 +292,7 @@ async def _ingest_org(
 
 
 @router.get("")
+@guarded_by(visible_project_ids, plan_session_filter)
 async def list_sessions(
     request: Request,
     include_discarded: bool = False,
@@ -332,6 +334,7 @@ def _rejection_reason(exc: ValueError) -> str:
 
 
 @router.post("/ingest-text", dependencies=[Depends(require_plan_access("member"))])
+@guarded_by(require_repo_project_role, authorize_plan_ingest)
 async def ingest_text(
     body: IngestTextBody,
     request: Request,
@@ -377,6 +380,7 @@ async def ingest_text(
 
 
 @router.post("/from-issue", dependencies=[Depends(require_plan_access("member"))])
+@guarded_by(require_project_role, require_repo_project_role, authorize_plan_ingest)
 async def ingest_from_issue(  # noqa: PLR0912, PLR0915 - existing staged intake checks
     body: FromIssueBody,
     request: Request,
@@ -533,6 +537,7 @@ async def ingest_from_issue(  # noqa: PLR0912, PLR0915 - existing staged intake 
 
 
 @router.post("/ingest", dependencies=[Depends(require_plan_access("member"))])
+@guarded_by(require_repo_project_role, authorize_plan_ingest)
 async def ingest_upload(
     request: Request,
     file: UploadFile = File(...),
@@ -571,6 +576,7 @@ async def ingest_upload(
 
 
 @router.get("/{session_id}")
+@guarded_by(require_project_role, authorize_plan_session)
 async def get_session(
     session_id: str,
     request: Request,
@@ -597,6 +603,7 @@ async def get_session(
 
 
 @router.get("/{session_id}/audit-pack")
+@guarded_by(require_project_role, authorize_plan_session)
 async def audit_pack(
     session_id: str,
     request: Request,
@@ -683,6 +690,7 @@ async def _guard_session(session_id: str, request: Request, db: AsyncSession) ->
 
 
 @router.post("/{session_id}/process", dependencies=[Depends(require_plan_access("member"))])
+@guarded_by(require_project_role, authorize_plan_session)
 async def process(
     session_id: str,
     request: Request,
@@ -768,6 +776,7 @@ class ApplySuggestionsBody(_StrictBody):
 @router.post(
     "/{session_id}/suggestions/apply", dependencies=[Depends(require_plan_access("member"))]
 )
+@guarded_by(require_project_role, authorize_plan_session)
 async def apply_suggestions(
     session_id: str,
     body: ApplySuggestionsBody,
@@ -804,6 +813,7 @@ async def apply_suggestions(
 
 
 @router.post("/{session_id}/re-gate", dependencies=[Depends(require_plan_access("member"))])
+@guarded_by(require_project_role, authorize_plan_session)
 async def re_gate(
     session_id: str, request: Request, db: Annotated[AsyncSession, Depends(get_db)]
 ) -> dict[str, Any]:
@@ -830,6 +840,7 @@ async def re_gate(
 
 
 @router.post("/{session_id}/approve", dependencies=[Depends(require_plan_access("member"))])
+@guarded_by(require_project_role, authorize_plan_session)
 async def approve(
     session_id: str,
     body: ApproveBody,
@@ -882,6 +893,7 @@ async def approve(
 
 
 @router.post("/{session_id}/access/approve", dependencies=[Depends(require_plan_access("member"))])
+@guarded_by(require_project_role, authorize_plan_session)
 async def approve_access(
     session_id: str,
     body: ApproveAccessBody,
@@ -913,6 +925,7 @@ async def approve_access(
 
 
 @router.post("/{session_id}/waive", dependencies=[Depends(require_plan_access("member"))])
+@guarded_by(require_project_role, authorize_plan_session)
 async def waive(
     session_id: str,
     body: WaiveBody,
@@ -942,6 +955,7 @@ async def waive(
 
 
 @router.post("/{session_id}/reject", dependencies=[Depends(require_plan_access("member"))])
+@guarded_by(require_project_role, authorize_plan_session)
 async def reject(
     session_id: str,
     body: RejectBody,
@@ -967,6 +981,7 @@ async def reject(
 
 
 @router.post("/{session_id}/discard", dependencies=[Depends(require_plan_access("member"))])
+@guarded_by(require_project_role, authorize_plan_session)
 async def discard(
     session_id: str,
     body: DiscardBody,
@@ -1013,6 +1028,7 @@ async def discard(
 
 
 @router.delete("/{session_id}", dependencies=[Depends(require_plan_access("member"))])
+@guarded_by(require_project_role, authorize_plan_session)
 async def delete_session(
     session_id: str,
     body: DeleteBody,
@@ -1107,6 +1123,7 @@ async def _load_docs_connections(request: Request, db: AsyncSession) -> list[dic
 
 
 @router.post("/{session_id}/emit", dependencies=[Depends(require_plan_access("member"))])
+@guarded_by(require_project_role, require_repo_project_role, authorize_plan_session)
 async def emit(
     session_id: str,
     body: EmitBody,
@@ -1161,6 +1178,7 @@ async def emit(
 
 
 @router.post("/{session_id}/emit-contract", dependencies=[Depends(require_plan_access("member"))])
+@guarded_by(require_project_role, require_repo_project_role, authorize_plan_session)
 async def emit_contract(
     session_id: str,
     body: EmitContractBody,
@@ -1244,6 +1262,7 @@ async def emit_contract(
 
 
 @router.post("/{session_id}/poll-stage", dependencies=[Depends(require_plan_access("member"))])
+@guarded_by(require_project_role, authorize_plan_session)
 async def poll_stage(
     session_id: str,
     request: Request,

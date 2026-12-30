@@ -32,6 +32,8 @@ from server.services.git_utils import git_run, safe_spec_component
 from ..paths import get_data_dir, get_data_file
 from ..services.git_utils import run_git_command
 from .project_authz import (
+    BodyProjectAccessChecker,
+    guarded_by,
     is_service_principal,
     require_body_project_access,
     require_deployment_admin,
@@ -1111,6 +1113,7 @@ def _require_merge_scope(principal: dict[str, Any] | None) -> None:
 
 
 @router.get("", response_model=TaskList)
+@guarded_by(visible_project_ids)
 async def list_tasks(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -1206,6 +1209,7 @@ async def get_task(task_id: str):
     status_code=status.HTTP_201_CREATED,
     dependencies=[Depends(require_body_project_access("member"))],
 )
+@guarded_by(BodyProjectAccessChecker, require_project_role)
 async def create_task(
     http_request: Request,
     task: TaskCreate,
@@ -4499,6 +4503,7 @@ def get_terminal_command(terminal: str, path: str) -> list[str]:
 
 
 @router.post("/worktree/open-in-ide", dependencies=[Depends(require_deployment_admin)])
+@guarded_by(require_path_project_role)
 async def open_worktree_in_ide(
     request: OpenInIDERequest,
     http_request: Request,
@@ -4558,6 +4563,7 @@ async def open_worktree_in_ide(
 
 
 @router.post("/worktree/open-in-terminal", dependencies=[Depends(require_deployment_admin)])
+@guarded_by(require_path_project_role)
 async def open_worktree_in_terminal(
     request: OpenInTerminalRequest,
     http_request: Request,

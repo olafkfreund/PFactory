@@ -26,7 +26,7 @@ from ..database.engine import get_db
 from ..database.models import User
 from ..services.gdpr import erase_user
 from .organizations import require_wide_key
-from .project_authz import is_deployment_admin
+from .project_authz import guarded_by, is_deployment_admin
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +38,7 @@ router = APIRouter(prefix="/api/users", tags=["GDPR"])
     dependencies=[Depends(require_wide_key)],
     summary="Irreversibly erase a user's PII (GDPR Art. 17)",
 )
+@guarded_by(is_deployment_admin)
 async def trigger_gdpr_erasure(
     user_id: str,
     request: Request,

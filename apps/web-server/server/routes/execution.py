@@ -33,7 +33,12 @@ from server.services.delegation_runner import (
 
 from ..services.agent_service import get_agent_service
 from ..websockets.events import emit_task_status
-from .project_authz import require_project_access, require_task_access, visible_project_ids
+from .project_authz import (
+    guarded_by,
+    require_project_access,
+    require_task_access,
+    visible_project_ids,
+)
 from .projects import load_projects, resolve_project_path
 from .tasks import _refresh_board, split_task_id, sync_worktree_to_main_spec
 
@@ -110,6 +115,7 @@ class RunningTasksResponse(BaseModel):
 
 
 @router.get("/running", response_model=RunningTasksResponse)
+@guarded_by(visible_project_ids)
 async def get_running_tasks(request: Request, db: Annotated[AsyncSession, Depends(get_db)]):
     """Get list of all currently running tasks."""
     agent_service = get_agent_service()
