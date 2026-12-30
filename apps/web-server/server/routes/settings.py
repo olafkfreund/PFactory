@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from factory_common.logsafe import sanitize_log
 from factory_common.url_safety import assert_safe_outbound_url, build_no_redirect_opener
 from server.error_ref import error_message
-from server.routes.project_authz import is_deployment_admin, require_deployment_admin
+from server.routes.project_authz import guarded_by, is_deployment_admin, require_deployment_admin
 
 # --------------------------------------------------------------------------
 # Type Definitions for Validation
@@ -420,6 +420,7 @@ def _redacted(current: AppSettings, *, admin: bool) -> AppSettings:
 
 
 @router.get("", response_model=AppSettings)
+@guarded_by(is_deployment_admin)
 async def get_app_settings(request: Request, db: Annotated[AsyncSession, Depends(get_db)]) -> Any:
     """Current settings; stored secrets are masked (see ``_redacted``)."""
     admin = await is_deployment_admin(getattr(request.state, "user", None), db)

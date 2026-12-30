@@ -54,6 +54,7 @@ from server.database.engine import async_session_factory, get_db
 from server.pty.access import deployment_admin
 from server.routes.project_authz import (
     authorize_project,
+    guarded_by,
     is_service_principal,
     require_deployment_admin,
 )
@@ -159,6 +160,7 @@ class AttachRequest(BaseModel):
 
 
 @router.post("/{spec_id}/agent-console/attach", dependencies=[Depends(require_deployment_admin)])
+@guarded_by(authorize_project)
 async def attach(
     spec_id: str,
     body: AttachRequest,
@@ -222,6 +224,7 @@ async def attach(
 
 
 @router.post("/{spec_id}/agent-console/detach")
+@guarded_by(authorize_project)
 async def detach(
     spec_id: str,
     body: AttachRequest,
@@ -275,6 +278,7 @@ async def detach(
 
 
 @router.websocket("/{spec_id}/agent-console/ws")
+@guarded_by(authorize_project)
 async def agent_console_ws(websocket: WebSocket, spec_id: str) -> None:  # noqa: PLR0915
     """Stream pane bytes FIFO→browser; accept browser keys when attached.
 

@@ -15,7 +15,11 @@ from server.auth import (
     authenticate_websocket,
 )
 from server.config import get_settings
-from server.routes.project_authz import authorize_project_for_user, is_service_principal
+from server.routes.project_authz import (
+    authorize_project_for_user,
+    is_service_principal,
+    project_guard,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +59,7 @@ async def _authorize_project(
     return await _project_denial_code(user, project_id) is None
 
 
+@project_guard
 class TaskSocketAccess:
     """Authenticate and authorize a per-task WebSocket connection."""
 
@@ -126,6 +131,7 @@ class TaskSocketAccess:
         return True
 
 
+@project_guard
 class AllTaskSocketAccess:
     """Authenticate an all-task socket and filter its visible task ids."""
 

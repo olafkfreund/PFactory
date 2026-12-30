@@ -20,6 +20,7 @@ from server.database.engine import get_db
 from server.pty.access import project_id_for_path
 from server.routes.project_authz import (
     PlanAccessChecker,
+    guarded_by,
     is_deployment_admin,
     require_camel_project_access,
     require_deployment_admin,
@@ -46,6 +47,7 @@ router = APIRouter()
 
 
 @router.get("/branches")
+@guarded_by(require_path_project_role)
 async def get_git_branches(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -61,6 +63,7 @@ async def get_git_branches(
 
 
 @router.get("/current-branch")
+@guarded_by(require_path_project_role)
 async def get_current_git_branch(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -75,6 +78,7 @@ async def get_current_git_branch(
 
 
 @router.get("/main-branch")
+@guarded_by(require_path_project_role)
 async def detect_main_branch(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -96,6 +100,7 @@ async def detect_main_branch(
 
 
 @router.get("/status")
+@guarded_by(require_path_project_role)
 async def check_git_status(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -135,6 +140,7 @@ class InitGitRequest(BaseModel):
 
 
 @router.post("/init")
+@guarded_by(require_project_role, PlanAccessChecker)
 async def initialize_git(
     request: InitGitRequest,
     http_request: Request,

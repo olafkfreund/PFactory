@@ -67,8 +67,13 @@ from server.routes.plan_pipeline import (
 from server.routes.project_authz import (
     PlanAccessChecker,
     _member_roles,
+    authorize_plan_ingest,
+    authorize_plan_session,
     authorize_project,
     authorize_project_for_user,
+    guarded_by,
+    plan_session_filter,
+    require_project_role,
     require_repo_project_role,
     resolve_default_org_id,
     scope_role_ceiling,
@@ -235,6 +240,7 @@ async def _audit_mcp_write(
 
 
 @router.get("/projects")
+@guarded_by(visible_project_ids)
 async def proxy_list_projects(
     request: FastAPIRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -248,6 +254,7 @@ async def proxy_list_projects(
 
 
 @router.get("/tasks")
+@guarded_by(visible_project_ids, authorize_project_for_user, authorize_project)
 async def proxy_list_tasks(
     request: FastAPIRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -270,6 +277,7 @@ async def proxy_list_tasks(
 
 
 @router.get("/tasks/running")
+@guarded_by(visible_project_ids)
 async def proxy_get_running_tasks(
     request: FastAPIRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -285,6 +293,7 @@ async def proxy_get_running_tasks(
 
 
 @router.get("/tasks/{task_id}")
+@guarded_by(authorize_project_for_user, authorize_project)
 async def proxy_get_task(
     task_id: str,
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -297,6 +306,7 @@ async def proxy_get_task(
 
 
 @router.get("/tasks/{task_id}/status")
+@guarded_by(authorize_project_for_user, authorize_project)
 async def proxy_get_task_status(
     task_id: str,
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -309,6 +319,7 @@ async def proxy_get_task_status(
 
 
 @router.get("/tasks/{task_id}/logs")
+@guarded_by(authorize_project_for_user, authorize_project)
 async def proxy_get_task_logs(
     task_id: str,
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -322,6 +333,7 @@ async def proxy_get_task_logs(
 
 
 @router.get("/tasks/{task_id}/worktree/diff")
+@guarded_by(authorize_project_for_user, authorize_project)
 async def proxy_get_worktree_diff(
     task_id: str,
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -339,6 +351,7 @@ async def proxy_get_worktree_diff(
 
 
 @router.post("/projects", status_code=201)
+@guarded_by(PlanAccessChecker)
 async def proxy_add_project(
     request: FastAPIRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -376,6 +389,7 @@ async def proxy_add_project(
 
 
 @router.post("/tasks/create-and-run")
+@guarded_by(authorize_project_for_user, authorize_project)
 async def proxy_create_and_run_task(  # noqa: PLR0913 - one param per query field
     request: FastAPIRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -402,6 +416,7 @@ async def proxy_create_and_run_task(  # noqa: PLR0913 - one param per query fiel
 
 
 @router.post("/tasks/{task_id}/start")
+@guarded_by(authorize_project_for_user, authorize_project)
 async def proxy_start_task(
     task_id: str,
     request: FastAPIRequest,
@@ -424,6 +439,7 @@ async def proxy_start_task(
 
 
 @router.post("/tasks/{task_id}/stop")
+@guarded_by(authorize_project_for_user, authorize_project)
 async def proxy_stop_task(
     task_id: str,
     request: FastAPIRequest,
@@ -445,6 +461,7 @@ async def proxy_stop_task(
 
 
 @router.post("/tasks/{task_id}/recover")
+@guarded_by(authorize_project_for_user, authorize_project)
 async def proxy_recover_task(
     task_id: str,
     request: FastAPIRequest,
@@ -467,6 +484,7 @@ async def proxy_recover_task(
 
 
 @router.post("/tasks/{task_id}/approve-plan")
+@guarded_by(authorize_project_for_user, authorize_project)
 async def proxy_approve_plan(
     task_id: str,
     request: FastAPIRequest,
@@ -494,6 +512,7 @@ async def proxy_approve_plan(
 
 
 @router.post("/tasks/{task_id}/worktree/create-pr")
+@guarded_by(authorize_project_for_user, authorize_project)
 async def proxy_create_pr(
     task_id: str,
     request: FastAPIRequest,
@@ -519,6 +538,7 @@ async def proxy_create_pr(
 
 
 @router.post("/tasks/{task_id}/worktree/merge")
+@guarded_by(authorize_project_for_user, authorize_project)
 async def proxy_merge_worktree(
     task_id: str,
     request: FastAPIRequest,
@@ -649,6 +669,7 @@ class _IngestApprovedBody(BaseModel):
 
 
 @router.get("/plan/sessions")
+@guarded_by(PlanAccessChecker, visible_project_ids, plan_session_filter)
 async def proxy_list_plan_sessions(
     request: FastAPIRequest, key: _Read, db: Annotated[AsyncSession, Depends(get_db)]
 ) -> dict[str, Any]:
@@ -660,6 +681,7 @@ async def proxy_list_plan_sessions(
 
 
 @router.get("/plan/sessions/{session_id}")
+@guarded_by(PlanAccessChecker, require_project_role, authorize_plan_session)
 async def proxy_get_plan_session(
     session_id: str,
     request: FastAPIRequest,
@@ -674,6 +696,7 @@ async def proxy_get_plan_session(
 
 
 @router.get("/plan/sessions/{session_id}/audit-pack")
+@guarded_by(PlanAccessChecker, require_project_role, authorize_plan_session)
 async def proxy_plan_audit_pack(
     session_id: str,
     request: FastAPIRequest,
@@ -695,6 +718,7 @@ async def proxy_plan_categories(_: _Read) -> dict[str, Any]:
 
 
 @router.get("/plan/meta/adapters")
+@guarded_by(require_project_role)
 async def proxy_plan_adapters(
     request: FastAPIRequest,
     key: _Read,
@@ -711,6 +735,7 @@ class PlanSourcesUpdate(BaseModel):
 
 
 @router.patch("/projects/{project_id}/plan-sources")
+@guarded_by(authorize_project)
 async def proxy_set_plan_sources(
     project_id: str,
     body: PlanSourcesUpdate,
@@ -724,6 +749,7 @@ async def proxy_set_plan_sources(
 
 
 @router.post("/plan/sessions/ingest-text")
+@guarded_by(PlanAccessChecker, require_repo_project_role, authorize_plan_ingest)
 async def proxy_plan_ingest_text(
     request: FastAPIRequest, key: _PlanWrite, db: Annotated[AsyncSession, Depends(get_db)]
 ) -> dict[str, Any]:
@@ -755,6 +781,7 @@ async def proxy_plan_ingest_text(
 
 
 @router.post("/plan/sessions/ingest-approved")
+@guarded_by(PlanAccessChecker, require_repo_project_role)
 async def proxy_plan_ingest_approved(
     request: FastAPIRequest, key: _PlanWrite, db: Annotated[AsyncSession, Depends(get_db)]
 ) -> dict[str, Any]:
@@ -837,6 +864,7 @@ async def proxy_plan_ingest_approved(
 
 
 @router.post("/plan/sessions/ingest")
+@guarded_by(PlanAccessChecker, require_repo_project_role, authorize_plan_ingest)
 async def proxy_plan_ingest_upload(  # noqa: PLR0913 - one param per multipart form field
     request: FastAPIRequest,
     key: _PlanWrite,
@@ -880,6 +908,7 @@ async def proxy_plan_ingest_upload(  # noqa: PLR0913 - one param per multipart f
 
 
 @router.post("/plan/sessions/{session_id}/process")
+@guarded_by(PlanAccessChecker, require_project_role, authorize_plan_session)
 async def proxy_plan_process(
     session_id: str,
     request: FastAPIRequest,
@@ -896,6 +925,7 @@ async def proxy_plan_process(
 
 
 @router.post("/plan/sessions/{session_id}/approve")
+@guarded_by(PlanAccessChecker, require_project_role, authorize_plan_session)
 async def proxy_plan_approve(
     session_id: str,
     request: FastAPIRequest,
@@ -927,6 +957,7 @@ async def proxy_plan_approve(
 
 
 @router.post("/plan/sessions/{session_id}/reject")
+@guarded_by(PlanAccessChecker, require_project_role, authorize_plan_session)
 async def proxy_plan_reject(
     session_id: str,
     request: FastAPIRequest,
@@ -958,6 +989,9 @@ async def proxy_plan_reject(
 
 
 @router.post("/plan/sessions/{session_id}/emit-contract")
+@guarded_by(
+    PlanAccessChecker, require_project_role, require_repo_project_role, authorize_plan_session
+)
 async def proxy_plan_emit_contract(
     session_id: str,
     request: FastAPIRequest,

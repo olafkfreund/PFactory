@@ -30,6 +30,7 @@ from server.auth import (
 from server.database.engine import get_db
 from server.pty.access import project_id_for_path
 from server.routes.project_authz import (
+    guarded_by,
     is_deployment_admin,
     require_plan_access,
     require_project_role,
@@ -155,6 +156,7 @@ class DiscoveredProject(BaseModel):
 
 
 @router.get("/discover", dependencies=[Depends(require_plan_access("member"))])
+@guarded_by(visible_project_ids)
 async def discover_projects(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -256,6 +258,7 @@ async def discover_projects(
 
 
 @router.get("/list")
+@guarded_by(require_project_role, visible_project_ids)
 async def list_directory_direct(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -323,6 +326,7 @@ async def list_directory_direct(
 
 
 @router.get("/read")
+@guarded_by(require_project_role)
 async def read_file_direct(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -456,6 +460,7 @@ async def _resolve_serve_principal(request: Request, token: str) -> dict[str, An
 
 
 @router.get("/serve")
+@guarded_by(require_project_role)
 async def serve_project_file(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],

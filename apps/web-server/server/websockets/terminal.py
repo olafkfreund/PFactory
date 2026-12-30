@@ -20,6 +20,7 @@ from server.auth import (
 from server.pty.access import may_use
 from server.pty.manager import get_pty_manager
 from server.pty.session import PTYSession, create_pty_reader
+from server.routes.project_authz import guarded_by
 
 router = APIRouter()
 _RECHECK_SECONDS = 5.0
@@ -48,6 +49,7 @@ async def _watch(
 
 
 @router.websocket("/ws/terminal/{terminal_id}")
+@guarded_by(may_use)
 async def terminal_websocket(websocket: WebSocket, terminal_id: str):
     """WebSocket endpoint for terminal I/O.
 
