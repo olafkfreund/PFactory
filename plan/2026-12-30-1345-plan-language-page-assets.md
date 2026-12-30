@@ -67,4 +67,9 @@ None yet.
 
 ## Evidence
 
+- 1: `pytest` on every test file that uses the detection → 341 passed
+- 1 red: `pytest tests/test_recon_change_mode.py` with the new cases and the old code → 5 failed, 113 passed
+- O1: tests/test_recon_change_mode.py
+- O2: tests/test_recon_change_mode.py
+
 ## Review triage

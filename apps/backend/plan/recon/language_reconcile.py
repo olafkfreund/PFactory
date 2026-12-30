@@ -256,6 +256,18 @@ _TOOL_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 _SHARED_TOOL_PATTERN = re.compile("|".join(boundary(n) for n in _SHARED_TOOLS), re.I)
 
 
+# "HTML, CSS and JavaScript" describes a page, not the language of the plan: a Python
+# service with such a page was planned with JavaScript tests.
+_PAGE_TECH = r"(?:html5?|css3?)"
+_PAGE_SCRIPT = r"(?:javascript|typescript)"
+_LIST_SEP = r"(?:\s*[,/+&]\s*(?:and\s+)?|\s+and\s+)(?:(?:plain|vanilla)\s+)?"
+_PAGE_ASSETS = re.compile(
+    rf"\b{_PAGE_TECH}{_LIST_SEP}(?P<after>{_PAGE_SCRIPT})\b"
+    rf"|\b(?P<before>{_PAGE_SCRIPT}){_LIST_SEP}{_PAGE_TECH}\b",
+    re.I,
+)
+
+
 def detect_spec_language_signal(plan: NormalizedPlan) -> tuple[str | None, str | None]:
     """Return ``(language, matched token)``, or ``(None, None)`` if unstated.
 
@@ -284,6 +296,9 @@ def detect_spec_language_signal(plan: NormalizedPlan) -> tuple[str | None, str |
         ]
     )
 
+    page_assets = _PAGE_ASSETS.search(text)
+    text = _PAGE_ASSETS.sub(" ", text)
+
     for lang, pattern in _NAME_PATTERNS:
         match = pattern.search(text)
         if match:
@@ -305,6 +320,11 @@ def detect_spec_language_signal(plan: NormalizedPlan) -> tuple[str | None, str |
     # quietly. Deliberately None, not a fall-through accident.
     if _SHARED_TOOL_PATTERN.search(text):
         return None, None
+
+    # Nothing else is named, so the page is the plan.
+    if page_assets:
+        script = (page_assets["after"] or page_assets["before"]).lower()
+        return script, script
 
     return None, None
 

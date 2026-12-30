@@ -280,6 +280,15 @@ _STRENGTH_CASES: list[tuple[str, str | None]] = [
     ("Run the flask app under gunicorn.", "python"),
     ("Add a maven profile for the release.", "java"),
     ("The django settings module needs splitting.", "python"),
+    # the scripts of a page do not decide the language of the service behind it
+    ("Python 3.12 and FastAPI. The page is plain HTML, CSS and JavaScript.", "python"),
+    ("The page is JavaScript, HTML and CSS, served by a FastAPI app.", "python"),
+    ("A Ruby app; its page uses HTML/CSS/TypeScript.", "ruby"),
+    ("A C# service with HTML, CSS, and vanilla JavaScript.", "csharp"),
+    ("A static page in HTML, CSS and JavaScript.", "javascript"),
+    ("A Node.js service with a page in HTML, CSS and JavaScript.", "javascript"),
+    ("JavaScript backend, Python scripts, HTML and CSS page.", "javascript"),
+    ("An Android app that shows HTML, CSS and JavaScript.", None),
 ]
 
 
