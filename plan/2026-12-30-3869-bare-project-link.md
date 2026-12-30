@@ -176,4 +176,4 @@ unchanged, so the old code picks it up again.
 - codex-plan r1 F8 [minor] test claims hold; AIFactory needs no change => no change; vitest, typecheck and a browser were not run in review
 - F2, F3, F4 and F7 concern TFactory and are recorded in its plan
 - codex-diff r1: 1 finding
-- codex-diff r1 F1 [major] ids made from repo names can share eight characters, so the suffixed link of a removed project opened another project => fixed (this change)
+- codex-diff r1 F1 [major] ids made from repo names can share eight characters, so the suffixed link of a removed project opened another project => fixed (51ed3fc7)
