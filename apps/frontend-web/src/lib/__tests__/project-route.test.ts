@@ -63,7 +63,7 @@ describe('findProjectByRef collision aliases', () => {
     const b = proj('bbbbbbbb-2', 'Demo', '2026-02-01');
     expect(findProjectByRef([a, b], 'demo-bbbbbbbb')?.id).toBe(b.id);
     expect(findProjectByRef([b], 'demo-bbbbbbbb')?.id).toBe(b.id);
-    expect(findProjectByRef([b], 'demo')).toBeUndefined();
+    expect(findProjectByRef([b], 'demo')?.id).toBe(b.id);
   });
   it('always accepts a project id even when it collides with a name', () => {
     const a = proj('id-a', 'Alpha', '2026-01-01');
@@ -71,6 +71,32 @@ describe('findProjectByRef collision aliases', () => {
     const c = proj('id-c', 'Other', '2026-01-03', 'beta');
     expect(findProjectByRef([a, b], 'alpha')?.id).toBe(b.id);
     expect(findProjectByRef([b, c], 'beta')).toBeUndefined();
+  });
+});
+
+// #3869: an old browser and a new one open the same project for the same address.
+describe('the current list wins over browser memory (#3869)', () => {
+  const a = proj('aaaaaaaa-1', 'Demo', '2026-01-01');
+  const b = proj('bbbbbbbb-2', 'Demo', '2026-02-01');
+  it.each([['removed twin', [a]], ['old collision', [a, b]]])('%s', (_label, before) => {
+    projectSlugs(before);
+    expect(findProjectByRef([b], 'demo')?.id).toBe(b.id);
+    expect(projectSlugs([b]).get(b.id)).toBe('demo');
+  });
+  it('opens a collision link in a new browser after the twin is removed', () => {
+    expect(findProjectByRef([b], 'demo-bbbbbbbb')?.id).toBe(b.id);
+  });
+  it('never passes a suffixed link on to a project whose id starts the same', () => {
+    const one = proj('gitlab-group-one-api', 'api', '2026-01-01');
+    const two = proj('gitlab-group-two-api', 'api', '2026-02-01');
+    const before = projectSlugs([one, two]);
+    expect(findProjectByRef([two], before.get(one.id) ?? '')).toBeUndefined();
+    expect(findProjectByRef([two], before.get(two.id) ?? '')?.id).toBe(two.id);
+    expect(findProjectByRef([two], 'api-gitlab-g')?.id).toBe(two.id);
+  });
+  it('does not guess when two projects are named like the link', () => {
+    const named = [proj('c1', 'Demo bbbbbbbb', '2026-01-01'), proj('c2', 'Demo bbbbbbbb', '2026-01-01')];
+    expect(findProjectByRef([b, ...named], 'demo-bbbbbbbb')).toBeUndefined();
   });
 });
 
