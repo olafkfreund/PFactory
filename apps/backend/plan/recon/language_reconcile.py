@@ -84,7 +84,8 @@ _LANG_NOUN = (
 # proper noun, acronym or version -- it must carry an uppercase letter or a digit.
 # A shape allowlist, not a word denylist: "and", "live" and "reliable" walked
 # through the denylist, and English cannot be enumerated.
-_QUALIFIER = r"(?:\s+[\w.+#-]*[A-Z0-9][\w.+#-]*){0,2}"
+# The lengths are bounded so one very long token cannot make the search slow.
+_QUALIFIER = r"(?:\s+[\w.+#-]{0,40}[A-Z0-9][\w.+#-]{0,40}){0,2}"
 # The ecosystem tokens (cargo, flask, django, maven) do not need the proper-noun
 # shape: they are not English words in their own right, so the following noun is
 # doing the work on its own. "Use cargo to build it." needs a lowercase "to" to be
@@ -257,15 +258,28 @@ _SHARED_TOOL_PATTERN = re.compile("|".join(boundary(n) for n in _SHARED_TOOLS), 
 
 
 # "HTML, CSS and JavaScript" describes a page, not the language of the plan: a Python
-# service with such a page was planned with JavaScript tests.
-_PAGE_TECH = r"(?:html5?|css3?)"
-_PAGE_SCRIPT = r"(?:javascript|typescript)"
-_LIST_SEP = r"(?:\s*[,/+&]\s*(?:and\s+)?|\s+and\s+)(?:(?:plain|vanilla)\s+)?"
-_PAGE_ASSETS = re.compile(
-    rf"\b{_PAGE_TECH}{_LIST_SEP}(?P<after>{_PAGE_SCRIPT})\b"
-    rf"|\b(?P<before>{_PAGE_SCRIPT}){_LIST_SEP}{_PAGE_TECH}\b",
-    re.I,
-)
+# service with such a page was planned with JavaScript tests. Only a list that names
+# both HTML and CSS counts; "JavaScript, and HTML is not supported" is no page.
+_PAGE_ITEM = r"`?\b(?:html5?|css3?|javascript|typescript)\b`?"
+_PAGE_SEP = r"(?:\s*[,/+&]\s*(?:and\s+)?|\s+and\s+)(?:(?:plain|vanilla)\s+)?"
+_PAGE_LIST = re.compile(rf"{_PAGE_ITEM}(?:{_PAGE_SEP}{_PAGE_ITEM}){{2,}}", re.I)
+
+
+def _split_page_scripts(text: str) -> tuple[str, str | None]:
+    """Return ``text`` without its page lists, and the first script they name."""
+    scripts: list[str] = []
+
+    def drop(match: re.Match[str]) -> str:
+        items = match.group(0).lower()
+        found = re.findall(r"javascript|typescript", items)
+        if not found or "html" not in items or "css" not in items:
+            return match.group(0)
+        scripts.extend(found)
+        # Not a space: "with <list> Go buttons" must not become "with Go".
+        return " ; "
+
+    text = _PAGE_LIST.sub(drop, text)
+    return text, scripts[0] if scripts else None
 
 
 def detect_spec_language_signal(plan: NormalizedPlan) -> tuple[str | None, str | None]:
@@ -296,8 +310,7 @@ def detect_spec_language_signal(plan: NormalizedPlan) -> tuple[str | None, str |
         ]
     )
 
-    page_assets = _PAGE_ASSETS.search(text)
-    text = _PAGE_ASSETS.sub(" ", text)
+    text, page_script = _split_page_scripts(text)
 
     for lang, pattern in _NAME_PATTERNS:
         match = pattern.search(text)
@@ -322,9 +335,8 @@ def detect_spec_language_signal(plan: NormalizedPlan) -> tuple[str | None, str |
         return None, None
 
     # Nothing else is named, so the page is the plan.
-    if page_assets:
-        script = (page_assets["after"] or page_assets["before"]).lower()
-        return script, script
+    if page_script:
+        return page_script, page_script
 
     return None, None
 

@@ -72,9 +72,17 @@ None yet.
 
 ## Evidence
 
-- 1: `pytest` on every test file that uses the detection → 341 passed
+- 1: `pytest` on every test file that uses the detection → 346 passed
 - 1 red: `pytest tests/test_recon_change_mode.py` with the new cases and the old code → 5 failed, 113 passed
+- 1 red: the same file with the review's cases and the reviewed code → 4 failed, 119 passed
 - O1: tests/test_recon_change_mode.py
 - O2: tests/test_recon_change_mode.py
 
 ## Review triage
+
+- codex r1: 5 findings
+- codex r1 F1 "JavaScript, and HTML is not supported" is read as a page list => fixed (tests/test_recon_change_mode.py)
+- codex r1 F2 names in backticks are not read as a page list => fixed (tests/test_recon_change_mode.py)
+- codex r1 F3 a second script in the list still decides the language => fixed (tests/test_recon_change_mode.py)
+- codex r1 F4 removing the list can join the words around it => fixed (tests/test_recon_change_mode.py)
+- codex r1 F5 a very long word makes the weak rule slow, also before this change => fixed (tests/test_recon_change_mode.py)

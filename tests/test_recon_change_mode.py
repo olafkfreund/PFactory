@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -289,6 +290,11 @@ _STRENGTH_CASES: list[tuple[str, str | None]] = [
     ("A Node.js service with a page in HTML, CSS and JavaScript.", "javascript"),
     ("JavaScript backend, Python scripts, HTML and CSS page.", "javascript"),
     ("An Android app that shows HTML, CSS and JavaScript.", None),
+    ("A Python service with a page in `HTML`, `CSS` and `JavaScript`.", "python"),
+    ("A FastAPI app with an HTML, CSS, JavaScript and TypeScript page.", "python"),
+    # ...but a sentence that only stands next to HTML is no page list
+    ("A Python client calls a service in JavaScript, and HTML is not supported.", "javascript"),
+    ("Render the page with HTML, CSS and JavaScript Go buttons.", "javascript"),
 ]
 
 
@@ -400,3 +406,10 @@ def test_the_derived_signal_union_still_canonicalises_every_token() -> None:
                 f"{needle!r} is a {language} signal but _CANON maps it to "
                 f"{migration_classifier._CANON.get(needle)!r}"
             )
+
+
+def test_a_very_long_token_does_not_slow_the_detection():
+    plan = _plan(desc="Swift " + "A" * 20_000)
+    start = time.perf_counter()
+    assert detect_spec_language(plan) is None
+    assert time.perf_counter() - start < 2
