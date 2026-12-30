@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.11.1 - 2026-12-30
+
 ### Bug Fixes
 
 - The route authorization test reads a guard registry and fails a new route that has no guard and no stated
