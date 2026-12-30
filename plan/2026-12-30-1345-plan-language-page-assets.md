@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1345
 tiers:
   1: "standard - one new rule in the language detection, with regression tests"
