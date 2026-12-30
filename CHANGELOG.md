@@ -6,6 +6,7 @@
 
 - The route authorization test reads a guard registry and fails a new route that has no guard and no stated
   reason. Who may do what does not change (#1251).
+- A project link such as `/p/demo` opens the same project in every browser, also after a project with the same name was removed (Factory#3869).
 - The plan review reads "it stores no personal data" and "no personal data is stored" as what they say.
   They raised a privacy alarm that blocked the plan (#1337).
 
