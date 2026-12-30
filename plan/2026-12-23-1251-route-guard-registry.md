@@ -277,7 +277,7 @@ Run on 2026-12-30 against dev at ca87b6af, with a temporary HOME.
 - codex-plan r1 F7 the plan named a local patch path => fixed (`plan/2026-12-23-1251-route-guard-registry.md`)
 - codex-plan r1 F8 line numbers, declarations and route counts hold => rejected: confirmation only, no change asked
 - codex-diff r1: 4 findings
-- codex-diff r1 F1 [blocker] a guard call that is never awaited was credited => fixed (this change)
-- codex-diff r1 F2 a guard called through its module on an exempt route was not seen => fixed (this change)
-- codex-diff r1 F3 an unguarded handler was hidden by a guarded one with the same method and path => fixed (this change)
-- codex-diff r1 F4 the `POST /api/tasks` refusal test did not tell the body guard from the handler's own check => fixed (this change)
+- codex-diff r1 F1 [blocker] a guard call that is never awaited was credited => fixed (65f8d875)
+- codex-diff r1 F2 a guard called through its module on an exempt route was not seen => fixed (65f8d875)
+- codex-diff r1 F3 an unguarded handler was hidden by a guarded one with the same method and path => fixed (65f8d875)
+- codex-diff r1 F4 the `POST /api/tasks` refusal test did not tell the body guard from the handler's own check => fixed (65f8d875)
