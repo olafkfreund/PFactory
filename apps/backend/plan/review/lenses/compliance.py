@@ -354,19 +354,22 @@ def scan_text(plan: NormalizedPlan) -> str:
 _SIGNAL_RES = (_PERSONAL_RE, _LOCATION_RE, _PROFILING_RE, _CONTACT_RE, _STORE_RE)
 # A statement that a thing is out of scope, or that the app has none, is no signal
 # for it (#1331). Each pattern takes the statement's own words out of a sentence.
+# After "and" (and, where no list is expected, a comma) a new statement may start:
+# "collects no photos and matches users", "no consent needed, user photos are stored".
 _NOT_HERE_RES = (
     re.compile(r"(?i)\s(?:is|are) (?:all |explicitly )?(?:out[ -]of|not in) scope$"),
     re.compile(r"(?i)^(?:out[ -]of|not in) scope ?:"),
     re.compile(
         r"(?i)^(?:there (?:is|are)|(?:it|the (?:app|application|system|service|tool|site)) has)"
-        r" no\s"
+        r" no\s(?!.*\band\b)"
     ),
     re.compile(
         r"(?i)^(?:it|we|the (?:app|application|system|service|tool|site))"
         r" (?:stores?|keeps?|collects?|holds?|handles?|process(?:es)?|saves?|records?) no\s"
+        r"(?!.*(?:,|\band\b))"
     ),
     re.compile(
-        r"(?i)^no (?P<names>.+) (?:is|are)"
+        r"(?i)^no (?!.*(?:,|\band\b))(?P<names>.+) (?:is|are)"
         r" (?:stored|kept|collected|held|handled|processed|saved|recorded)$"
     ),
 )
