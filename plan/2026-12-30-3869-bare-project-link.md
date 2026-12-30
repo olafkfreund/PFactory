@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 3869
 tiers:
   1: "standard - local routing logic: which project a link opens, with tests that fail first"
