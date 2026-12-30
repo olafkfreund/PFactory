@@ -24,19 +24,24 @@ before Python. The testing task then names `.test.js` files, and the coder gets 
 ## Proposed outcome
 
 - **O1.** A plan that names another language or framework, and names JavaScript or
-  TypeScript only together with HTML or CSS, gets that other language.
+  TypeScript only in a list with both HTML and CSS, gets that other language.
 - **O2.** A plan that names nothing else keeps JavaScript or TypeScript.
 
 ## Design
 
 `detect_spec_language_signal` first reads the text without lists such as "HTML, CSS and
 JavaScript". When that names no language, the script language of the list is the answer.
+The list must name both HTML and CSS, so "JavaScript, and HTML is not supported" is not one.
 A tool that several languages share still gives no answer, as today.
 
 Rejected: a new order of the list (it only moves the problem to other pairs); counting
 mentions (a page can be described at length).
 
-Risk: a plan that names a JavaScript backend only inside such a list, beside another
+The length of a word after a weak language name is bounded, so a very long word cannot
+make the detection slow.
+
+Risk: a page described with only HTML and JavaScript still counts as JavaScript, as
+today. A plan that names a JavaScript backend only inside such a list, beside another
 language, now gets the other language. An author can say "Node.js".
 
 ## Done when
