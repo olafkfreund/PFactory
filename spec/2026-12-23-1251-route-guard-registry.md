@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1251
 intent: intent/2026-12-23-1251-route-guard-registry.md
 ---
