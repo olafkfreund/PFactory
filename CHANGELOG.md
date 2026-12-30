@@ -5,6 +5,12 @@
 ### Bug Fixes
 
 - A project link such as `/p/demo` opens the same project in every browser, also after a project with the same name was removed (Factory#3869).
+- The plan review reads "it stores no personal data" and "no personal data is stored" as what they say.
+  They raised a privacy alarm that blocked the plan (#1337).
+
+### Security
+
+- The image carries `tar` 8.1.5 inside npm instead of 8.0.2 (CVE-2026-162048, CVE-2026-162092).
 
 ## 0.11.0 - 2026-12-29
 
