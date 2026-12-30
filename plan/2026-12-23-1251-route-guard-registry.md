@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1251
 spec: spec/2026-12-23-1251-route-guard-registry.md
 tiers:
