@@ -72,8 +72,8 @@ USER root
 # libstdc++/libgcc_s/libatomic (all in the base); libuv/OpenSSL/ICU are bundled.
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
 # npm's bundled tar 7.5.22 carries 19 HIGH CVEs (CVE-2026-140230..140252), and
-# 8.1.5 two more (CVE-2026-162048, CVE-2026-162092). No npm release bundles tar 8. Same fix as AIFactory#2290 and
-# TFactory#1738: patch in the copying layer so the original tar is absent from
+# 8.0.2 two more (CVE-2026-162048, CVE-2026-162092). No npm release bundles 8.1.5.
+# Same fix as AIFactory#2290 and TFactory#1738: patch in the copying layer so the original tar is absent from
 # runtime layers. The helper asserts the npm version and each patched file's hash.
 COPY docker/npm-tar-compat.cjs /tmp/npm-tar-compat.cjs
 RUN --mount=type=bind,from=node-runtime,source=/usr/local/lib/node_modules/npm,target=/tmp/npm-original \
