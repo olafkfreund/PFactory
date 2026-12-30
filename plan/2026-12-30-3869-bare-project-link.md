@@ -151,9 +151,21 @@ unchanged, so the old code picks it up again.
 
 ## Deviations
 
-None yet.
+- The hoisted dependencies live in the main clone's root `node_modules`, not in `apps/frontend-web/node_modules` (caches only), so the root directory was linked for the run and the link removed afterwards. Vitest was run through that binary; the command is otherwise the plan's.
+- After the diff review, new suffixed links hold eight characters of the id only when the id starts like a uuid, else the whole id. Ids made from a repo name (`gitlab-group-one-api`) share their first eight characters, so the link of a removed project opened another one. Existing eight-character links still open when exactly one listed project matches. For repo-named ids that match can still be a different project than the one the old link was made for, if that one was removed; such links are no longer made.
 
 ## Evidence
+
+- 1: `../../node_modules/.bin/vitest run src/lib/__tests__/project-route.test.ts` → 15 passed (15)
+- 1: `npm run typecheck` → exit 0
+- 1 red: `../../node_modules/.bin/vitest run src/lib/__tests__/project-route.test.ts` → 4 failed, 11 passed: `removed twin`, `old collision`, the new-browser collision test and the changed suffixed-slug test
+- 2: `git diff --stat` → `CHANGELOG.md` 4 lines added, entry under `## Unreleased` / `### Bug Fixes`
+- O1: `../../node_modules/.bin/vitest run src/lib/__tests__/project-route.test.ts` → `removed twin` and `old collision` pass
+- O1 red: `../../node_modules/.bin/vitest run src/lib/__tests__/project-route.test.ts` → both fail
+- O2: `../../node_modules/.bin/vitest run src/lib/__tests__/project-route.test.ts` → `opens a collision link in a new browser after the twin is removed` passes
+- O2 red: `../../node_modules/.bin/vitest run src/lib/__tests__/project-route.test.ts` → fails, `expected undefined to be 'bbbbbbbb-2'`
+- 1 (after review): `../../node_modules/.bin/vitest run src/lib/__tests__/project-route.test.ts` → 16 passed (16); `npm run typecheck` → exit 0; `eslint` on both files → 0 errors
+- 1 red (after review): same vitest command before the id change → 1 failed: `never passes a suffixed link on to a project whose id starts the same`
 
 ## Review triage
 
@@ -163,3 +175,5 @@ None yet.
 - codex-plan r1 F6 [minor] O1 too broad: an exact project id wins over a name => fixed (draft: O1 and O2 qualified)
 - codex-plan r1 F8 [minor] test claims hold; AIFactory needs no change => no change; vitest, typecheck and a browser were not run in review
 - F2, F3, F4 and F7 concern TFactory and are recorded in its plan
+- codex-diff r1: 1 finding
+- codex-diff r1 F1 [major] ids made from repo names can share eight characters, so the suffixed link of a removed project opened another project => fixed (this change)
