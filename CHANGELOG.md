@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.11.2 - 2026-12-30
+
 ### Bug Fixes
 
 - A Python service with a page in plain HTML, CSS and JavaScript is planned as a Python project. Its test task
