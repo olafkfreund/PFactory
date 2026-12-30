@@ -25,9 +25,11 @@ from server.error_ref import error_message
 from server.pty.access import project_id_for_path
 from server.routes.organizations import ROLE_LEVELS
 from server.routes.project_authz import (
+    PlanAccessChecker,
     _member_roles,
     canonical_repo_ref,
     creator_org,
+    guarded_by,
     is_deployment_admin,
     is_service_principal,
     require_plan_access,
@@ -437,6 +439,7 @@ async def _resolve_git_credential(cred_id: str) -> tuple[str, str] | None:
 
 
 @router.get("")
+@guarded_by(visible_project_ids)
 async def list_projects(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -493,6 +496,7 @@ async def require_admin_for_local_source(
 
 
 @router.post("/scan", dependencies=[Depends(require_plan_access("member"))])
+@guarded_by(visible_project_ids)
 async def scan_for_projects(
     request: ScanProjectsRequest,
     http_request: Request,
@@ -641,6 +645,7 @@ async def scan_for_projects(
     status_code=status.HTTP_201_CREATED,
     dependencies=[Depends(require_plan_access("member"))],
 )
+@guarded_by(PlanAccessChecker)
 async def add_project(
     project: ProjectCreate,
     request: Request,

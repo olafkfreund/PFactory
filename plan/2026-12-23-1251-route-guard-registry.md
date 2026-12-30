@@ -231,9 +231,39 @@ Revert the merge commit. No data, schema or behaviour change.
 
 ## Deviations
 
-None yet.
+- Step 2: the refusal tests also check the reply text "Requires member role on project". Two of the
+  handlers answer 403 again further down, so the status alone does not prove that the guard ran.
+- Step 2: the call walk does not see a guard called only inside a nested function (a comment in the
+  test says so). No handler does this today; a probe that also read nested functions gave the same
+  result.
+- Step 2, after the diff review: the call walk also follows `module.guard(...)`, does not count a
+  coroutine that nothing awaits, and looks for unguarded handlers per route, not per method and path.
+- Manager, from the review of the same change in TFactory (#1875): `dependency_guard_params` credits the exact registered class, not a subclass that may override the check, and the walk names every mount and plain route it cannot look into.
 
 ## Evidence
+
+Run on 2026-12-30 against dev at ca87b6af, with a temporary HOME.
+
+- 1 red: `pytest apps/web-server/tests/test_project_authz_routes.py -o pythonpath=apps/backend` → 1 failed (`test_guarded_by_rejects_unregistered_guards`: `AttributeError`, no `guarded_by`), 26 passed
+- 1: `pytest apps/web-server/tests/test_project_authz_routes.py -o pythonpath=apps/backend` → 27 passed (registry and declarations in place, old route rules still used)
+- 2 red: the new detection test with the old rule as `_route_is_guarded` → `Credited without a guard for the route: ['/tasks/{task_id}']`
+- 2: `pytest apps/web-server/tests/test_project_authz_routes.py -o pythonpath=apps/backend` → 30 passed
+- 3 red: `grep -n '#1251' CHANGELOG.md` → no line (the changelog of ca87b6af has no such entry)
+- 3: `grep -n '#1251' CHANGELOG.md` → one line
+- O1: the walk test with one declaration removed (`trigger_gdpr_erasure`, then plan meta `adapters`) → fails, names the route
+- O2: `test_route_guard_detection_needs_a_guard_for_the_route` → passed; `adapters` declared with a guard it never calls → the walk fails with "A declared guard is never run"
+- O3: the walk test's list checks → passed (100 exempt routes under 14 reasons); `attach` without its declaration → the walk fails with "Handlers run a guard they do not declare"
+- O4: a syntax-tree comparison of the 21 changed server files with ca87b6af, leaving out imports, the registry and its decorators → all the same
+- O4: the three refusal tests → passed; with the plan guard taken off `POST /api/projects`, then off `POST /api/mcp-stdio/projects`, that route's refusal test fails
+- lint: `ruff check` and `mypy --strict` counts per changed file, called as `scripts/ratchet_lint.py` does, before and after → no file gained one; `ruff format --check` → 22 files already formatted
+- 2 red, after the diff review: the detection test with a never-awaited and a `module.guard(...)` handler → failed (`assert not ['PlanAccessChecker', 'require_project_role']`)
+- 2, after the diff review: `pytest apps/web-server/tests/test_project_authz_routes.py -o pythonpath=apps/backend` → 30 passed
+- O1: an unguarded second handler for `GET /api/projects` → the walk fails, names the route
+- O2: `await` removed from `access.connect()` in `task_logs_websocket` → the walk fails with "A declared guard is never run"
+- O4: the body guard taken off `POST /api/tasks` → its refusal test and the walk fail
+- not run here: the full web-server test suite (CI runs it on the PR)
+- after the manager's two additions, red: the test file with the old `project_authz.py` → 1 failed: a subclass that checks nothing was credited
+- after them: the test file → all passed
 
 ## Review triage
 
@@ -246,3 +276,8 @@ None yet.
 - codex-plan r1 F6 the walk dropped HEAD and OPTIONS => fixed (`plan/2026-12-23-1251-route-guard-registry.md`)
 - codex-plan r1 F7 the plan named a local patch path => fixed (`plan/2026-12-23-1251-route-guard-registry.md`)
 - codex-plan r1 F8 line numbers, declarations and route counts hold => rejected: confirmation only, no change asked
+- codex-diff r1: 4 findings
+- codex-diff r1 F1 [blocker] a guard call that is never awaited was credited => fixed (this change)
+- codex-diff r1 F2 a guard called through its module on an exempt route was not seen => fixed (this change)
+- codex-diff r1 F3 an unguarded handler was hidden by a guarded one with the same method and path => fixed (this change)
+- codex-diff r1 F4 the `POST /api/tasks` refusal test did not tell the body guard from the handler's own check => fixed (this change)

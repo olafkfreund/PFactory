@@ -28,6 +28,8 @@ from server.pty.access import (
 from server.pty.manager import DuplicateSessionError, get_pty_manager
 from server.pty.session import PTYSession
 from server.routes.project_authz import (
+    authorize_project_for_user,
+    guarded_by,
     is_service_principal,
     require_deployment_admin,
     require_project_role,
@@ -205,6 +207,7 @@ async def _visible(http_request: Request) -> list[PTYSession]:
 
 
 @router.get("", response_model=TerminalListResponse)
+@guarded_by(may_use)
 async def list_terminals(http_request: Request):
     """List the caller's active terminal sessions."""
     settings = get_settings()
@@ -219,6 +222,7 @@ async def list_terminals(http_request: Request):
 
 
 @router.post("", response_model=TerminalInfo, status_code=status.HTTP_201_CREATED)
+@guarded_by(authorize_project_for_user, may_use)
 async def create_terminal(request: CreateTerminalRequest, http_request: Request):
     """Create a new terminal session.
 
@@ -321,6 +325,7 @@ async def get_session_dates(project: str | None = None):
 
 
 @router.get("/sessions")
+@guarded_by(may_use)
 async def get_sessions(http_request: Request, project: str | None = None):
     """Get the caller's terminal sessions, for a project when given."""
     sessions = await _visible(http_request)
@@ -339,6 +344,7 @@ async def cleanup_terminals():
 
 
 @router.post("/restore")
+@guarded_by(require_project_role, may_use)
 async def restore_session(session: dict, http_request: Request):
     """Restore a terminal session."""
     owned = await _owned(str(session.get("id", "")), http_request)
@@ -347,6 +353,7 @@ async def restore_session(session: dict, http_request: Request):
 
 
 @router.post("/restore-date")
+@guarded_by(require_project_role)
 async def restore_sessions_from_date(request: dict, http_request: Request):
     """Restore terminal sessions from a date."""
     project_id = project_id_for_path(request.get("project"))
@@ -355,6 +362,7 @@ async def restore_sessions_from_date(request: dict, http_request: Request):
 
 
 @router.delete("/sessions")
+@guarded_by(authorize_project_for_user)
 async def clear_terminal_sessions(http_request: Request, project: str | None = None):
     """Clear terminal session history.
 
@@ -466,6 +474,7 @@ async def generate_terminal_name(request: dict):
 
 
 @router.get("/worktrees")
+@guarded_by(authorize_project_for_user)
 async def list_terminal_worktrees(http_request: Request, project: str = Query(...)):
     """List all terminal worktrees for a project.
 
@@ -486,6 +495,7 @@ async def list_terminal_worktrees(http_request: Request, project: str = Query(..
 
 
 @router.post("/worktrees", response_model=TerminalWorktreeResult)
+@guarded_by(authorize_project_for_user)
 async def create_terminal_worktree(request: CreateTerminalWorktreeRequest, http_request: Request):
     """Create a new terminal worktree.
 
@@ -526,6 +536,7 @@ async def create_terminal_worktree(request: CreateTerminalWorktreeRequest, http_
 
 
 @router.delete("/worktrees/{name}")
+@guarded_by(authorize_project_for_user)
 async def remove_terminal_worktree(
     name: str,
     http_request: Request,
@@ -585,6 +596,7 @@ async def get_sessions_for_date(date: str, project: str | None = None):
 
 
 @router.get("/{terminal_id}", response_model=TerminalInfo)
+@guarded_by(may_use)
 async def get_terminal(terminal_id: str, http_request: Request):
     """Get information about a specific terminal."""
     session = await _owned(terminal_id, http_request)
@@ -592,6 +604,7 @@ async def get_terminal(terminal_id: str, http_request: Request):
 
 
 @router.delete("/{terminal_id}", status_code=status.HTTP_204_NO_CONTENT)
+@guarded_by(may_use)
 async def close_terminal(terminal_id: str, http_request: Request):
     """Close a terminal session."""
     session = await _owned(terminal_id, http_request)
@@ -604,6 +617,7 @@ async def close_terminal(terminal_id: str, http_request: Request):
 
 
 @router.post("/{terminal_id}/resize")
+@guarded_by(may_use)
 async def resize_terminal(terminal_id: str, request: ResizeTerminalRequest, http_request: Request):
     """Resize a terminal.
 
@@ -616,6 +630,7 @@ async def resize_terminal(terminal_id: str, request: ResizeTerminalRequest, http
 
 
 @router.post("/{terminal_id}/buffer")
+@guarded_by(may_use)
 async def save_terminal_buffer(terminal_id: str, request: dict, http_request: Request):
     """Save terminal buffer to session file.
 
@@ -727,6 +742,7 @@ async def save_terminal_buffer(terminal_id: str, request: dict, http_request: Re
 
 
 @router.get("/{terminal_id}/alive")
+@guarded_by(may_use)
 async def check_terminal_alive(terminal_id: str, http_request: Request):
     """Check if terminal PTY is alive."""
     session = get_pty_manager().get_session(terminal_id)
@@ -736,6 +752,7 @@ async def check_terminal_alive(terminal_id: str, http_request: Request):
 
 
 @router.post("/{terminal_id}/invoke-claude")
+@guarded_by(require_project_role, may_use)
 async def invoke_claude_in_terminal(terminal_id: str, http_request: Request, request: dict = None):
     """Invoke Claude CLI in terminal."""
     owned = await _owned(terminal_id, http_request)
@@ -744,6 +761,7 @@ async def invoke_claude_in_terminal(terminal_id: str, http_request: Request, req
 
 
 @router.post("/{terminal_id}/resume-claude")
+@guarded_by(require_project_role, may_use)
 async def resume_claude_in_terminal(terminal_id: str, http_request: Request, request: dict = None):
     """Resume Claude session in terminal."""
     owned = await _owned(terminal_id, http_request)

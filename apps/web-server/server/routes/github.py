@@ -26,6 +26,7 @@ from server.database.engine import get_db
 from server.error_ref import error_message
 from server.routes.organizations import ROLE_LEVELS
 from server.routes.project_authz import (
+    guarded_by,
     is_service_principal,
     require_camel_project_access,
     require_deployment_admin,
@@ -436,6 +437,7 @@ async def get_copilot_dispatch_config():
 
 
 @router.post("/copilot/dispatch")
+@guarded_by(require_repo_project_role)
 async def dispatch_to_copilot(
     request: CopilotDispatchRequest,
     http_request: Request,
@@ -477,6 +479,7 @@ async def dispatch_to_copilot(
 
 
 @router.get("/copilot/pr")
+@guarded_by(require_repo_project_role)
 async def find_copilot_pr(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -519,6 +522,7 @@ def _render_plan_review_comment(repo: str, pr_number: int, session) -> str:
 
 
 @router.post("/prs/{pr_number}/plan-review")
+@guarded_by(require_repo_project_role)
 async def plan_review_pr(
     pr_number: int,
     request: PlanReviewPRRequest,
@@ -766,6 +770,7 @@ async def check_github_auth():
 
 
 @router.get("/auto-detect", dependencies=[Depends(require_deployment_admin)])
+@guarded_by(require_project_role)
 async def auto_detect_github(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -1026,6 +1031,7 @@ async def get_github_token():
 
 
 @router.post("/persist-token", dependencies=[Depends(require_deployment_admin)])
+@guarded_by(require_project_role)
 async def persist_github_token(
     request: PersistTokenRequest,
     http_request: Request,
@@ -1087,6 +1093,7 @@ async def list_github_orgs():
 
 
 @router.get("/detect-repo")
+@guarded_by(require_path_project_role)
 async def detect_github_repo(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -1103,6 +1110,7 @@ async def detect_github_repo(
 
 
 @router.get("/branches")
+@guarded_by(require_repo_project_role)
 async def get_github_branches(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -1140,6 +1148,7 @@ async def create_github_repo(request: CreateRepoRequest):
 
 
 @router.post("/remote")
+@guarded_by(require_path_project_role)
 async def add_git_remote(
     request: AddRemoteRequest,
     http_request: Request,
@@ -2305,6 +2314,7 @@ async def create_github_release(projectId: str, request: CreateReleaseRequest):
 
 
 @router.get("/fork-info")
+@guarded_by(require_path_project_role)
 async def get_fork_info(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],

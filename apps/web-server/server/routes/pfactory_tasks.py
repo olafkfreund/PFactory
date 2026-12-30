@@ -43,7 +43,9 @@ from server.pty.access import project_id_for_path
 from server.routes.project_authz import (
     _AccessChecker,
     _project_decision,
+    guarded_by,
     is_service_principal,
+    project_guard_for,
     require_project_role,
     scope_role_ceiling,
     visible_project_ids,
@@ -134,6 +136,7 @@ def _find_spec_dir(root: Path, spec_id: str, visible: frozenset[str] | None = No
     return None
 
 
+@project_guard_for("spec_id")
 class SpecAccessChecker(_AccessChecker):
     """Authorize a spec write against its containing project."""
 
@@ -235,6 +238,7 @@ def _artefact_meta(spec_dir: Path) -> dict[str, dict]:
 
 
 @router.get("")
+@guarded_by(visible_project_ids)
 async def list_tasks(
     request: Request, db: Annotated[AsyncSession, Depends(get_db)]
 ) -> dict[str, Any]:
@@ -478,6 +482,7 @@ def tail_log_payload(spec_id: str, lines_per_file: int = DEFAULT_LOG_TAIL_LINES)
 
 
 @router.websocket("/{spec_id}/logs/stream")
+@guarded_by(require_project_role, visible_project_ids)
 async def websocket_logs(websocket: WebSocket, spec_id: str) -> None:
     """WebSocket log tail. Sends one ``tail_log_payload`` snapshot on
     connect; the frontend polls via reconnect for refreshes (live tail

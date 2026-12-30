@@ -16,7 +16,7 @@ from plan.enrich.sources import deployment_sources, known_sources
 from server.database.engine import get_db
 from server.routes import project_authz
 from server.routes.organizations import ROLE_LEVELS
-from server.routes.project_authz import require_project_role
+from server.routes.project_authz import guarded_by, require_project_role
 from server.services.plan_sources import resolve_disabled_sources
 
 _BACKEND_DIR = Path(__file__).resolve().parents[3] / "backend"
@@ -77,6 +77,7 @@ async def providers() -> dict:
 
 
 @router.get("/adapters")
+@guarded_by(require_project_role)
 async def adapters(
     request: Request, db: Annotated[AsyncSession, Depends(get_db)], project_id: str | None = None
 ) -> dict:

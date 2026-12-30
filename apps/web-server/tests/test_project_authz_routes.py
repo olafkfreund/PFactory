@@ -8,12 +8,15 @@ import dis
 import inspect
 import textwrap
 import threading
+from collections.abc import Iterator
+from functools import cache
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from fastapi import Depends, FastAPI, Request
+from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute, APIWebSocketRoute
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -24,10 +27,11 @@ from server.config import get_settings
 from server.database.engine import get_db
 from server.database.models import Base, Organization, OrgMember, User
 from server.main import create_app
-from server.mcp_remote import tools as mcp_remote_tools
+from server.mcp_remote import auth as mcp_remote_auth, tools as mcp_remote_tools
+from server.mcp_remote.auth import AuthenticatedKey
+from server.mcp_remote.server import router as mcp_remote_router
 from server.mcp_stdio import router as mcp_stdio_router
 from server.mcp_stdio.auth import MCP_READ_SCOPE, require_acw_scope
-from server.pty.access import may_use
 from server.rmux import bridge as rmux_bridge
 from server.routes import (
     files as files_routes,
@@ -39,270 +43,299 @@ from server.routes import (
     projects as projects_routes,
     tasks as tasks_routes,
 )
-from server.routes.pfactory_tasks import SpecAccessChecker
-from server.routes.project_authz import _AccessChecker, require_project_role
+from server.routes.project_authz import PlanAccessChecker, require_project_role
 from server.services import project_paths
-from server.websockets.events import _org_lookup_ok
 from server.websockets.task_access import AllTaskSocketAccess, TaskSocketAccess
 from tools import git_writer
 
-# Explicit allowlist of non-project-scoped (public, system, auth, org-admin,
-# user-settings, global diagnostics, or stateless parser) REST routes.
-# Any route added outside this set MUST wire a project authorization guard.
-PUBLIC_SYSTEM_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
-    {
-        ("GET", "/"),
+# Routes that need no guard, by the reason each is exempt. Read the handler before adding one.
+_NON_PROJECT_GROUPS: dict[str, tuple[tuple[str, str], ...]] = {
+    "public or pre-login: served without a session": (
         ("GET", "/.well-known/agent-skills/index.json"),
-        ("GET", "/metrics"),
-        ("GET", "/api/health"),
-        ("GET", "/api/ready"),
-        ("GET", "/api/drain"),
-        ("GET", "/api/capabilities"),
-        ("POST", "/mcp"),
-        # Auth & OIDC
-        ("POST", "/api/auth/register"),
         ("POST", "/api/auth/login"),
-        ("POST", "/api/auth/refresh"),
         ("POST", "/api/auth/logout"),
-        ("GET", "/api/auth/me"),
+        ("GET", "/api/auth/oidc/callback"),
         ("GET", "/api/auth/oidc/enabled"),
         ("GET", "/api/auth/oidc/login"),
-        ("GET", "/api/auth/oidc/callback"),
-        ("POST", "/api/auth/oidc/refresh"),
         ("POST", "/api/auth/oidc/logout"),
-        # Organizations, keys, audit, GDPR, notifications
-        ("POST", "/api/orgs"),
-        ("GET", "/api/orgs"),
-        ("GET", "/api/orgs/{org_id}"),
-        ("PUT", "/api/orgs/{org_id}"),
-        ("DELETE", "/api/orgs/{org_id}"),
-        ("POST", "/api/orgs/{org_id}/members/invite"),
-        ("GET", "/api/orgs/{org_id}/members"),
-        ("PUT", "/api/orgs/{org_id}/members/{user_id}"),
-        ("DELETE", "/api/orgs/{org_id}/members/{user_id}"),
-        ("GET", "/api/orgs/{org_id}/audit"),
-        ("GET", "/api/audit/export"),
-        ("POST", "/api/users/{user_id}/gdpr-erasure"),
-        ("POST", "/api/keys"),
-        ("GET", "/api/keys"),
-        ("DELETE", "/api/keys/{key_id}"),
-        ("GET", "/api/notifications"),
-        ("GET", "/api/notifications/unread-count"),
-        ("POST", "/api/notifications/{notification_id}/read"),
-        ("POST", "/api/notifications/read-all"),
-        # User / portal credentials & endpoints
-        ("POST", "/api/git-credentials"),
-        ("GET", "/api/git-credentials"),
-        ("DELETE", "/api/git-credentials/{cred_id}"),
-        ("POST", "/api/test-credentials"),
-        ("GET", "/api/test-credentials"),
-        ("DELETE", "/api/test-credentials/{cred_id}"),
-        ("GET", "/api/llm-endpoints"),
-        ("POST", "/api/llm-endpoints"),
-        ("POST", "/api/llm-endpoints/test"),
-        ("GET", "/api/llm-endpoints/{endpoint_id}"),
-        ("PUT", "/api/llm-endpoints/{endpoint_id}"),
-        ("DELETE", "/api/llm-endpoints/{endpoint_id}"),
-        ("POST", "/api/llm-endpoints/{endpoint_id}/test"),
-        ("GET", "/api/docs-targets/{target_id}"),
-        ("PUT", "/api/docs-targets/{target_id}"),
-        ("DELETE", "/api/docs-targets/{target_id}"),
-        ("POST", "/api/docs-targets/{target_id}/test"),
+        ("POST", "/api/auth/oidc/refresh"),
+        ("POST", "/api/auth/refresh"),
+        ("POST", "/api/auth/register"),
+        ("GET", "/api/drain"),
+        ("GET", "/api/health"),
+        ("POST", "/api/logs/frontend"),
+        ("GET", "/api/ready"),
+        ("GET", "/metrics"),
+    ),
+    (
+        "plan MCP transport: mcp_rpc checks the PFACTORY_MCP_SECRET bearer; a service "
+        "principal by design (#977)"
+    ): (("POST", "/mcp"),),
+    "caller's own account: rows are selected by the authenticated user's id": (
+        ("GET", "/api/auth/me"),
         ("GET", "/api/docs-targets"),
         ("POST", "/api/docs-targets"),
-        ("POST", "/api/docs-targets/test"),
+        ("DELETE", "/api/docs-targets/{target_id}"),
+        ("GET", "/api/docs-targets/{target_id}"),
+        ("PUT", "/api/docs-targets/{target_id}"),
         ("GET", "/api/email/accounts"),
         ("DELETE", "/api/email/accounts/{account_id}"),
-        ("GET", "/api/email/credentials-status"),
-        ("POST", "/api/email/test/{account_id}"),
-        ("GET", "/api/email/auth/outlook/start"),
-        ("GET", "/api/email/auth/outlook/callback"),
         ("GET", "/api/email/auth/gmail/start"),
+        ("GET", "/api/email/auth/outlook/start"),
+        ("POST", "/api/email/test/{account_id}"),
+        ("GET", "/api/keys"),
+        ("POST", "/api/keys"),
+        ("DELETE", "/api/keys/{key_id}"),
+        ("GET", "/api/llm-endpoints"),
+        ("POST", "/api/llm-endpoints"),
+        ("DELETE", "/api/llm-endpoints/{endpoint_id}"),
+        ("GET", "/api/llm-endpoints/{endpoint_id}"),
+        ("PUT", "/api/llm-endpoints/{endpoint_id}"),
+        ("GET", "/api/notifications"),
+        ("POST", "/api/notifications/read-all"),
+        ("GET", "/api/notifications/unread-count"),
+        ("POST", "/api/notifications/{notification_id}/read"),
+    ),
+    "gmail_oauth_callback consumes one-time state to identify the initiating user": (
         ("GET", "/api/email/auth/gmail/callback"),
-        # Provider runtimes, cloud, visual inspection, search
-        ("GET", "/api/provider-runtimes"),
-        ("POST", "/api/provider-runtimes/{name}/pin"),
-        ("POST", "/api/provider-runtimes/{name}/update"),
-        ("POST", "/api/cloud/assessments/run"),
-        ("GET", "/api/cloud/assessments"),
-        ("GET", "/api/cloud/assessments/{assessment_id}"),
-        ("GET", "/api/cloud/assessments/{assessment_id}/download/{kind}"),
-        ("GET", "/api/cloud/assessment"),
-        ("GET", "/api/visual-inspections"),
-        ("GET", "/api/visual-inspections/{run_id}"),
-        ("GET", "/api/visual-inspections/{run_id}/download/{kind}"),
-        ("GET", "/api/search"),
-        ("GET", "/api/needs-you/count"),
-        # Plan meta, contract events, and stateless plan document parser
-        ("POST", "/api/contract-events"),
-        ("GET", "/api/contract-events/handbacks"),
-        ("GET", "/api/contract-events/{correlation_key}"),
-        ("GET", "/api/plan/meta/adapters"),
+    ),
+    "outlook_oauth_callback consumes one-time state to identify the initiating user": (
+        ("GET", "/api/email/auth/outlook/callback"),
+    ),
+    "org-scoped: uses the caller's org memberships or an org role; no project named": (
+        ("GET", "/api/audit/export"),
+        ("GET", "/api/git-credentials"),
+        ("POST", "/api/git-credentials"),
+        ("DELETE", "/api/git-credentials/{cred_id}"),
+        ("GET", "/api/orgs"),
+        ("POST", "/api/orgs"),
+        ("DELETE", "/api/orgs/{org_id}"),
+        ("GET", "/api/orgs/{org_id}"),
+        ("PUT", "/api/orgs/{org_id}"),
+        ("GET", "/api/orgs/{org_id}/audit"),
+        ("GET", "/api/orgs/{org_id}/members"),
+        ("POST", "/api/orgs/{org_id}/members/invite"),
+        ("DELETE", "/api/orgs/{org_id}/members/{user_id}"),
+        ("PUT", "/api/orgs/{org_id}/members/{user_id}"),
+        ("GET", "/api/test-credentials"),
+        ("POST", "/api/test-credentials"),
+        ("DELETE", "/api/test-credentials/{cred_id}"),
+    ),
+    "returns a fixed body and reads nothing": (
+        ("GET", "/api/memory/databases"),
+        ("POST", "/api/memory/test-connection"),
+        ("POST", "/api/memory/test-graphiti"),
+        ("POST", "/api/memory/validate-api-key"),
+        ("GET", "/api/settings/source-env"),
+        ("GET", "/api/settings/source-token-check"),
+        ("GET", "/api/updates/source/check"),
+        ("GET", "/api/updates/source/version"),
+    ),
+    "static catalog or feature flags; reads no stored row": (
+        ("GET", "/api/capabilities"),
+        ("GET", "/api/mcp-stdio/plan/meta/categories"),
         ("GET", "/api/plan/meta/categories"),
         ("GET", "/api/plan/meta/providers"),
         ("GET", "/api/plan/meta/registry"),
         ("GET", "/api/plan/meta/templates"),
-        ("GET", "/api/mcp-stdio/plan/meta/categories"),
-        ("POST", "/api/plan/ingest"),
-        ("POST", "/api/plan/ingest-text"),
-        # Settings & CLI accounts
-        ("GET", "/api/settings"),
-        ("PUT", "/api/settings"),
-        ("POST", "/api/settings/reset"),
-        ("GET", "/api/settings/tab-state"),
-        ("PUT", "/api/settings/tab-state"),
-        ("GET", "/api/settings/token"),
-        ("POST", "/api/settings/token/regenerate"),
-        ("POST", "/api/settings/api-key"),
-        ("GET", "/api/settings/claude-profiles"),
-        ("POST", "/api/settings/claude-profiles"),
-        ("PATCH", "/api/settings/claude-profiles/{profile_id}"),
-        ("DELETE", "/api/settings/claude-profiles/{profile_id}"),
-        ("POST", "/api/settings/claude-profiles/active"),
-        ("POST", "/api/settings/claude-profiles/{profile_id}/token"),
-        ("POST", "/api/settings/claude-profiles/{profile_id}/initialize"),
-        ("POST", "/api/settings/claude-profiles/{profile_id}/start-oauth"),
-        ("POST", "/api/settings/claude-profiles/{profile_id}/complete-oauth"),
-        ("GET", "/api/settings/claude-profiles/best"),
-        ("POST", "/api/settings/retry-with-profile"),
-        ("GET", "/api/settings/auto-switch"),
-        ("PATCH", "/api/settings/auto-switch"),
-        ("POST", "/api/settings/usage-update"),
-        ("GET", "/api/settings/local-llm/detect"),
-        ("POST", "/api/settings/ollama/test"),
-        ("GET", "/api/settings/ollama/models"),
-        ("POST", "/api/settings/ollama/pull"),
-        ("POST", "/api/settings/openai-compat/test"),
-        ("GET", "/api/settings/openai-compat/models"),
-        ("GET", "/api/settings/api-profiles"),
-        ("POST", "/api/settings/api-profiles"),
-        ("PUT", "/api/settings/api-profiles/{profile_id}"),
-        ("DELETE", "/api/settings/api-profiles/{profile_id}"),
-        ("POST", "/api/settings/api-profiles/active"),
-        ("POST", "/api/settings/api-profiles/test"),
-        ("POST", "/api/settings/api-profiles/discover-models"),
-        ("GET", "/api/settings/source-env"),
-        ("PATCH", "/api/settings/source-env"),
-        ("GET", "/api/settings/source-token-check"),
-        ("GET", "/api/settings/auth-status"),
-        ("GET", "/api/settings/claude-credentials-exist"),
-        ("POST", "/api/settings/import-claude-credentials"),
-        ("GET", "/api/settings/cli-accounts/detect"),
-        ("GET", "/api/settings/cli-accounts/{cli}/status"),
-        ("POST", "/api/settings/cli-accounts/{cli}/import"),
-        ("POST", "/api/settings/cli-accounts/{cli}/api-key"),
-        ("POST", "/api/settings/cli-accounts/{cli}/start-login"),
-        ("POST", "/api/settings/cli-accounts/{cli}/start-login-terminal"),
-        ("POST", "/api/settings/cli-accounts/{cli}/install"),
-        ("DELETE", "/api/settings/cli-accounts/{cli}"),
-        # Host / user-global GitHub CLI, Ollama, Claude Code, MCP infra, logs, skills
-        ("GET", "/api/github/cli/check"),
-        ("GET", "/api/github/models"),
-        ("GET", "/api/github/copilot/config"),
-        ("POST", "/api/github/cli/install"),
-        ("GET", "/api/github/auth/check"),
-        ("POST", "/api/github/auth/start"),
-        ("GET", "/api/github/auth/status"),
-        ("GET", "/api/github/token"),
-        ("GET", "/api/github/user"),
-        ("GET", "/api/github/repos"),
-        ("GET", "/api/github/orgs"),
-        ("POST", "/api/github/repos"),
-        ("GET", "/api/ollama/status"),
-        ("GET", "/api/ollama/installed"),
-        ("POST", "/api/ollama/install"),
-        ("GET", "/api/ollama/models"),
-        ("GET", "/api/ollama/embedding-models"),
-        ("POST", "/api/ollama/pull"),
-        ("GET", "/api/claude-code/version"),
-        ("POST", "/api/claude-code/install"),
-        ("POST", "/api/mcp/health"),
-        ("POST", "/api/mcp/test-connection"),
-        ("GET", "/api/mcp/detect"),
-        ("GET", "/api/updates/source/check"),
-        ("POST", "/api/updates/source/download"),
-        ("GET", "/api/updates/source/version"),
-        ("GET", "/api/memory/infrastructure"),
-        ("GET", "/api/memory/databases"),
-        ("POST", "/api/memory/test-connection"),
-        ("POST", "/api/memory/validate-api-key"),
-        ("POST", "/api/memory/test-graphiti"),
-        ("GET", "/api/logs/"),
-        ("POST", "/api/logs/frontend"),
-        ("GET", "/api/logs/{log_type}"),
-        ("GET", "/api/logs/{log_type}/raw"),
-        ("GET", "/api/logs/{log_type}/download"),
-        ("DELETE", "/api/logs/{log_type}"),
-        ("DELETE", "/api/logs/"),
         ("GET", "/api/skills/categories"),
         ("GET", "/api/skills/list"),
         ("GET", "/api/skills/search"),
         ("GET", "/api/skills/suggest"),
         ("GET", "/api/skills/{category}/{skill_name}"),
-        ("POST", "/api/tasks/worktree/detect-tools"),
-        ("GET", "/api/terminals/session-dates"),
-        ("GET", "/api/terminals/sessions/{date}"),
-        ("POST", "/api/terminals/cleanup"),
-        ("POST", "/api/terminals/generate-name"),
+    ),
+    "stateless parser: returns the parsed upload or text and stores nothing": (
+        ("POST", "/api/plan/ingest"),
+        ("POST", "/api/plan/ingest-text"),
+    ),
+    "deployment settings and provider accounts: one store per deployment; names no project": (
+        ("GET", "/api/email/credentials-status"),
+        ("GET", "/api/settings/auto-switch"),
+        ("GET", "/api/settings/claude-credentials-exist"),
+        ("GET", "/api/settings/tab-state"),
+    ),
+    "server host tools and runtimes: describes the server host; names no project": (
+        ("GET", "/api/claude-code/version"),
+        ("GET", "/api/github/cli/check"),
+        ("GET", "/api/github/copilot/config"),
+        ("GET", "/api/github/models"),
+        ("GET", "/api/github/token"),
+        ("GET", "/api/ollama/installed"),
+        ("GET", "/api/provider-runtimes"),
+    ),
+    "deployment memory backend: reports its config or probes values given in the request": (
+        ("GET", "/api/memory/infrastructure"),
+    ),
+    "deployment-wide cloud and visual-inspection run stores; names no project": (
+        ("GET", "/api/cloud/assessment"),
+        ("GET", "/api/cloud/assessments"),
+        ("GET", "/api/cloud/assessments/{assessment_id}"),
+        ("GET", "/api/cloud/assessments/{assessment_id}/download/{kind}"),
+        ("GET", "/api/visual-inspections"),
+        ("GET", "/api/visual-inspections/{run_id}"),
+        ("GET", "/api/visual-inspections/{run_id}/download/{kind}"),
+    ),
+    "MCP transport: authenticates the acw key; authorization is per tool call": (
+        ("POST", "/api/mcp-remote/messages/"),
+        ("GET", "/api/mcp-remote/sse"),
+    ),
+}
+
+NON_PROJECT_ROUTES: dict[tuple[str, str], str] = {
+    route: reason for reason, routes in _NON_PROJECT_GROUPS.items() for route in routes
+}
+
+_PROJECT_PARAMS = frozenset({"project_id", "projectId", "task_id", "spec_id"})
+
+# These name a project or task and authorize it inside the handler. A new route of
+# this shape needs a guard dependency instead.
+_IN_HANDLER_PARAM_ROUTES: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("PATCH", "/api/mcp-stdio/projects/{project_id}/plan-sources"),
+        ("GET", "/api/mcp-stdio/tasks/{task_id}"),
+        ("POST", "/api/mcp-stdio/tasks/{task_id}/approve-plan"),
+        ("GET", "/api/mcp-stdio/tasks/{task_id}/logs"),
+        ("POST", "/api/mcp-stdio/tasks/{task_id}/recover"),
+        ("POST", "/api/mcp-stdio/tasks/{task_id}/start"),
+        ("GET", "/api/mcp-stdio/tasks/{task_id}/status"),
+        ("POST", "/api/mcp-stdio/tasks/{task_id}/stop"),
+        ("POST", "/api/mcp-stdio/tasks/{task_id}/worktree/create-pr"),
+        ("GET", "/api/mcp-stdio/tasks/{task_id}/worktree/diff"),
+        ("POST", "/api/mcp-stdio/tasks/{task_id}/worktree/merge"),
+        ("POST", "/api/tasks/{spec_id}/agent-console/detach"),
     }
 )
 
-ACTUAL_GUARDS = (
-    project_authz.PlanAccessChecker,
-    project_authz.require_project_role,
-    project_authz.require_path_project_role,
-    project_authz.require_repo_project_role,
-    project_authz.visible_project_ids,
-    project_authz.authorize_project,
-    project_authz.authorize_project_for_user,
-    project_authz.authorize_plan_session,
-    project_authz.authorize_plan_ingest,
-    project_authz.plan_session_filter,
-    TaskSocketAccess,
-    AllTaskSocketAccess,
-    may_use,
-    _org_lookup_ok,
-)
+# The method that runs a class guard's check; every other checker class uses ``check``.
+_CHECK_METHOD: dict[object, str] = {TaskSocketAccess: "connect", AllTaskSocketAccess: "connect"}
 
 
-def _calls_guard(fn: Any, seen: set[Any]) -> bool:
-    if any(fn is guard for guard in ACTUAL_GUARDS):
-        return True
-    if fn in seen or not inspect.isfunction(fn):
-        return False
-    seen.add(fn)
-    try:
-        calls = {
-            node.func.id
-            for node in ast.walk(ast.parse(textwrap.dedent(inspect.getsource(fn))))
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-        }
-    except (OSError, TypeError, SyntaxError):
-        return False
-    for instruction in dis.get_instructions(fn):
-        if instruction.opname != "LOAD_GLOBAL" or instruction.argval not in calls:
-            continue
-        obj = fn.__globals__.get(instruction.argval)
-        if (
-            (inspect.isfunction(obj) or inspect.isclass(obj))
-            and obj.__module__.startswith("server.")
-            and _calls_guard(obj, seen)
-        ):
+def _dependencies(dependant: Dependant) -> Iterator[Dependant]:
+    for dep in dependant.dependencies:
+        yield dep
+        yield from _dependencies(dep)
+
+
+def _dependency_guard(route: APIRoute | APIWebSocketRoute, *, admin: bool = True) -> bool:
+    """Whether a dependency guards what this route names, not just any project."""
+    path_params = set(route.param_convertors)
+    required = path_params & _PROJECT_PARAMS or path_params
+    for dep in _dependencies(route.dependant):
+        if admin and dep.call is project_authz.require_deployment_admin:
+            return True
+        authorized = project_authz.dependency_guard_params(dep.call)
+        named = required or {field.alias for field in (*dep.query_params, *dep.body_params)}
+        if authorized & named:
             return True
     return False
 
 
-def _route_has_project_guard(route: APIRoute) -> bool:
-    for dep in route.dependencies:
-        if isinstance(dep.dependency, (_AccessChecker, SpecAccessChecker)):
-            return True
-    for sub_dep in route.dependant.dependencies:
-        if isinstance(sub_dep.call, (_AccessChecker, SpecAccessChecker)):
-            return True
-    return _calls_guard(route.endpoint, set())
+def _route_is_guarded(route: APIRoute | APIWebSocketRoute) -> bool:
+    return _dependency_guard(route) or route.endpoint in project_authz.ENDPOINT_GUARDS
 
 
-def test_route_guard_detection_ignores_source_text() -> None:
+def _needs_dependency(route: APIRoute | APIWebSocketRoute) -> bool:
+    return (
+        isinstance(route, APIRoute)
+        and bool(_PROJECT_PARAMS & set(route.param_convertors))
+        and not _dependency_guard(route)
+    )
+
+
+def _resolve(node: ast.expr, names: dict[str, Any]) -> Any:
+    """The global that ``name`` or ``module.name`` refers to, else None."""
+    if isinstance(node, ast.Name):
+        return names.get(node.id)
+    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+        module = names.get(node.value.id)
+        return getattr(module, node.attr, None) if inspect.ismodule(module) else None
+    return None
+
+
+def _checked_class(call: ast.Call, built: dict[str, ast.expr], names: dict[str, Any]) -> Any:
+    """The guard class whose check method ``call`` runs on an instance, else None."""
+    if not isinstance(call.func, ast.Attribute):
+        return None
+    owner = call.func.value
+    if isinstance(owner, ast.Name):
+        built_by = built.get(owner.id)
+    else:
+        built_by = owner.func if isinstance(owner, ast.Call) else None
+    cls = _resolve(built_by, names) if built_by else None
+    if isinstance(cls, type) and call.func.attr == _CHECK_METHOD.get(cls, "check"):
+        return cls
+    return None
+
+
+def _called_guards(fn: Any, seen: set[Any]) -> set[object]:
+    """Guards ``fn`` calls, directly or through other ``server`` functions."""
+    # shortcut: misses calls made only inside a nested function; follow those when a
+    # handler first needs it.
+    if fn in seen or not inspect.isfunction(fn):
+        return set()
+    seen.add(fn)
+    try:
+        nodes = list(ast.walk(ast.parse(textwrap.dedent(inspect.getsource(fn)))))
+    except (OSError, TypeError, SyntaxError):
+        return set()
+    names = {
+        i.argval: fn.__globals__.get(i.argval)
+        for i in dis.get_instructions(fn)
+        if i.opname == "LOAD_GLOBAL"
+    }
+    built = {
+        target.id: node.value.func
+        for node in nodes
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call)
+        for target in node.targets
+        if isinstance(target, ast.Name)
+    }
+    awaited = {
+        id(inner) for node in nodes if isinstance(node, ast.Await) for inner in ast.walk(node)
+    }
+    found: set[object] = set()
+    for node in nodes:
+        if not isinstance(node, ast.Call):
+            continue
+        target = _checked_class(node, built, names)
+        called = getattr(target, _CHECK_METHOD.get(target, "check")) if target else None
+        if called is None:
+            called = _resolve(node.func, names)
+            if not inspect.isfunction(called) or not called.__module__.startswith("server."):
+                continue
+            target = called
+        # A coroutine that nothing awaits never runs its check.
+        if inspect.iscoroutinefunction(called) and id(node) not in awaited:
+            continue
+        if target is called:
+            found |= _called_guards(called, seen)
+        if project_authz.is_project_guard(target):
+            found.add(target)
+    return found
+
+
+@cache
+def _handler_guards(endpoint: Any) -> frozenset[object]:
+    return frozenset(_called_guards(endpoint, set()))
+
+
+def _runs(route: APIRoute | APIWebSocketRoute, guard: object) -> bool:
+    if isinstance(guard, type) and any(
+        isinstance(dep.call, guard) for dep in _dependencies(route.dependant)
+    ):
+        return True
+    return guard in _handler_guards(route.endpoint)
+
+
+def _runs_a_guard(route: APIRoute | APIWebSocketRoute) -> list[str]:
+    return sorted(
+        getattr(guard, "__name__", repr(guard))
+        for guard in project_authz._PROJECT_GUARDS
+        if _runs(route, guard)
+    )
+
+
+def test_route_guard_detection_needs_a_guard_for_the_route() -> None:
     app = FastAPI()
 
     @app.get("/unguarded")
@@ -310,61 +343,166 @@ def test_route_guard_detection_ignores_source_text() -> None:
         # require_project_role is named here but never called.
         return {"ok": True}
 
-    route = next(r for r in app.routes if isinstance(r, APIRoute))
-    assert not _route_has_project_guard(route)
-
     @app.get("/scope-only", dependencies=[Depends(require_acw_scope(MCP_READ_SCOPE))])
     def scope_only() -> dict[str, bool]:
         return {"ok": True}
-
-    route = next(r for r in app.routes if isinstance(r, APIRoute) and r.path == "/scope-only")
-    assert not _route_has_project_guard(route)
 
     @app.get("/reference-only")
     def reference_only() -> dict[str, bool]:
         unused = require_project_role
         return {"ok": bool(unused)}
 
-    route = next(r for r in app.routes if isinstance(r, APIRoute) and r.path == "/reference-only")
-    assert not _route_has_project_guard(route)
+    @app.get("/tasks/{task_id}", dependencies=[Depends(project_authz.require_project_access())])
+    def project_guard_on_task(task_id: str) -> dict[str, str]:
+        return {"task": task_id}
+
+    @app.get("/constructor-only")
+    def constructor_only(
+        _: object = Depends(project_authz.ProjectAccessChecker),
+    ) -> None:
+        return None
+
+    @app.get(
+        "/admin/tasks/{task_id}", dependencies=[Depends(project_authz.require_deployment_admin)]
+    )
+    def admin_task(task_id: str) -> dict[str, str]:
+        return {"task": task_id}
+
+    @app.get("/undeclared")
+    async def undeclared() -> None:
+        await require_project_role(None, None, "viewer", db=cast(Any, None))
+
+    @app.get("/built-never-checked")
+    def built_never_checked() -> None:
+        PlanAccessChecker("member")
+
+    @app.get("/built-and-checked")
+    async def built_and_checked() -> None:
+        await PlanAccessChecker("member").check(None, None, cast(Any, None))
+
+    @app.get("/never-awaited")
+    async def never_awaited() -> None:
+        cast(Any, require_project_role(None, None, "viewer", db=cast(Any, None)))
+        cast(Any, PlanAccessChecker("member").check(None, None, cast(Any, None)))
+
+    @app.get("/through-module")
+    async def through_module() -> None:
+        await project_authz.require_project_role(None, None, "viewer", db=cast(Any, None))
+        await project_authz.PlanAccessChecker("member").check(None, None, cast(Any, None))
+
+    class Loose(project_authz.ProjectAccessChecker):
+        async def __call__(self) -> None:  # type: ignore[override]
+            return None
+
+    @app.get("/loose/{project_id}", dependencies=[Depends(Loose("viewer"))])
+    async def loose() -> None:
+        return None
+
+    routes = {route.path: route for route in app.routes if isinstance(route, APIRoute)}
+    credited = [
+        path
+        for path in (
+            "/unguarded",
+            "/scope-only",
+            "/reference-only",
+            "/tasks/{task_id}",
+            "/constructor-only",
+            "/loose/{project_id}",
+        )
+        if _route_is_guarded(routes[path])
+    ]
+    assert not credited, f"Credited without a guard for the route: {credited}"
+
+    admin = routes["/admin/tasks/{task_id}"]
+    assert _route_is_guarded(admin)
+    assert not _dependency_guard(admin, admin=False)
+
+    assert not _runs_a_guard(routes["/reference-only"])
+    assert _runs_a_guard(routes["/undeclared"]) == ["require_project_role"]
+    assert not _runs_a_guard(routes["/built-never-checked"])
+    assert _runs_a_guard(routes["/built-and-checked"]) == ["PlanAccessChecker"]
+    assert not _runs_a_guard(routes["/never-awaited"])
+    assert _runs_a_guard(routes["/through-module"]) == ["PlanAccessChecker", "require_project_role"]
+
+
+def test_guarded_by_rejects_unregistered_guards() -> None:
+    def unregistered() -> None:
+        return None
+
+    with pytest.raises(ValueError, match="registered project guards"):
+        project_authz.guarded_by()
+    with pytest.raises(ValueError, match="registered project guards"):
+        project_authz.guarded_by(unregistered)
+    assert project_authz.is_project_guard(project_authz.require_deployment_admin)
 
 
 def test_every_non_public_route_and_websocket_wires_project_authorization() -> None:
+    """Every route has a fitting guard dependency, a checked ``guarded_by`` or an exemption."""
     app = create_app()
     app.include_router(rmux_bridge.router)
+    # create_app() mounts this only when the remote MCP server is enabled.
+    app.include_router(mcp_remote_router)
 
-    unguarded_rest: list[tuple[str, str]] = []
-    project_scoped_count = 0
-    ws_routes: list[str] = []
+    seen: set[tuple[str, str]] = set()
+    guarded: set[tuple[str, str]] = set()
+    unguarded: set[tuple[str, str]] = set()
+    needs_dependency: set[tuple[str, str]] = set()
+    undeclared: dict[tuple[str, str], list[str]] = {}
+    idle: list[tuple[str, str]] = []
 
+    other: set[tuple[str, str]] = set()
     for route in app.routes:
-        if isinstance(route, APIRoute):
-            methods = sorted((route.methods or set()) - {"HEAD", "OPTIONS"})
-            guarded = _route_has_project_guard(route)
-            for method in methods:
-                key = (method, route.path)
-                if key in PUBLIC_SYSTEM_ALLOWLIST:
-                    continue
-                if guarded:
-                    project_scoped_count += 1
-                else:
-                    unguarded_rest.append(key)
-        elif isinstance(route, APIWebSocketRoute):
-            ws_routes.append(route.path)
-            assert _calls_guard(route.endpoint, set()), (
-                f"WebSocket route {route.path} lacks project authorization guard"
-            )
+        if not isinstance(route, (APIRoute, APIWebSocketRoute)):
+            other.add((type(route).__name__, getattr(route, "path", "")))
+            continue
+        methods = route.methods if isinstance(route, APIRoute) else {"WS"}
+        keys = {(method, route.path) for method in methods}
+        seen |= keys
+        # Per route: two handlers may share a method and path.
+        if _route_is_guarded(route):
+            guarded |= keys
+        else:
+            unguarded |= keys
+        if _needs_dependency(route):
+            needs_dependency |= keys
+        declared = project_authz.ENDPOINT_GUARDS.get(route.endpoint, ())
+        if not all(_runs(route, guard) for guard in declared):
+            idle.extend(keys)
+        ran = _runs_a_guard(route)
+        if ran and not declared and not _dependency_guard(route, admin=False):
+            undeclared.update(dict.fromkeys(keys, ran))
 
-    assert not unguarded_rest, f"Project routes missing authorization guard: {unguarded_rest}"
-    assert project_scoped_count >= 150
+    # The walk cannot look for a guard on a mount or a plain route, so each is named here:
+    # the built frontend and FastAPI's own pages (the docs only with DEBUG on).
+    pages = ("/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc")
+    not_looked_at = other - {("Mount", ""), *(("Route", page) for page in pages)}
+    assert not not_looked_at, f"Routes the walk cannot check: {sorted(not_looked_at)}"
+
+    listed = set(NON_PROJECT_ROUTES)
+    assert not unguarded - listed, (
+        f"Routes with no guard and no reason: {sorted(unguarded - listed)}"
+    )
+    assert needs_dependency == _IN_HANDLER_PARAM_ROUTES, (
+        f"Routes naming a project or task need a guard dependency: "
+        f"{sorted(needs_dependency ^ _IN_HANDLER_PARAM_ROUTES)}"
+    )
+    assert not idle, f"A declared guard is never run: {sorted(idle)}"
+    assert not undeclared, f"Handlers run a guard they do not declare: {undeclared}"
+
+    assert not listed - seen, f"Stale exemptions: {sorted(listed - seen)}"
+    assert not listed & guarded, f"Guarded routes still listed: {sorted(listed & guarded)}"
+    assert not [key for key in listed if any(f"{{{p}}}" in key[1] for p in _PROJECT_PARAMS)]
+    assert sum(map(len, _NON_PROJECT_GROUPS.values())) == len(listed), "Listed under two reasons"
+
+    assert len(guarded) >= 200
     assert {
-        "/ws/tasks/{task_id}/logs",
-        "/ws/tasks/{task_id}/progress",
-        "/ws/terminal/{terminal_id}",
-        "/ws/events",
-        "/api/pfactory/tasks/{spec_id}/logs/stream",
-        "/api/tasks/{spec_id}/agent-console/ws",
-    }.issubset(set(ws_routes))
+        ("WS", "/ws/tasks/{task_id}/logs"),
+        ("WS", "/ws/tasks/{task_id}/progress"),
+        ("WS", "/ws/terminal/{terminal_id}"),
+        ("WS", "/ws/events"),
+        ("WS", "/api/pfactory/tasks/{spec_id}/logs/stream"),
+        ("WS", "/api/tasks/{spec_id}/agent-console/ws"),
+    } <= guarded
 
 
 def test_mcp_stdio_and_remote_tool_tables_enforce_project_authorization() -> None:
@@ -395,7 +533,7 @@ def test_mcp_stdio_and_remote_tool_tables_enforce_project_authorization() -> Non
     for route in stdio_routes:
         if route.path == "/api/mcp-stdio/plan/meta/categories":
             continue
-        assert _route_has_project_guard(route), f"MCP stdio route {route.path} lacks project guard"
+        assert _route_is_guarded(route), f"MCP stdio route {route.path} lacks project guard"
         assert any(
             getattr(dep.call, "__module__", "") == "server.mcp_stdio.auth"
             and getattr(dep.call, "__name__", "") == "_check"
@@ -515,6 +653,12 @@ def matrix_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
             "api_key_id": "k-read",
             "org_id": "org-a",
             "scopes": ("mcp:read",),
+        },
+        "viewer-a-project-write": {
+            "id": "viewer-a",
+            "api_key_id": "k-viewer",
+            "org_id": "org-a",
+            "scopes": ("project:write",),
         },
         "owner-a-task-write": {
             "id": "owner-a",
@@ -1278,3 +1422,43 @@ def test_legacy_shared_token_full_access_toggle(
     settings.LEGACY_SHARED_TOKEN_FULL_ACCESS = False
     resp_rejected = client.get("/api/probe", headers=headers)
     assert resp_rejected.status_code == 401
+
+
+# The only fitting guard of these routes reads the raw request, so the walk above
+# credits it by declaration; the refusal itself is proven here.
+@pytest.mark.parametrize(
+    ("url", "body"),
+    [
+        ("/api/tasks", {"project_id": "proj-a", "title": "t", "description": "d"}),
+        ("/api/projects", {"path": "unused"}),
+        ("/api/mcp-stdio/projects", {"path": "unused"}),
+    ],
+)
+def test_raw_request_guard_refuses_viewer(
+    url: str, body: dict[str, str], matrix_env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _, _ = matrix_env
+
+    async def authenticate(_header: str) -> AuthenticatedKey:
+        return AuthenticatedKey(
+            key_id="k-viewer",
+            user_id="viewer-a",
+            org_id="org-a",
+            scopes=frozenset({"project:write"}),
+        )
+
+    async def reached_handler(*_args: Any, **_kwargs: Any) -> None:
+        pytest.fail("the dependency let the viewer through to the handler")
+
+    monkeypatch.setattr(mcp_remote_auth, "authenticate", authenticate)
+    # create_task repeats the check with the same reply; only the dependency may refuse.
+    monkeypatch.setattr(tasks_routes, "require_project_role", reached_handler)
+    response = client.post(
+        url,
+        json=body,
+        headers={"X-Principal": "viewer-a-project-write", "Authorization": "Bearer acw_test"},
+    )
+
+    assert response.status_code == 403, response.text
+    # The checker's own words: a later check in the handler also answers 403.
+    assert response.json()["detail"] == "Requires member role on project"

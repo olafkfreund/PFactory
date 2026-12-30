@@ -13,6 +13,7 @@ from server.routes.project_authz import (
     authorize_project_for_user,
     is_deployment_admin,
     is_service_principal,
+    project_guard,
 )
 from server.services import project_paths
 
@@ -37,6 +38,7 @@ async def deployment_admin(user: dict[str, Any] | None) -> bool:
         return False
 
 
+@project_guard
 async def may_use(user: dict[str, Any] | None, session: Any) -> bool:
     if get_settings().DISABLE_AUTH and (user or {}).get("id") == "default":
         return True
