@@ -1,0 +1,70 @@
+---
+status: draft
+issue: 1345
+tiers:
+  1: "standard - one new rule in the language detection, with regression tests"
+reviewers:
+  - codex (diff)   # the implementer's blind spots
+files:
+  - plan/2026-12-30-1345-plan-language-page-assets.md
+  - apps/backend/plan/recon/language_reconcile.py
+  - tests/test_recon_change_mode.py
+  - CHANGELOG.md
+dependencies: []
+---
+
+# Plan: the scripts of a web page do not decide the language of a plan
+
+## Why
+
+A brief for a Python service with a page in "plain HTML, CSS and JavaScript" is read
+as a JavaScript plan. The first language of a fixed list wins, and JavaScript comes
+before Python. The testing task then names `.test.js` files, and the coder gets them.
+
+## Proposed outcome
+
+- **O1.** A plan that names another language or framework, and names JavaScript or
+  TypeScript only together with HTML or CSS, gets that other language.
+- **O2.** A plan that names nothing else keeps JavaScript or TypeScript.
+
+## Design
+
+`detect_spec_language_signal` first reads the text without lists such as "HTML, CSS and
+JavaScript". When that names no language, the script language of the list is the answer.
+A tool that several languages share still gives no answer, as today.
+
+Rejected: a new order of the list (it only moves the problem to other pairs); counting
+mentions (a page can be described at length).
+
+Risk: a plan that names a JavaScript backend only inside such a list, beside another
+language, now gets the other language. An author can say "Node.js".
+
+## Done when
+
+| Outcome | Proven by | When |
+|---|---|---|
+| O1 the other language wins | tests/test_recon_change_mode.py | pre-merge |
+| O2 a page alone keeps its language | tests/test_recon_change_mode.py | pre-merge |
+
+## Steps
+
+1. `apps/backend/plan/recon/language_reconcile.py` `detect_spec_language_signal`: the rule above, with tests and a changelog line → verify by `pytest tests/test_recon_change_mode.py tests/test_tfactory_block.py`
+   Deps: none
+   Traps: the text is not lowercased; the returned token is
+   Skills: none
+
+## Tests
+
+The two files above, and every test that uses the detection.
+
+## Rollback
+
+Revert the commit.
+
+## Deviations
+
+None yet.
+
+## Evidence
+
+## Review triage
