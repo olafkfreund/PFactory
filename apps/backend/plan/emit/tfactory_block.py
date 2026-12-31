@@ -149,6 +149,9 @@ def build_tfactory(plan: NormalizedPlan, epic: EpicPlan) -> dict[str, Any]:
         # TFactory runs vitest and jest in the unit lane only: no started app, no
         # base address. A planned "api" lane made it expect both (#1352).
         api = integration = False
+        # "Read the next line" is not a page: only Next.js by its name is.
+        pages = ("frontend", "react", "playwright", "browser", "vue", "svelte", "next.js", "nextjs")
+        browser = _any(text, pages)
 
     lanes = ["unit"]
     if api:

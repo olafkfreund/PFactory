@@ -182,6 +182,10 @@ def test_a_migration_is_tested_in_its_target_language(source, target, command, t
         ("A Python CLI that parses Jest reports.", "pytest -q"),
         ("A Python CLI for Rust manifests. Test with pytest; read Jest reports.", "pytest -q"),
         ("A tool written in Go that reads Python wheels; `go test ./...` passes", "go test ./..."),
+        ("A TypeScript CLI for reading pytest reports", "npm test"),
+        ("A Rust CLI that audits Python wheel metadata", "cargo test"),
+        ("A Go command-line tool that reads the next log line", "go test ./..."),
+        ("Build a TypeScript library with vitest. Read the next line.", "npm test"),
     ],
 )
 def test_the_language_of_the_input_is_not_the_language_of_the_tool(brief, command) -> None:

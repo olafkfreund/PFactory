@@ -46,12 +46,35 @@ _TEST_TOOLS: dict[str, re.Pattern[str]] = {
     "typescript": re.compile(r"\b(?:vitest|jest)\b", re.I),
 }
 
+_DELIVERABLE_NAMES = {
+    "python": "python",
+    "go": "go",
+    "golang": "go",
+    "rust": "rust",
+    "typescript": "typescript",
+    "javascript": "javascript",
+}
+_NAME = r"(Python|Go|Golang|Rust|TypeScript|JavaScript)"
+# "A Rust CLI that audits Python wheels": the language in front of the thing to build.
+# Case matters: "go" is a verb.
+_DECLARED = re.compile(
+    rf"\b(?:{_NAME}\s+(?:[\w-]+\s+){{0,2}}?"
+    r"(?:CLI|command-line|tool|app|application|library|package|service|server|program|backend)\b"
+    rf"|(?:written|built|implemented|developed)\s+in\s+{_NAME}\b)"
+)
+
+
+def _declared_language(text: str) -> str | None:
+    match = _DECLARED.search(text)
+    return _DELIVERABLE_NAMES[(match[1] or match[2]).lower()] if match else None
+
 
 def _brief_language(plan: NormalizedPlan) -> str | None:
     """The language of the deliverable when only the brief can tell.
 
-    A brief can name more languages than the one it is written in. The test tool
-    of a named language decides; if none does, Python wins when it is named.
+    A brief can name more languages than the one it is written in. "A Rust CLI" or
+    "written in Go" decides, then the test tool of a named language; if neither
+    does, Python wins when it is named.
     """
     from plan.recon.language_reconcile import (  # noqa: PLC0415
         detect_spec_language,
@@ -61,6 +84,8 @@ def _brief_language(plan: NormalizedPlan) -> str | None:
     text = " ".join(
         [plan.title, plan.description, *(c.text for c in plan.criteria), plan.raw_text or ""]
     )
+    if declared := _declared_language(text):
+        return declared
     named = named_languages(plan)
     tested = {language for language, tool in _TEST_TOOLS.items() if tool.search(text)}
     if "javascript" in named and "typescript" not in named:
