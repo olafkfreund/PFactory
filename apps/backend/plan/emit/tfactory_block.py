@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from plan.emit.language_profile import (
     NODE_LANGUAGES,
+    PROFILED_LANGUAGES,
     UNIT_ONLY_LANGUAGES,
     deliverable_language,
 )
@@ -42,16 +43,6 @@ def _any(text: str, needles: tuple[str, ...]) -> bool:
     return any(n in text for n in needles)
 
 
-def _resolved_language(plan: NormalizedPlan) -> str | None:
-    """The plan's language: recon's grounded primary, else the spec signal."""
-    repo_map = getattr(plan, "repo_map", None)
-    if repo_map is not None and getattr(repo_map, "available", False) and repo_map.languages:
-        return str(repo_map.languages[0])
-    from plan.recon.language_reconcile import detect_spec_language  # noqa: PLC0415
-
-    return detect_spec_language(plan)
-
-
 def _native_descriptor(plan: NormalizedPlan) -> Any:  # LanguageDescriptor | None
     """The language descriptor for a descriptor-declared plan language.
 
@@ -62,7 +53,7 @@ def _native_descriptor(plan: NormalizedPlan) -> Any:  # LanguageDescriptor | Non
     """
     from plan.language_descriptors import load_languages  # noqa: PLC0415
 
-    lang = _resolved_language(plan)
+    lang = deliverable_language(plan)
     if not lang:
         return None
     return load_languages().get(lang.lower())
@@ -124,8 +115,10 @@ def build_tfactory(plan: NormalizedPlan, epic: EpicPlan) -> dict[str, Any]:
     # RFC-0010: the repo's actual language, else the one the brief names, wins over
     # the word search above: nearly every epic has a testing or cicd child, which
     # made every plan for an empty repository a Python plan (#1352).
+    repo_map = getattr(plan, "repo_map", None)
+    repo_known = repo_map is not None and getattr(repo_map, "available", False)
     primary = deliverable_language(plan)
-    if primary:
+    if primary and (repo_known or primary in PROFILED_LANGUAGES):
         python_ish = primary == "python"
         node_ish = primary in NODE_LANGUAGES
     api = _any(text, ("api", "endpoint", "rest", "fastapi", "express", "graphql")) or (

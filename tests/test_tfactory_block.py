@@ -148,25 +148,43 @@ def test_a_tier_adds_no_lane_the_language_does_not_have(tier) -> None:
     assert "api" in _contract("A Python library", autonomy_tier=tier)["tfactory"]["lanes"]
 
 
-def test_a_migration_is_tested_in_its_target_language() -> None:
+@pytest.mark.parametrize("top_level", [True, False])
+@pytest.mark.parametrize(
+    ("source", "target", "command"),
+    [
+        ("go", "python", "pytest -q"),
+        ("swift", "go", "go test ./..."),
+        ("go", "swift", "swift test"),
+    ],
+)
+def test_a_migration_is_tested_in_its_target_language(source, target, command, top_level) -> None:
     contract = _contract(
         "Rewrite the tool",
         change_mode="migration",
-        target_language="python",
-        migration={"target_language": "python"},
-        repo_map=RepoMap(available=True, languages=["go"]),
+        target_language=target if top_level else None,
+        migration={"target_language": target},
+        repo_map=RepoMap(available=True, languages=[source]),
     )
-    assert contract["tfactory"]["frameworks"]["unit"] == "pytest"
-    assert contract["environment"]["verify_commands"][0] == "pytest -q"
+    assert contract["environment"]["language"] == target
+    assert contract["environment"]["verify_commands"][0] == command
 
 
-def test_the_language_of_the_input_is_not_the_language_of_the_tool() -> None:
-    contract = _contract("A Python command-line tool that parses Rust manifests; tested with pytest")
-    assert contract["tfactory"]["frameworks"]["unit"] == "pytest"
-    assert contract["environment"]["language"] == "python"
+@pytest.mark.parametrize(
+    ("brief", "command"),
+    [
+        ("A Python CLI that parses Rust manifests; tested with pytest", "pytest -q"),
+        ("A Python CLI that parses Rust manifests.", "pytest -q"),
+        ("A Python CLI that parses Jest reports.", "pytest -q"),
+        ("A Python CLI for Rust manifests. Test with pytest; read Jest reports.", "pytest -q"),
+        ("A tool written in Go that reads Python wheels; `go test ./...` passes", "go test ./..."),
+    ],
+)
+def test_the_language_of_the_input_is_not_the_language_of_the_tool(brief, command) -> None:
+    assert _contract(brief)["environment"]["verify_commands"] == [command]
 
 
 def test_a_language_without_a_profile_keeps_the_named_test_tool() -> None:
-    assert build_tfactory(_plan(description="Exercise a Java service using Jest"), _epic())["frameworks"]["unit"] == "jest"
+    java = build_tfactory(_plan(description="Exercise a Java service using Jest"), _epic())
+    assert java["frameworks"]["unit"] == "jest"
     api = build_tfactory(_plan(description="Check the REST endpoint with smoke.test.js"), _epic())
     assert api["frameworks"]["api"] == "jest"
