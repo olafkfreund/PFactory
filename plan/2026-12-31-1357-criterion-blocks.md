@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1357
 tiers:
   1: "standard — one branch in the Markdown parser, with tests"
