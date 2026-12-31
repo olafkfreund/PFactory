@@ -394,6 +394,22 @@ def _table_criteria(
     return named or (other if any_table else [])
 
 
+def _first_table_criteria(
+    lines: list[str],
+    headings: list[re.Match[str] | None],
+    every: list[re.Match[str] | None],
+    *,
+    fences: bool,
+    any_table: bool,
+) -> list[str]:
+    code = _code_lines(lines)
+    # A fenced criteria section, or a whole document in a bare fence.
+    unmask = not fences or not any(h and not c for h, c in zip(every, code, strict=True))
+    masks = [code, [False] * len(lines)] if unmask else [code]
+    found = (_table_criteria(lines, headings, m, any_table=any_table) for m in masks)
+    return next(filter(None, found), [])
+
+
 def parse_markdown(
     text: str, *, title: str | None = None, fences: bool = True, any_table: bool = True
 ) -> NormalizedSpec:
@@ -446,8 +462,7 @@ def parse_markdown(
             # it stands: it is often an exact output.
             deeper = _indent(ln) - column
             if deeper >= 0 and (not b or fenced or deeper >= _CODE_INDENT):
-                criteria[-1] += f"{gap}\n{ln}"
-                gap = ""
+                criteria[-1], gap = f"{criteria[-1]}{gap}\n{ln}", ""
                 continue
             column = None
         if h:
@@ -501,20 +516,12 @@ def parse_markdown(
     # 2) fall back to inline AC#N markers. Those lines stay in the prose too:
     # duplicating them costs nothing, whereas a second exclusion pass would
     # risk dropping a line that merely mentions an AC.
-    if not criteria:
-        for ln in lines:
-            m = _AC_INLINE.search(ln)
-            if m:
-                criteria.append(m.group(1))
+    criteria = criteria or [m.group(1) for m in map(_AC_INLINE.search, lines) if m]
 
     # 3) tables, only where the two ways above found nothing: a document that
     # imported before gives the same result (#1292).
-    code = _code_lines(lines)
-    # A fenced criteria section, or a whole document in a bare fence.
-    unmask = not fences or not any(h and not c for h, c in zip(every, code, strict=True))
-    masks = [code, [False] * len(lines)] if unmask else [code]
-    found = (_table_criteria(lines, headings, m, any_table=any_table) for m in masks)
-    criteria = criteria or next(filter(None, found), [])
+    if not criteria:
+        criteria = _first_table_criteria(lines, headings, every, fences=fences, any_table=any_table)
 
     acs = _number(criteria)
     if not acs:
