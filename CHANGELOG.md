@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.11.4 - 2026-12-31
+
 ### Bug Fixes
 
 - A criterion keeps the indented block after a blank line, for example an exact output. The import dropped it without
