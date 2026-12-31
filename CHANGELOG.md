@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.11.3 - 2026-12-31
+
 ### Bug Fixes
 
 - A plan for a new Go, Rust or TypeScript app names that language, its test tool and its toolchain. Every plan for
