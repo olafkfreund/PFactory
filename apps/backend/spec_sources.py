@@ -427,6 +427,8 @@ def parse_markdown(
     section_depth = 0  # heading level that opened the AC section
     title_seen = False
     continuing = False  # inside a bullet whose text may wrap onto later lines
+    column: int | None = None  # where the open item's text starts, None: no open item
+    gap = ""  # the blank lines since the item's last line
     for ln, h in zip(lines, headings, strict=True):
         if h:
             # Real specs group their criteria by requirement -- "### PROF-001 —
@@ -442,6 +444,7 @@ def parse_markdown(
                 section_depth=section_depth,
                 title_may_open=not deeper_ac_heading,
             )
+            column = None
             is_title_heading = not title_seen and len(h.group(1)) == 1
             title_seen = title_seen or is_title_heading
             if is_subheading or (not in_section and not is_title_heading):
@@ -452,11 +455,22 @@ def parse_markdown(
             if b:
                 criteria.append(b.group(1))
                 continuing = True
+                column, gap = len(ln[: b.start(1)].expandtabs()), ""
             elif not ln.strip():
-                # A blank line closes the item. Without this, prose sitting
+                # A blank line ends the wrapped text. Without this, prose sitting
                 # under the AC bullets would be glued onto the last criterion.
                 continuing = False
-            elif continuing and criteria:
+                gap += "\n"
+            elif not continuing:
+                # Markdown: indented this far, the line still belongs to the item.
+                # Its layout is kept: it is often an exact output.
+                indent = len(ln.expandtabs()) - len(ln.expandtabs().lstrip())
+                if column is not None and indent >= column:
+                    criteria[-1] += f"{gap}\n{ln.rstrip()}"
+                    gap = ""
+                else:
+                    column = None
+            elif criteria:
                 # A wrapped bullet (PFactory#510). This branch did not exist, so
                 # the continuation was silently dropped and the criterion kept
                 # only its first line — losing the half that carries the

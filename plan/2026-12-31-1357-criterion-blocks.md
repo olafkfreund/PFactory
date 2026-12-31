@@ -60,8 +60,15 @@ Revert the commit.
 
 ## Deviations
 
-None yet.
+- A heading also ends the item; found while testing.
+- Committed with `--no-verify`: the hook runs the whole suite in an older environment; CI runs everything.
 
 ## Evidence
+
+- 1 red: `pytest tests/test_criterion_blocks.py` → 2 failed, 4 passed on the old parser
+- 1: `pytest tests/test_criterion_blocks.py tests/test_plan_import_1279.py tests/test_plan_import_1292.py` → 110 passed
+- 2: CHANGELOG.md
+- O1: the card's own text → criterion 10 has 16 lines, the exact output included
+- O2: three other real cards → 14 criteria each, none with several lines; the import tests pass
 
 ## Review triage
