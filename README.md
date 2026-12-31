@@ -12,7 +12,7 @@
 
 <sub>From the run of 30 December 2026: the approved plan with its own review.</sub>
 
-**In:** a card or a brief with acceptance criteria, as text, Markdown, PDF or Word, and the target repository.<br>
+**In:** a card or a brief with acceptance criteria, as text, Markdown, PDF or Word, and the target repository if there is one.<br>
 **Out:** a reviewed plan and, after approval, a signed task contract for AIFactory or a set of GitHub issues.<br>
 **A person decides:** to approve the plan or to return it with feedback.
 
@@ -26,7 +26,7 @@ not.
 | Service | Its job |
 |---|---|
 | **PFactory** | Plans. Turns a brief into a plan with tasks, reviews it and waits for a person to approve. |
-| [AIFactory](https://github.com/olafkfreund/AIFactory) | Codes. Builds the approved plan on its own branch and opens a pull request. |
+| [AIFactory](https://github.com/olafkfreund/AIFactory) | Codes. Builds the approved plan on its own branch and can open a pull request. |
 | [TFactory](https://github.com/olafkfreund/TFactory) | Tests. Writes and runs its own tests against the build, apart from the coder. |
 | [CFactory](https://github.com/olafkfreund/CFactory) | The cockpit. A board of cards; each card shows its plan, code and test stage. |
 | [RFactory](https://github.com/olafkfreund/RFactory) | The voice way in. A bot that joins team calls and runs standups from the board. |
