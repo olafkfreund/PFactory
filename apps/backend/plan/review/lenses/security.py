@@ -28,9 +28,9 @@ if TYPE_CHECKING:
 # Shared with the red-team lens so the two can't drift.
 AUTH_RE = re.compile(
     r"(?i)\b((?:un)?auth(?:n|z|entic\w*|ori[sz]\w*)?|login|oauth|rbac|abac|"
-    r"permission|access control|token|iam|irsa|m[\s-]?tls|mutual tls|"
+    r"permissions?|access control|tokens?|iam|irsa|m[\s-]?tls|mutual tls|"
     r"service[\s-]?account|least[\s-]?privilege|secrets?[\s-]?manager|kms|"
-    r"sso|saml|oidc|jwt|identity provider|credential)\b"
+    r"sso|saml|oidc|jwt|identity provider|credentials?)\b"
 )
 # Auth only matters when there's a network surface to protect. A purely local /
 # client-side plan (e.g. a single-screen browser game) needs no auth, so we only

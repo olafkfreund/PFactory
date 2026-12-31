@@ -282,6 +282,14 @@ _AC_INLINE = re.compile(r"\bAC\s*#?\s*\d+\s*[:.\-]\s*(.*\S)", re.IGNORECASE)
 _AC_HEADING_WORDS = ("acceptance criteria", "acceptance", "requirements")
 
 
+_CODE_INDENT = 4  # Markdown: columns of a tab stop, and of indented code
+
+
+def _indent(line: str) -> int:
+    wide = line.expandtabs(_CODE_INDENT)
+    return len(wide) - len(wide.lstrip())
+
+
 def _has_deeper_ac_heading(headings: list[re.Match[str] | None]) -> bool:
     """True when a heading below level 1 names the acceptance criteria."""
     return any(
@@ -386,6 +394,22 @@ def _table_criteria(
     return named or (other if any_table else [])
 
 
+def _first_table_criteria(
+    lines: list[str],
+    headings: list[re.Match[str] | None],
+    every: list[re.Match[str] | None],
+    *,
+    fences: bool,
+    any_table: bool,
+) -> list[str]:
+    code = _code_lines(lines)
+    # A fenced criteria section, or a whole document in a bare fence.
+    unmask = not fences or not any(h and not c for h, c in zip(every, code, strict=True))
+    masks = [code, [False] * len(lines)] if unmask else [code]
+    found = (_table_criteria(lines, headings, m, any_table=any_table) for m in masks)
+    return next(filter(None, found), [])
+
+
 def parse_markdown(
     text: str, *, title: str | None = None, fences: bool = True, any_table: bool = True
 ) -> NormalizedSpec:
@@ -427,7 +451,20 @@ def parse_markdown(
     section_depth = 0  # heading level that opened the AC section
     title_seen = False
     continuing = False  # inside a bullet whose text may wrap onto later lines
-    for ln, h in zip(lines, headings, strict=True):
+    column: int | None = None  # where the open item's text starts, None: no open item
+    gap = ""  # the blank lines since the item's last line
+    code = _code_lines(lines) if fences else [False] * len(lines)
+    for ln, h, fenced in zip(lines, headings, code, strict=True):
+        b = _BULLET.match(ln)
+        if in_section and not continuing and column is not None and ln.strip():
+            # Markdown: after a blank line, a line indented as far as the item's text
+            # still belongs to the item, four more columns make it code. It is kept as
+            # it stands: it is often an exact output.
+            deeper = _indent(ln) - column
+            if deeper >= 0 and (not b or fenced or deeper >= _CODE_INDENT):
+                criteria[-1], gap = f"{criteria[-1]}{gap}\n{ln}", ""
+                continue
+            column = None
         if h:
             # Real specs group their criteria by requirement -- "### PROF-001 —
             # Display Name" under "## Acceptance Criteria". Every heading used
@@ -442,20 +479,22 @@ def parse_markdown(
                 section_depth=section_depth,
                 title_may_open=not deeper_ac_heading,
             )
+            column = None
             is_title_heading = not title_seen and len(h.group(1)) == 1
             title_seen = title_seen or is_title_heading
             if is_subheading or (not in_section and not is_title_heading):
                 prose.append(ln)
             continue
         if in_section:
-            b = _BULLET.match(ln)
             if b:
                 criteria.append(b.group(1))
                 continuing = True
+                column, gap = len(ln[: b.start(1)].expandtabs(_CODE_INDENT)), ""
             elif not ln.strip():
-                # A blank line closes the item. Without this, prose sitting
+                # A blank line ends the wrapped text. Without this, prose sitting
                 # under the AC bullets would be glued onto the last criterion.
                 continuing = False
+                gap += "\n"
             elif continuing and criteria:
                 # A wrapped bullet (PFactory#510). This branch did not exist, so
                 # the continuation was silently dropped and the criterion kept
@@ -477,20 +516,12 @@ def parse_markdown(
     # 2) fall back to inline AC#N markers. Those lines stay in the prose too:
     # duplicating them costs nothing, whereas a second exclusion pass would
     # risk dropping a line that merely mentions an AC.
-    if not criteria:
-        for ln in lines:
-            m = _AC_INLINE.search(ln)
-            if m:
-                criteria.append(m.group(1))
+    criteria = criteria or [m.group(1) for m in map(_AC_INLINE.search, lines) if m]
 
     # 3) tables, only where the two ways above found nothing: a document that
     # imported before gives the same result (#1292).
-    code = _code_lines(lines)
-    # A fenced criteria section, or a whole document in a bare fence.
-    unmask = not fences or not any(h and not c for h, c in zip(every, code, strict=True))
-    masks = [code, [False] * len(lines)] if unmask else [code]
-    found = (_table_criteria(lines, headings, m, any_table=any_table) for m in masks)
-    criteria = criteria or next(filter(None, found), [])
+    if not criteria:
+        criteria = _first_table_criteria(lines, headings, every, fences=fences, any_table=any_table)
 
     acs = _number(criteria)
     if not acs:

@@ -64,18 +64,18 @@ def _criterion_anchor(
     """Locate the line holding the criterion a finding names, or None."""
     # The negative lookahead keeps "AC#1" from matching "AC#10".
     by_id = re.compile(rf"{re.escape(cid)}(?!\d)")
+    text = next((c.text for c in criteria if c.id == cid), "")
     for i, line in enumerate(lines):
         if by_id.search(line):
             excerpt = line.strip()[:160]
-            return excerpt, i + 1, excerpt
+            # The whole criterion: an accepted suggestion replaces all of it (#1357).
+            return excerpt, i + 1, max(excerpt, text, key=len)
     # Documents that state the requirement without repeating its identifier.
-    text = next((c.text for c in criteria if c.id == cid), "")
-    needle = text.strip()[:60]
+    needle = text.strip().partition("\n")[0][:60]
     if needle:
         for i, line in enumerate(lines):
             if needle in line:
-                excerpt = line.strip()[:160]
-                return excerpt, i + 1, excerpt
+                return line.strip()[:160], i + 1, text
     return None
 
 

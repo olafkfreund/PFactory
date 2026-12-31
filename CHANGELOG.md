@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.11.4 - 2026-12-31
+
+### Bug Fixes
+
+- A criterion keeps the indented block after a blank line, for example an exact output. The import dropped it without
+  a word (#1357).
+- A plan that names its access scope in the plural ("no permissions beyond ...") is no longer stopped for lacking one
+  (#1357).
+
 ## 0.11.3 - 2026-12-31
 
 ### Bug Fixes
