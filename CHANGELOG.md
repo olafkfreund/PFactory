@@ -8,6 +8,8 @@
   an empty repository said Python (#1352).
 - A criterion keeps the indented block after a blank line, for example an exact output. The import dropped it without
   a word (#1357).
+- A plan that names its access scope in the plural ("no permissions beyond ...") is no longer stopped for lacking one
+  (#1357).
 
 ## 0.11.2 - 2026-12-30
 

@@ -282,6 +282,14 @@ _AC_INLINE = re.compile(r"\bAC\s*#?\s*\d+\s*[:.\-]\s*(.*\S)", re.IGNORECASE)
 _AC_HEADING_WORDS = ("acceptance criteria", "acceptance", "requirements")
 
 
+_CODE_INDENT = 4  # Markdown: columns of a tab stop, and of indented code
+
+
+def _indent(line: str) -> int:
+    wide = line.expandtabs(_CODE_INDENT)
+    return len(wide) - len(wide.lstrip())
+
+
 def _has_deeper_ac_heading(headings: list[re.Match[str] | None]) -> bool:
     """True when a heading below level 1 names the acceptance criteria."""
     return any(
@@ -429,7 +437,19 @@ def parse_markdown(
     continuing = False  # inside a bullet whose text may wrap onto later lines
     column: int | None = None  # where the open item's text starts, None: no open item
     gap = ""  # the blank lines since the item's last line
-    for ln, h in zip(lines, headings, strict=True):
+    code = _code_lines(lines) if fences else [False] * len(lines)
+    for ln, h, fenced in zip(lines, headings, code, strict=True):
+        b = _BULLET.match(ln)
+        if in_section and not continuing and column is not None and ln.strip():
+            # Markdown: after a blank line, a line indented as far as the item's text
+            # still belongs to the item, four more columns make it code. It is kept as
+            # it stands: it is often an exact output.
+            deeper = _indent(ln) - column
+            if deeper >= 0 and (not b or fenced or deeper >= _CODE_INDENT):
+                criteria[-1] += f"{gap}\n{ln}"
+                gap = ""
+                continue
+            column = None
         if h:
             # Real specs group their criteria by requirement -- "### PROF-001 —
             # Display Name" under "## Acceptance Criteria". Every heading used
@@ -451,26 +471,16 @@ def parse_markdown(
                 prose.append(ln)
             continue
         if in_section:
-            b = _BULLET.match(ln)
             if b:
                 criteria.append(b.group(1))
                 continuing = True
-                column, gap = len(ln[: b.start(1)].expandtabs()), ""
+                column, gap = len(ln[: b.start(1)].expandtabs(_CODE_INDENT)), ""
             elif not ln.strip():
                 # A blank line ends the wrapped text. Without this, prose sitting
                 # under the AC bullets would be glued onto the last criterion.
                 continuing = False
                 gap += "\n"
-            elif not continuing:
-                # Markdown: indented this far, the line still belongs to the item.
-                # Its layout is kept: it is often an exact output.
-                indent = len(ln.expandtabs()) - len(ln.expandtabs().lstrip())
-                if column is not None and indent >= column:
-                    criteria[-1] += f"{gap}\n{ln.rstrip()}"
-                    gap = ""
-                else:
-                    column = None
-            elif criteria:
+            elif continuing and criteria:
                 # A wrapped bullet (PFactory#510). This branch did not exist, so
                 # the continuation was silently dropped and the criterion kept
                 # only its first line — losing the half that carries the
