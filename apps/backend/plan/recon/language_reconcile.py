@@ -341,6 +341,19 @@ def detect_spec_language_signal(plan: NormalizedPlan) -> tuple[str | None, str |
     return None, None
 
 
+def named_languages(plan: NormalizedPlan) -> set[str]:
+    """Every language the spec text gives a signal for, scripts of a page left out."""
+    text = " ".join(
+        [plan.title, plan.description, *(c.text for c in plan.criteria), plan.raw_text or ""]
+    )
+    text, _ = _split_page_scripts(text)
+    return {
+        lang
+        for lang, pattern in (*_NAME_PATTERNS, *_WEAK_PATTERNS, *_TOOL_PATTERNS)
+        if pattern.search(text)
+    }
+
+
 def detect_spec_language(plan: NormalizedPlan) -> str | None:
     """Best-effort: the language the spec text *asks for*, or None if unstated."""
     return detect_spec_language_signal(plan)[0]
