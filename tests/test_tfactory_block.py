@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import pytest
+
 from plan.decompose.models import ChildIssue, EpicPlan
 from plan.emit.contract_builder import build_task_contract
+from plan.emit.environment_block import attach_environment
 from plan.emit.task_contract import validate_contract
 from plan.emit.tfactory_block import attach_tfactory, build_tfactory
 from plan.models import Criterion, NormalizedPlan
@@ -68,3 +71,42 @@ def test_attach_keeps_contract_valid() -> None:
     contract = attach_tfactory(build_task_contract(plan, epic), plan, epic)
     assert validate_contract(contract) == []
     assert "unit" in contract["tfactory"]["lanes"]
+
+
+# The epic of nearly every plan has these children; they made each plan a Python plan (#1352).
+_REAL_EPIC = [ChildIssue(key=k, title=k, kind=k) for k in ("feature", "testing", "cicd")]
+
+
+@pytest.mark.parametrize(
+    ("brief", "language", "framework", "command", "packages"),
+    [
+        (
+            "A command-line tool written in Go. The rest of the input is read from the next line.",
+            "go", "go-test", "go test ./...", ["gotestsum", "gocover-cobertura"],
+        ),
+        (
+            "A Rust tool, tested with cargo test. The rest stay removed.",
+            "rust", "cargo-test", "cargo test", ["clippy"],
+        ),
+        ("A TypeScript tool on Node with vitest.", "typescript", "vitest", "npm test", []),
+        ("A TypeScript library tested with jest.", "typescript", "jest", "npm test", []),
+        ("A Python tool tested with pytest.", "python", "pytest", "pytest -q", []),
+    ],
+)
+def test_the_language_of_the_brief_decides(brief, language, framework, command, packages) -> None:
+    plan, epic = _plan(description=brief), _epic(_REAL_EPIC)
+    contract = attach_environment(attach_tfactory(build_task_contract(plan, epic), plan, epic))
+    assert validate_contract(contract) == []
+    tf, env = contract["tfactory"], contract["environment"]
+    assert (tf["language"], tf["language_source"]) == (language, "detected")
+    assert tf["lanes"] == ["unit"]
+    assert tf["frameworks"] == {"unit": framework}
+    assert env["language"] == language
+    assert env["verify_commands"] == [command]
+    assert env["system_packages"] == packages
+
+
+def test_node_api_lane_uses_the_unit_framework() -> None:
+    plan = _plan(description="A TypeScript REST service tested with vitest")
+    frameworks = build_tfactory(plan, _epic(_REAL_EPIC))["frameworks"]
+    assert frameworks == {"unit": "vitest", "api": "vitest"}

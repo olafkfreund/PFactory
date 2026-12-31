@@ -21,6 +21,23 @@ if TYPE_CHECKING:
 _DEFAULT_COVERAGE = 0.8
 _DEFAULT_API_BASE = "http://localhost:8000"
 
+# Languages for which TFactory has a unit lane and no other. The packages are the
+# tools the build and verify lanes call beside the language's own toolchain.
+UNIT_ONLY_LANGUAGES: dict[str, dict[str, Any]] = {
+    "go": {
+        "framework": "go-test",
+        "command": "go test ./...",
+        "packages": ["gotestsum", "gocover-cobertura"],
+        "proof": "go version",
+    },
+    "rust": {
+        "framework": "cargo-test",
+        "command": "cargo test",
+        "packages": ["clippy"],
+        "proof": "cargo --version",
+    },
+}
+
 
 def _plan_text(plan: NormalizedPlan) -> str:
     return " ".join(
@@ -116,11 +133,11 @@ def build_tfactory(plan: NormalizedPlan, epic: EpicPlan) -> dict[str, Any]:
         {"testing", "cicd"} & kinds
     )
     node_ish = _any(text, ("jest", "npm", "node", "react", "vitest", "next"))
-    # RFC-0010: when reconnaissance read the repo, its actual language wins over
-    # the plan-text guess (fixes the #585 wrong-language trap at the source).
-    repo_map = getattr(plan, "repo_map", None)
-    if repo_map is not None and getattr(repo_map, "available", False) and repo_map.languages:
-        primary = repo_map.languages[0]
+    # RFC-0010: the repo's actual language, else the one the brief names, wins over
+    # the word search above: nearly every epic has a testing or cicd child, which
+    # made every plan for an empty repository a Python plan (#1352).
+    primary = _resolved_language(plan)
+    if primary:
         python_ish = primary == "python"
         node_ish = primary in ("typescript", "javascript")
     api = _any(text, ("api", "endpoint", "rest", "fastapi", "express", "graphql")) or (
@@ -134,6 +151,19 @@ def build_tfactory(plan: NormalizedPlan, epic: EpicPlan) -> dict[str, Any]:
         wanted = {"unit": True, "api": api, "browser": browser, "integration": integration}
         return _native_block(plan, epic, descriptor, wanted)
 
+    unit_only = UNIT_ONLY_LANGUAGES.get(primary or "")
+    if unit_only:
+        return {
+            "language": primary,
+            "language_source": "detected",
+            "lanes": ["unit"],
+            "frameworks": {"unit": unit_only["framework"]},
+            "coverage_target": _DEFAULT_COVERAGE,
+            "mutation_scope": [],
+            "security_scope": [],
+            "ac_to_code_map": build_ac_to_code_map(plan, epic),
+        }
+
     lanes = ["unit"]
     if api:
         lanes.append("api")
@@ -142,10 +172,11 @@ def build_tfactory(plan: NormalizedPlan, epic: EpicPlan) -> dict[str, Any]:
     if integration:
         lanes.append("integration")
 
-    unit_fw = "pytest" if (python_ish or not node_ish) else "jest"
+    node_fw = "vitest" if "vitest" in text and "jest" not in text else "jest"
+    unit_fw = "pytest" if (python_ish or not node_ish) else node_fw
     frameworks = {"unit": unit_fw}
     if api:
-        frameworks["api"] = "pytest" if python_ish else "jest"
+        frameworks["api"] = unit_fw
     if browser:
         frameworks["browser"] = "playwright"
 
