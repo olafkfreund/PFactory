@@ -145,6 +145,11 @@ def build_tfactory(plan: NormalizedPlan, epic: EpicPlan) -> dict[str, Any]:
             "ac_to_code_map": build_ac_to_code_map(plan, epic),
         }
 
+    if primary in NODE_LANGUAGES:
+        # TFactory runs vitest and jest in the unit lane only: no started app, no
+        # base address. A planned "api" lane made it expect both (#1352).
+        api = integration = False
+
     lanes = ["unit"]
     if api:
         lanes.append("api")

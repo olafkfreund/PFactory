@@ -10,6 +10,7 @@ from plan.emit.contract_emit import assemble_contract
 from plan.emit.environment_block import attach_environment
 from plan.emit.task_contract import validate_contract
 from plan.emit.tfactory_block import attach_tfactory, build_tfactory
+from plan.emit.tier_profile import apply_tier
 from plan.models import Criterion, NormalizedPlan, RepoMap
 
 
@@ -107,10 +108,14 @@ def test_the_language_of_the_brief_decides(brief, language, framework, command, 
     assert env["system_packages"] == packages
 
 
-def test_node_api_lane_uses_the_unit_framework() -> None:
-    plan = _plan(description="A TypeScript REST service tested with vitest")
-    frameworks = build_tfactory(plan, _epic(_REAL_EPIC))["frameworks"]
-    assert frameworks == {"unit": "vitest", "api": "vitest"}
+@pytest.mark.parametrize("tier", ["low", "medium", "hard"])
+def test_node_plans_ask_only_for_the_lane_tfactory_runs(tier) -> None:
+    brief = "A TypeScript REST service with an API and a docker database, tested with vitest"
+    contract = apply_tier(_contract(brief), tier)
+    assert contract["tfactory"]["lanes"] == ["unit"]
+    assert contract["tfactory"]["frameworks"] == {"unit": "vitest"}
+    assert "endpoints" not in contract["tfactory"]
+    assert contract["environment"]["verify_commands"] == ["npm test"]
 
 
 def _contract(description: str, **kw) -> dict:
