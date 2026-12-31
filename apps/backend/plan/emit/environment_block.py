@@ -28,6 +28,8 @@ import logging
 import re
 from typing import Any
 
+from plan.emit.language_profile import UNIT_ONLY_LANGUAGES
+
 logger = logging.getLogger(__name__)
 _EXACT_VERSION = re.compile(r"[0-9]{1,4}(\.[0-9]{1,4}){0,2}")
 _CLAUSE = re.compile(r"(~=|==|!=|<=|>=|<|>)\s*([0-9]{1,4}(?:\.[0-9]{1,4}){0,2})(\.\*)?")
@@ -189,6 +191,21 @@ def derive_environment(contract: dict) -> dict | None:
     lane_language = str(
         tf.get("language") or ("python" if unit_fw == "pytest" else "typescript")
     ).lower()
+    unit_only = UNIT_ONLY_LANGUAGES.get(lane_language)
+    if unit_only:
+        env: dict[str, Any] = {
+            "language": lane_language,
+            "verify_commands": [unit_only["command"]],
+            "system_packages": list(unit_only["packages"]),
+            "provisioning": {"method": "nix", "ref": "flake.nix", "generated": True},
+            # Modules and crates are fetched when the tests are built.
+            "network": "restricted",
+            "proof": {"verify": [unit_only["proof"]]},
+        }
+        toolchain = contract_toolchain(baseline.get("versions") or {})
+        if toolchain:
+            env["toolchain"] = toolchain
+        return env
     if lane_language not in ("python", "typescript", "javascript"):
         # FAIL CLOSED. Reaching here means the tfactory block names a language
         # (swift, kotlin, ...) that _descriptor_environment could not resolve —
@@ -227,7 +244,7 @@ def derive_environment(contract: dict) -> dict | None:
     # framework-derived language.
     reported_language = (baseline.get("languages") or [lane_language])[0]
 
-    env: dict[str, Any] = {
+    env = {
         "language": reported_language,
         "verify_commands": verify_commands,
         "system_packages": system_packages,
