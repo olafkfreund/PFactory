@@ -12,6 +12,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from plan.emit.language_profile import (
+    NODE_LANGUAGES,
+    UNIT_ONLY_LANGUAGES,
+    deliverable_language,
+)
 from plan.recon.delta import build_ac_to_code_map
 
 if TYPE_CHECKING:
@@ -20,23 +25,6 @@ if TYPE_CHECKING:
 
 _DEFAULT_COVERAGE = 0.8
 _DEFAULT_API_BASE = "http://localhost:8000"
-
-# Languages for which TFactory has a unit lane and no other. The packages are the
-# tools the build and verify lanes call beside the language's own toolchain.
-UNIT_ONLY_LANGUAGES: dict[str, dict[str, Any]] = {
-    "go": {
-        "framework": "go-test",
-        "command": "go test ./...",
-        "packages": ["gotestsum", "gocover-cobertura"],
-        "proof": "go version",
-    },
-    "rust": {
-        "framework": "cargo-test",
-        "command": "cargo test",
-        "packages": ["clippy"],
-        "proof": "cargo --version",
-    },
-}
 
 
 def _plan_text(plan: NormalizedPlan) -> str:
@@ -136,10 +124,10 @@ def build_tfactory(plan: NormalizedPlan, epic: EpicPlan) -> dict[str, Any]:
     # RFC-0010: the repo's actual language, else the one the brief names, wins over
     # the word search above: nearly every epic has a testing or cicd child, which
     # made every plan for an empty repository a Python plan (#1352).
-    primary = _resolved_language(plan)
+    primary = deliverable_language(plan)
     if primary:
         python_ish = primary == "python"
-        node_ish = primary in ("typescript", "javascript")
+        node_ish = primary in NODE_LANGUAGES
     api = _any(text, ("api", "endpoint", "rest", "fastapi", "express", "graphql")) or (
         "area:api" in labels or "service:api" in labels
     )
@@ -176,7 +164,7 @@ def build_tfactory(plan: NormalizedPlan, epic: EpicPlan) -> dict[str, Any]:
     unit_fw = "pytest" if (python_ish or not node_ish) else node_fw
     frameworks = {"unit": unit_fw}
     if api:
-        frameworks["api"] = unit_fw
+        frameworks["api"] = "pytest" if python_ish else node_fw
     if browser:
         frameworks["browser"] = "playwright"
 

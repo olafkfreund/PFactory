@@ -6,10 +6,11 @@ import pytest
 
 from plan.decompose.models import ChildIssue, EpicPlan
 from plan.emit.contract_builder import build_task_contract
+from plan.emit.contract_emit import assemble_contract
 from plan.emit.environment_block import attach_environment
 from plan.emit.task_contract import validate_contract
 from plan.emit.tfactory_block import attach_tfactory, build_tfactory
-from plan.models import Criterion, NormalizedPlan
+from plan.models import Criterion, NormalizedPlan, RepoMap
 
 
 def _plan(**kw) -> NormalizedPlan:
@@ -110,3 +111,62 @@ def test_node_api_lane_uses_the_unit_framework() -> None:
     plan = _plan(description="A TypeScript REST service tested with vitest")
     frameworks = build_tfactory(plan, _epic(_REAL_EPIC))["frameworks"]
     assert frameworks == {"unit": "vitest", "api": "vitest"}
+
+
+def _contract(description: str, **kw) -> dict:
+    return assemble_contract(_plan(description=description, **kw), _epic(_REAL_EPIC))
+
+
+@pytest.mark.parametrize(
+    ("brief", "command", "granted"),
+    [
+        ("A library written in Go", "go test ./...", "go"),
+        ("A library written in Rust", "cargo test", "cargo"),
+        ("A TypeScript library with vitest", "npm test", "npm"),
+    ],
+)
+def test_subtasks_run_the_same_tests_as_the_environment(brief, command, granted) -> None:
+    contract = _contract(brief)
+    checks = {s["id"]: s["verification"] for p in contract["phases"] for s in p["subtasks"]}
+    assert checks["testing"]["run"] == checks["cicd"]["run"] == command
+    assert contract["environment"]["verify_commands"] == [command]
+    assert granted in contract["required_commands"]
+    assert not {"pytest", "ruff", "uv"} & set(contract["required_commands"])
+
+
+def test_python_subtasks_keep_their_commands() -> None:
+    contract = _contract("A Python tool tested with pytest")
+    checks = {s["id"]: s["verification"] for p in contract["phases"] for s in p["subtasks"]}
+    assert checks["testing"]["run"] == "pytest"
+    assert checks["cicd"]["run"] == "ruff check . && pytest"
+    assert contract["required_commands"] == ["pytest", "ruff", "uv"]
+
+
+@pytest.mark.parametrize("tier", ["medium", "hard"])
+def test_a_tier_adds_no_lane_the_language_does_not_have(tier) -> None:
+    assert _contract("A library written in Go", autonomy_tier=tier)["tfactory"]["lanes"] == ["unit"]
+    assert "api" in _contract("A Python library", autonomy_tier=tier)["tfactory"]["lanes"]
+
+
+def test_a_migration_is_tested_in_its_target_language() -> None:
+    contract = _contract(
+        "Rewrite the tool",
+        change_mode="migration",
+        target_language="python",
+        migration={"target_language": "python"},
+        repo_map=RepoMap(available=True, languages=["go"]),
+    )
+    assert contract["tfactory"]["frameworks"]["unit"] == "pytest"
+    assert contract["environment"]["verify_commands"][0] == "pytest -q"
+
+
+def test_the_language_of_the_input_is_not_the_language_of_the_tool() -> None:
+    contract = _contract("A Python command-line tool that parses Rust manifests; tested with pytest")
+    assert contract["tfactory"]["frameworks"]["unit"] == "pytest"
+    assert contract["environment"]["language"] == "python"
+
+
+def test_a_language_without_a_profile_keeps_the_named_test_tool() -> None:
+    assert build_tfactory(_plan(description="Exercise a Java service using Jest"), _epic())["frameworks"]["unit"] == "jest"
+    api = build_tfactory(_plan(description="Check the REST endpoint with smoke.test.js"), _epic())
+    assert api["frameworks"]["api"] == "jest"

@@ -28,7 +28,7 @@ import logging
 import re
 from typing import Any
 
-from plan.emit.tfactory_block import UNIT_ONLY_LANGUAGES
+from plan.emit.language_profile import UNIT_ONLY_LANGUAGES
 
 logger = logging.getLogger(__name__)
 _EXACT_VERSION = re.compile(r"[0-9]{1,4}(\.[0-9]{1,4}){0,2}")
