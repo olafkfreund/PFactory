@@ -16,7 +16,10 @@ renders (missing sections are simply omitted). Never raises.
 
 from __future__ import annotations
 
+import textwrap
 from typing import Any
+
+from plan.ingest.artifacts import item_text
 
 # The three canonical document names (match spec-kit's artifact names).
 SPEC_DOC = "spec.md"
@@ -59,6 +62,11 @@ def _acceptance_criteria(contract: dict[str, Any]) -> list[str]:
     return []
 
 
+def _item(text: Any) -> str:
+    """A list item; its later lines are indented so they stay in it (#1359)."""
+    return "- " + item_text(str(text))
+
+
 def _subtasks(contract: dict[str, Any]) -> list[dict[str, Any]]:
     """Flatten ``phases[].subtasks[]`` in phase order."""
     out: list[dict[str, Any]] = []
@@ -97,7 +105,7 @@ def render_spec_md(contract: dict[str, Any], *, description: str = "") -> str:
     acs = _acceptance_criteria(contract)
     parts.append("## Acceptance Criteria\n")
     if acs:
-        parts.append("\n".join(f"- {ac}" for ac in acs) + "\n")
+        parts.append("\n".join(_item(ac) for ac in acs) + "\n")
     else:
         parts.append("_No explicit acceptance criteria recorded._\n")
 
@@ -220,7 +228,7 @@ def render_tasks_md(contract: dict[str, Any]) -> str:
             parts.append(f"  - complexity: {complexity}")
         for ac in st.get("acceptance_criteria") or []:
             if str(ac).strip():
-                parts.append(f"  - AC: {ac}")
+                parts.append("  - AC: " + textwrap.indent(str(ac), "    ").lstrip())
     parts.append("")
     return "\n".join(parts).rstrip() + "\n"
 

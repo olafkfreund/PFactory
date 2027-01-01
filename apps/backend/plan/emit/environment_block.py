@@ -28,7 +28,7 @@ import logging
 import re
 from typing import Any
 
-from plan.emit.language_profile import UNIT_ONLY_LANGUAGES
+from plan.emit.language_profile import JAVA_GRADLE, UNIT_ONLY_LANGUAGES
 
 logger = logging.getLogger(__name__)
 _EXACT_VERSION = re.compile(r"[0-9]{1,4}(\.[0-9]{1,4}){0,2}")
@@ -193,6 +193,9 @@ def derive_environment(contract: dict) -> dict | None:
     ).lower()
     unit_only = UNIT_ONLY_LANGUAGES.get(lane_language)
     if unit_only:
+        # Gradle-built Java: the granted tool is the contract's record of it (#1354).
+        if lane_language == "java" and "gradle" in (contract.get("required_commands") or []):
+            unit_only = {**unit_only, **JAVA_GRADLE}
         env: dict[str, Any] = {
             "language": lane_language,
             "verify_commands": [unit_only["command"]],
@@ -234,6 +237,13 @@ def derive_environment(contract: dict) -> dict | None:
     # hermetic.
     needs_net = browser or "api" in lanes or "integration" in lanes
     network = "restricted" if needs_net else "none"
+
+    # A Java plan with a Jest or vitest frontend: the language brings Node only (#1354).
+    granted = contract.get("required_commands") or []
+    java_build = [pkg for tool, pkg in (("mvn", "maven"), ("gradle", "gradle")) if tool in granted]
+    if java_build:
+        system_packages += ["jdk21", *java_build]
+        network = "restricted"
 
     proof: list[str] = ["python --version" if lane_language == "python" else "node --version"]
     if browser:

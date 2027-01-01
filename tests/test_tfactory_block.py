@@ -197,3 +197,129 @@ def test_a_language_without_a_profile_keeps_the_named_test_tool() -> None:
     assert java["frameworks"]["unit"] == "jest"
     api = build_tfactory(_plan(description="Check the REST endpoint with smoke.test.js"), _epic())
     assert api["frameworks"]["api"] == "jest"
+
+
+# #1346: a framework counts by its whole name; "next" and "rest" are English words.
+@pytest.mark.parametrize(
+    ("sentence", "lanes"),
+    [
+        ("A Next.js app with a settings screen", ["browser"]),
+        ("A nextjs dashboard", ["browser"]),
+        ("A React frontend", ["browser"]),
+        ("Vue components in a SvelteKit shell", ["browser"]),
+        ("A REST API for orders", ["api"]),
+        ("A RESTful service", ["api"]),
+        ("Express endpoints for the cart", ["api"]),
+        ("Publish an OpenAPI schema", ["api"]),
+        ("A FastAPI service", ["api"]),
+        ("The next ok check runs the job", []),
+        ("Go to the next page of the report", []),
+        ("The service is restarted at night", []),
+        ("A list of items of interest", []),
+        ("Keep the rest of the file", []),
+        ("Accept capital letters", []),
+        ("The value is expressed in bytes", []),
+    ],
+)
+def test_the_words_of_a_sentence_decide_the_lanes(sentence, lanes) -> None:
+    tf = build_tfactory(_plan(description=sentence), _epic())
+    assert tf["lanes"] == ["unit", *lanes]
+
+
+@pytest.mark.parametrize("word", ["next", "rest"])
+def test_an_english_word_is_not_a_sign_of_node(word) -> None:
+    tf = build_tfactory(_plan(description=f"Run the {word} check"), _epic())
+    assert tf["language_source"] == "default"
+
+
+def _checks(contract: dict) -> dict:
+    return {s["id"]: s["verification"] for p in contract["phases"] for s in p["subtasks"]}
+
+
+# #1354: Swift, Kotlin and Java are tested with their own tools at every tier.
+@pytest.mark.parametrize("tier", ["low", "medium", "hard"])
+@pytest.mark.parametrize(
+    ("brief", "language", "command", "tool", "packages", "extra_lanes"),
+    [
+        ("A Swift package", "swift", "swift test", "swift", None, []),
+        (
+            "A Kotlin library",
+            "kotlin",
+            "gradle test --no-daemon --console=plain",
+            "gradle",
+            None,
+            ["api", "mutation"],
+        ),
+        ("A Java service", "java", "mvn test", "mvn", [], []),
+        ("A service written in Java with Maven", "java", "mvn test", "mvn", [], []),
+        ("A Java service built with Gradle", "java", "gradle test", "gradle", ["gradle"], []),
+        ("A Java tool that reads Python wheels", "java", "mvn test", "mvn", [], []),
+    ],
+)
+def test_a_jvm_or_swift_plan_asks_for_no_pytest(  # noqa: PLR0913
+    brief, language, command, tool, packages, extra_lanes, tier
+) -> None:
+    contract = _contract(brief, autonomy_tier=tier)
+    assert validate_contract(contract) == []
+    checks = _checks(contract)
+    assert checks["testing"] == checks["cicd"] == {"type": "command", "run": command}
+    assert contract["required_commands"] == [tool]
+    assert "pytest" not in str(contract["tfactory"]) + str(contract["environment"])
+    assert contract["tfactory"]["language"] == language
+    assert set(contract["tfactory"]["lanes"]) <= {"unit", *(extra_lanes if tier != "low" else [])}
+    if packages is not None:
+        assert contract["tfactory"]["frameworks"] == {"unit": "maven"}
+        assert contract["environment"]["verify_commands"] == [command]
+        assert contract["environment"]["system_packages"] == packages
+
+
+def test_a_java_plan_without_a_testing_child_is_java() -> None:
+    assert build_tfactory(_plan(description="A Java service"), _epic())["language"] == "java"
+
+
+@pytest.mark.parametrize(
+    ("brief", "command", "granted"),
+    [
+        (
+            "A Java service with a React page tested with Jest",
+            "mvn test && npm test",
+            ["jest", "mvn", "npm"],
+        ),
+        (
+            "A Java service built with Gradle; Jest for the page",
+            "gradle test && npm test",
+            ["gradle", "jest", "npm"],
+        ),
+    ],
+)
+def test_a_java_plan_with_jest_keeps_both(brief, command, granted) -> None:
+    contract = _contract(brief)
+    assert _checks(contract)["testing"]["run"] == command
+    assert _checks(contract)["cicd"]["run"] == command
+    assert contract["required_commands"] == granted
+    assert contract["tfactory"]["frameworks"]["unit"] == "jest"
+
+
+def test_javascript_is_not_java() -> None:
+    assert _contract("A tool written in JavaScript")["tfactory"]["language"] == "typescript"
+
+
+@pytest.mark.parametrize(
+    ("brief", "tools"),
+    [
+        ("A Java service built with Gradle; Jest for the page", ["jdk21", "gradle"]),
+        ("A Java service with a React page tested with Jest", ["jdk21", "maven"]),
+    ],
+)
+def test_a_java_plan_with_jest_gets_both_toolchains(brief, tools) -> None:
+    env = _contract(brief)["environment"]
+    assert env["language"] == "typescript"  # node comes from the language
+    assert set(tools) <= set(env["system_packages"])
+    assert env["network"] == "restricted"
+
+
+def test_the_word_python_does_not_turn_a_java_jest_plan_to_pytest() -> None:
+    brief = "A Java service that reads Python wheels, with a page tested with Jest"
+    tf = _contract(brief)["tfactory"]
+    assert (tf["language"], tf["frameworks"]["unit"]) == ("typescript", "jest")
+    assert "pytest" not in str(tf)
