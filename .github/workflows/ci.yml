@@ -570,7 +570,8 @@ jobs:
       - name: Pytest rmux acceptance (unit + integration round-trip)
         env:
           CI: "true"
-        run: apps/backend/.venv/bin/pytest tests/rmux/ -v
+        # The thread method also ends a hang in a worker thread, with all stacks (#1342).
+        run: apps/backend/.venv/bin/pytest tests/rmux/ -v --timeout=60 --timeout-method=thread
 
   evidence-acceptance:
     name: evidence (P7 acceptance)

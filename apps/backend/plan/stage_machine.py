@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import textwrap
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -150,6 +151,11 @@ def _extract_plan_fields(
     return int(resolved_issue), resolved_title, resolved_desc, criteria, children, langs
 
 
+def _item(text: str) -> str:
+    """A list item's text, with its later lines indented so they stay in it (#1359)."""
+    return text.replace("\n", "\n  ")
+
+
 def _literal(text: str) -> str:
     """Keep issue text inside an indented Markdown literal block."""
     return "\n".join(f"    {line}" for line in text.splitlines())
@@ -171,7 +177,7 @@ def render_stage_intent(  # noqa: PLR0913 - template renderer options
     )
     problem = desc or f"Resolve issue #{issue}: {resolved_title}."
     outcome = (
-        "\n".join(f"- {item}" for item in criteria)
+        "\n".join(f"- {_item(item)}" for item in criteria)
         if criteria
         else f"- Deliver the requested change for issue #{issue} ({resolved_title})."
     )
@@ -234,7 +240,9 @@ def render_stage_spec(  # noqa: PLR0913 - template renderer options
     else:
         design = desc or f"Implement the changes required for {resolved_title}."
     lanes_line = f"- Verification lanes: `{', '.join(verify_lanes)}`\n" if verify_lanes else ""
-    ver_items = "\n".join(f"- {c}" for c in criteria) if criteria else "- Run unit and lint checks."
+    ver_items = (
+        "\n".join(f"- {_item(c)}" for c in criteria) if criteria else "- Run unit and lint checks."
+    )
     rejected = (
         "- Direct implementation without staged draft-PR review: "
         "rejected by hard-tier stage policy."
@@ -290,10 +298,13 @@ def render_stage_plan(  # noqa: PLR0913 - template renderer options
             )
         steps = "\n\n".join(step_lines)
     elif criteria:
-        steps = "\n\n".join(
-            f"{idx}. {item} → verify by test suite\n   Traps: none"
-            for idx, item in enumerate(criteria, start=1)
-        )
+        step_lines = []
+        for idx, item in enumerate(criteria, start=1):
+            # The rest of the criterion follows the step, never its last output line.
+            first, newline, rest = item.partition("\n")
+            block = newline + textwrap.indent(rest, "   ") if newline else ""
+            step_lines.append(f"{idx}. {first} → verify by test suite\n   Traps: none{block}")
+        steps = "\n\n".join(step_lines)
     else:
         steps = (
             f"1. Implement {resolved_title} → verify by unit tests\n"

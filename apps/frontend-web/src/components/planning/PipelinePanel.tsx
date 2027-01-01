@@ -96,7 +96,7 @@ function EpicChildRow({ child }: { child: EpicChild }) {
                 {child.acceptance_criteria.map((ac, i) => (
                   <li key={i} className="flex gap-2 text-xs text-foreground/80">
                     <span className="mt-0.5 h-1.5 w-1.5 shrink-0 rounded-full bg-primary/60 mt-1" aria-hidden />
-                    {ac}
+                    <span className="whitespace-pre-wrap">{ac}</span>
                   </li>
                 ))}
               </ul>
@@ -220,7 +220,7 @@ export function PipelinePanel({ session }: Props) {
                 {plan.criteria.slice(0, 5).map((c) => (
                   <li key={c.id} className="flex gap-2 text-xs text-foreground/80">
                     <span className="font-mono text-muted-foreground">{c.id}</span>
-                    <span>{c.text}</span>
+                    <span className="whitespace-pre-wrap">{c.text}</span>
                   </li>
                 ))}
                 {plan.criteria.length > 5 && (

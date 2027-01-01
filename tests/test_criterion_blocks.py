@@ -5,7 +5,12 @@ from __future__ import annotations
 import pytest
 
 from plan.annotate.annotate import _criterion_anchor
+from plan.emit.docs.speckit_render import render_spec_md, render_tasks_md
+from plan.ingest.artifacts import ingest_artifacts
+from plan.models import Criterion, NormalizedPlan
 from plan.review.lenses.security import AUTH_RE
+from plan.stage_machine import render_stage_intent, render_stage_plan, render_stage_spec
+from plan.synthesize.testing_strategy import _render_document, select_for
 from spec_sources import parse_markdown
 
 HEAD = "# Tool\n\nWhat it does.\n\n## Acceptance Criteria\n\n"
@@ -80,3 +85,47 @@ def test_an_accepted_suggestion_keeps_the_whole_criterion():
 )
 def test_the_plural_states_an_access_scope_too(words):
     assert AUTH_RE.search(words)
+
+
+# #1359: the block keeps its line breaks where the criterion is shown or written.
+BLOCK = "AC2: exactly these lines:\n\n    requests: 3\n      2 600 /a"
+
+
+def _block_plan() -> NormalizedPlan:
+    return NormalizedPlan(
+        plan_id="001-tool",
+        title="Tool",
+        source_format="markdown",
+        criteria=[Criterion(id="AC1", text="one"), Criterion(id="AC2", text=BLOCK)],
+    ).with_hash()
+
+
+def test_a_staged_artifact_reads_the_block_back():
+    plan = _block_plan()
+    artifacts = {
+        "intent": render_stage_intent(plan, issue_number=1),
+        "spec": render_stage_spec(plan, "s", issue_number=1),
+        "plan": render_stage_plan(plan, "s", issue_number=1),
+    }
+    read, epic = ingest_artifacts(artifacts)
+    texts = [c.text for c in read.criteria]
+    assert texts[-2:] == ["AC1: one", f"AC2: {BLOCK}"]
+    assert len(epic.children) == 2
+    assert epic.children[1].title.endswith("exactly these lines: → verify by test suite")
+
+
+def test_the_testing_strategy_table_keeps_the_block_in_its_cell():
+    plan = _block_plan()
+    document = _render_document(plan, select_for(plan))
+    row = next(line for line in document.splitlines() if line.startswith("| `AC2`"))
+    assert "lines:<br><br>    requests: 3<br>      2 600 /a |" in row
+
+
+def test_the_speckit_documents_indent_every_line_of_the_block():
+    contract = {
+        "feature": "Tool",
+        "final_acceptance": [BLOCK],
+        "phases": [{"name": "p", "subtasks": [{"id": "C1", "acceptance_criteria": [BLOCK]}]}],
+    }
+    assert "  - AC: AC2: exactly these lines:\n\n        requests: 3\n" in render_tasks_md(contract)
+    assert "- AC2: exactly these lines:\n\n      requests: 3\n" in render_spec_md(contract)

@@ -15,6 +15,7 @@ files:
   - apps/backend/plan/emit/language_profile.py
   - apps/backend/plan/emit/tfactory_block.py
   - apps/backend/plan/emit/verification.py
+  - apps/backend/plan/emit/environment_block.py
   - apps/backend/plan/emit/tier_profile.py
   - apps/backend/plan/synthesize/testing_strategy.py
   - apps/backend/plan/emit/docs/speckit_render.py
@@ -27,6 +28,7 @@ files:
   - tests/test_tier_profile.py
   - tests/test_criterion_blocks.py
   - tests/test_server_start.py
+  - apps/frontend-web/src/components/planning/__tests__/PipelinePanel.test.tsx
   - tests/rmux/test_bridge.py
   - .github/workflows/ci.yml
   - CHANGELOG.md
@@ -140,9 +142,25 @@ Revert the merge commit.
 
 ## Deviations
 
+- `environment_block.py` also changes: a Gradle-built Java plan gets `gradle` from the granted tools, the contract's
+  only record of it.
+- A new panel test, `PipelinePanel.test.tsx`.
+- `ingest/artifacts.py` also removes a section's common indent. Reading back a staged artifact was worse than the issue
+  says: `stage_machine._literal` indents every section, so all criteria came back as one and all steps as one child.
+- Verification and tier tests are in `test_tfactory_block.py`; `test_verification.py` and `test_tier_profile.py` are
+  unchanged.
+
 ## Evidence
 
 - Before the change: `import server.routes.auto_fix` without `PYTHONPATH` → `ModuleNotFoundError: client_errors`;
   with `apps/backend` on the path `server.main` imports.
+- 1-4 red: `test_tfactory_block.py`, `test_criterion_blocks.py`, `test_server_start.py` → 33 failed, 63 passed
+- 1-4 green: these with the verification, tier, descriptor, speckit, synthesize, stage, contract and `tests/rmux/`
+  files, 8 workers → 607 passed
+- 3 panel: `src/components/planning/` red 1 failed, 155 passed; green 156 passed; `tsc --noEmit` clean
+- 5 red: race test with `sys.setswitchinterval(1e-6)` → stopped by the 40 s limit, a loop sits in `select`
+- 5 green: the same forced run 10 times → 10 passed; `CI=true pytest tests/rmux/` with the CI limit → 63 passed
+- Lint: `ruff check` adds nothing on changed files; `test_tfactory_block.py` has older format and line-length findings.
+  `ratchet_lint.py` sees no files until the change is committed.
 
 ## Review triage

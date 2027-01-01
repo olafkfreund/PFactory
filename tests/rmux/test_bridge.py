@@ -21,6 +21,8 @@ we don't want this layer's tests to depend on the DB hash-chain code.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
@@ -91,9 +93,12 @@ def app_with_bridge(tmp_path, monkeypatch) -> tuple[FastAPI, SessionRegistry]:
 
 
 @pytest.fixture
-def client(app_with_bridge) -> TestClient:
+def client(app_with_bridge) -> Iterator[TestClient]:
     app, _ = app_with_bridge
-    return TestClient(app)
+    # Entered, so all requests share one event loop as the server's do: a loop per
+    # request wakes the session's asyncio.Lock from the wrong thread and hangs (#1342).
+    with TestClient(app) as client:
+        yield client
 
 
 @pytest.fixture

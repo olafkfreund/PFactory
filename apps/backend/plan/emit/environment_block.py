@@ -28,7 +28,7 @@ import logging
 import re
 from typing import Any
 
-from plan.emit.language_profile import UNIT_ONLY_LANGUAGES
+from plan.emit.language_profile import JAVA_GRADLE, UNIT_ONLY_LANGUAGES
 
 logger = logging.getLogger(__name__)
 _EXACT_VERSION = re.compile(r"[0-9]{1,4}(\.[0-9]{1,4}){0,2}")
@@ -193,6 +193,9 @@ def derive_environment(contract: dict) -> dict | None:
     ).lower()
     unit_only = UNIT_ONLY_LANGUAGES.get(lane_language)
     if unit_only:
+        # Gradle-built Java: the granted tool is the contract's record of it (#1354).
+        if lane_language == "java" and "gradle" in (contract.get("required_commands") or []):
+            unit_only = {**unit_only, **JAVA_GRADLE}
         env: dict[str, Any] = {
             "language": lane_language,
             "verify_commands": [unit_only["command"]],

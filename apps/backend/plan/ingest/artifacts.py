@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import textwrap
 from collections.abc import Mapping
 
 from plan.decompose.models import ChildIssue, EpicPlan
@@ -30,17 +31,29 @@ def _section(text: str, name: str) -> str:
     if match is None:
         return ""
     end = re.search(r"(?m)^## ", headings[match.end() :])
-    return text[match.end() : match.end() + end.start() if end else None].strip()
+    # Staged artifacts hold a section as an indented block (stage_machine._literal).
+    return textwrap.dedent(text[match.end() : match.end() + end.start() if end else None]).strip()
 
 
 def _bullets(section: str) -> list[str]:
     items: list[str] = []
+    blank, block = 0, False  # blank lines since the item's last line; inside its block
     for line in section.splitlines():
         stripped = line.strip()
-        if re.match(r"^[-*+]\s+", stripped) and not line[:1].isspace():
+        if not stripped:
+            blank += 1
+        elif re.match(r"^[-*+]\s+", stripped) and not line[:1].isspace():
             items.append(re.sub(r"^[-*+]\s+", "", stripped))
-        elif items and stripped and line[:1].isspace():
-            items[-1] += " " + re.sub(r"^[-*+]\s+", "", stripped)
+            blank, block = 0, False
+        elif items and line[:1].isspace():
+            if blank or block:
+                # After a blank line the lines are a block and keep their shape (#1359).
+                kept = line[2:] if line[:2] == "  " else line.lstrip()
+                items[-1] += "\n" * (blank + 1) + kept
+                block = True
+            else:
+                items[-1] += " " + re.sub(r"^[-*+]\s+", "", stripped)
+            blank = 0
     return items
 
 
