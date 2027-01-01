@@ -13,7 +13,13 @@ if [ "${1:-}" = "--commit-only" ]; then
   commit_only=true
   shift
 fi
-tag="v${1:?usage: check-release-tag.sh [--commit-only] <version>}"
+version="${1-}"
+# The superseded check below compares x.y.z; `sort -V` puts 1.2.3-rc.1 after 1.2.3.
+if ! [[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "::error::'${version}' is not a plain x.y.z version, this workflow releases only those."
+  exit 1
+fi
+tag="v${version}"
 
 # A rerun of an old release would push its images over latest*, tag made or not.
 if ! "${commit_only}"; then

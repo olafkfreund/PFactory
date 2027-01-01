@@ -13,6 +13,7 @@ files:
   - spec/2027-01-01-1368-latest-after-tag.md
   - plan/2027-01-01-1368-latest-after-tag.md
   - .github/scripts/check-release-tag.sh
+  - .github/scripts/move-latest.sh
   - .github/workflows/release.yml
   - tests/test_release_scripts.py
   - CHANGELOG.md
@@ -60,10 +61,18 @@ Revert the merge commit. A `latest` left behind is moved with `docker buildx ima
 
 ## Deviations
 
+- The spec says the release concurrency group already runs releases one at a time. It did not: it was per ref. It is now
+  one group, `release`, for the repository.
+- The move of `latest*` is a script, `.github/scripts/move-latest.sh`, so a half-done move can be repeated by hand. It
+  checks for a newer tag again, and is the last step, after the SBOM upload.
+- Only plain x.y.z versions are released (no tag, release or `package.json` version has ever had a suffix).
+
 - The superseded check now stands once, before the tag is looked up, for both the free and the existing tag; with a
   newer version tagged it is reported ahead of "already has a release" or "another commit".
 
 ## Evidence
+
+- Review r1 red: 15 failed, 30 passed; green: `tests/test_release_scripts.py` → 45 passed
 
 - 1-2 red: `tests/test_release_scripts.py` → 7 failed, 27 passed
 - 1-2 green: the same file, 8 workers → 34 passed
@@ -71,3 +80,9 @@ Revert the merge commit. A `latest` left behind is moved with `docker buildx ima
 - Not proven before a real release: that the retag keeps the digest (the step fails if it does not)
 
 ## Review triage
+
+- codex-diff r1: 4 findings
+- codex-diff r1 F1 [blocker] releases on different refs can run side by side => fixed (.github/workflows/release.yml)
+- codex-diff r1 F2 [blocker] sort -V puts a pre-release after its final version => fixed (.github/scripts/check-release-tag.sh)
+- codex-diff r1 F3 [blocker] a failed retag cannot be recovered safely => fixed (.github/scripts/move-latest.sh)
+- codex-diff r1 F4 [blocker] a failed alias move skips the SBOM upload => fixed (.github/workflows/release.yml)

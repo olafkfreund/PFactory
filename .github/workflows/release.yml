@@ -28,7 +28,7 @@ on:
         default: ""
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 
 permissions:
@@ -268,24 +268,6 @@ jobs:
             --notes-file release-notes.md \
             --verify-tag
 
-      # Only now, for a release that exists, does `latest` move (#1368). By
-      # digest, so signatures and attestations still cover it.
-      - name: Point latest at the released images
-        if: steps.detect.outputs.should_release == 'true'
-        run: |
-          repo="ghcr.io/${{ github.repository_owner }}/pfactory"
-          move() {
-            # The release exists now, so a rerun is refused: say how to finish.
-            hint="finish by hand: docker buildx imagetools create -t $repo:$1 $repo@$2"
-            docker buildx imagetools create -t "$repo:$1" "$repo@$2" ||
-              { echo "::error::Could not move $1, $hint"; exit 1; }
-            got="$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$repo:$1")"
-            [ "$got" = "$2" ] ||
-              { echo "::error::$1 reads back as '$got', not the signed $2; $hint"; exit 1; }
-          }
-          move latest "${{ steps.build.outputs.digest }}"
-          move latest-rmux "${{ steps.build_rmux.outputs.digest }}"
-
       - name: Upload SBOM artifacts to GitHub release
         if: steps.detect.outputs.should_release == 'true'
         env:
@@ -293,3 +275,11 @@ jobs:
         run: |
           V="${{ steps.detect.outputs.new }}"
           gh release upload "v$V" sbom.spdx.json sbom.cyclonedx.json --clobber
+
+      # Only now, for a release that exists, does `latest` move (#1368). Last, so
+      # a failed move leaves the release complete.
+      - name: Point latest at the released images
+        if: steps.detect.outputs.should_release == 'true'
+        run: |
+          ./.github/scripts/move-latest.sh "${{ steps.detect.outputs.new }}" \
+            "${{ steps.build.outputs.digest }}" "${{ steps.build_rmux.outputs.digest }}"
