@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Bug Fixes
+
+- A terminal session that nobody watched no longer leaves a process behind when it ends. (#1366)
+
 ## 0.11.4 - 2026-12-31
 
 ### Bug Fixes

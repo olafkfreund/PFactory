@@ -56,4 +56,8 @@ None yet.
 
 ## Evidence
 
+- 1: `pytest tests/rmux/test_session.py` → 13 passed
+- 1 red: same command before the fix → 1 failed, the writer was still there
+- O1: same test
+
 ## Review triage
