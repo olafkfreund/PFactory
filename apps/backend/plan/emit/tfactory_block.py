@@ -15,8 +15,10 @@ from typing import TYPE_CHECKING, Any
 from plan.emit.language_profile import (
     NODE_LANGUAGES,
     PROFILED_LANGUAGES,
-    UNIT_ONLY_LANGUAGES,
     deliverable_language,
+    has_word,
+    plan_words,
+    unit_only_profile,
 )
 from plan.recon.delta import build_ac_to_code_map
 
@@ -108,23 +110,38 @@ def build_tfactory(plan: NormalizedPlan, epic: EpicPlan) -> dict[str, Any]:
     kinds = {c.kind for c in epic.children}
     labels = {label for c in epic.children for label in c.labels}
 
+    primary = deliverable_language(plan)
+    # A testing or CI child says nothing about a Java plan's language (#1354).
     python_ish = _any(text, ("pytest", "python", "fastapi", "django", "flask")) or bool(
-        {"testing", "cicd"} & kinds
+        primary != "java" and {"testing", "cicd"} & kinds
     )
-    node_ish = _any(text, ("jest", "npm", "node", "react", "vitest", "next"))
+    node_ish = has_word(
+        text, ("jest", "npm", "node", "nodejs", "react", "reactjs", "vitest", "next.js", "nextjs")
+    )
     # RFC-0010: the repo's actual language, else the one the brief names, wins over
     # the word search above: nearly every epic has a testing or cicd child, which
     # made every plan for an empty repository a Python plan (#1352).
     repo_map = getattr(plan, "repo_map", None)
     repo_known = repo_map is not None and getattr(repo_map, "available", False)
-    primary = deliverable_language(plan)
-    if primary and (repo_known or primary in PROFILED_LANGUAGES):
+    unit_only = unit_only_profile(primary, plan)
+    # Java with no profile here names Jest or vitest: the words decide, as above.
+    mixed_java = primary == "java" and unit_only is None
+    if mixed_java:  # the frontend's framework, whatever else the text names
+        python_ish, node_ish = False, True
+    elif primary and (repo_known or primary in PROFILED_LANGUAGES):
         python_ish = primary == "python"
         node_ish = primary in NODE_LANGUAGES
-    api = _any(text, ("api", "endpoint", "rest", "fastapi", "express", "graphql")) or (
-        "area:api" in labels or "service:api" in labels
+    # Framework names count as whole words; "REST" only in capitals (#1346).
+    api = (
+        _any(text, ("endpoint", "fastapi", "graphql"))
+        or has_word(text, ("api", "apis", "openapi", "express", "expressjs", "restful"))
+        or has_word(plan_words(plan), ("REST",))
+        or "area:api" in labels
+        or "service:api" in labels
     )
-    browser = _any(text, ("frontend", "react", "playwright", "browser", "vue", "svelte", "next"))
+    browser = _any(text, ("frontend", "playwright", "browser")) or has_word(
+        text, ("react", "reactjs", "vue", "vuejs", "svelte", "sveltekit", "next.js", "nextjs")
+    )
     integration = _any(text, ("integration", "docker", "compose", "database", "postgres", "redis"))
 
     descriptor = _native_descriptor(plan)
@@ -132,7 +149,6 @@ def build_tfactory(plan: NormalizedPlan, epic: EpicPlan) -> dict[str, Any]:
         wanted = {"unit": True, "api": api, "browser": browser, "integration": integration}
         return _native_block(plan, epic, descriptor, wanted)
 
-    unit_only = UNIT_ONLY_LANGUAGES.get(primary or "")
     if unit_only:
         return {
             "language": primary,
@@ -149,9 +165,6 @@ def build_tfactory(plan: NormalizedPlan, epic: EpicPlan) -> dict[str, Any]:
         # TFactory runs vitest and jest in the unit lane only: no started app, no
         # base address. A planned "api" lane made it expect both (#1352).
         api = integration = False
-        # "Read the next line" is not a page: only Next.js by its name is.
-        pages = ("frontend", "react", "playwright", "browser", "vue", "svelte", "next.js", "nextjs")
-        browser = _any(text, pages)
 
     lanes = ["unit"]
     if api:

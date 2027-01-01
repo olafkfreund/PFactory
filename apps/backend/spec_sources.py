@@ -166,6 +166,59 @@ def _sniff(text: str) -> SpecFormat:
 # ── helpers ────────────────────────────────────────────────────────────
 
 
+# ── lists PFactory writes itself (#1359) ──────────────────────────────
+#
+# One reversible rule for every writer and reader: each later line of an item is
+# indented by the item indent, a blank line stays empty, and the reader removes
+# exactly that. The frontmatter line says a file was written this way; other files
+# are read as Markdown that a person wrote.
+
+LIST_MARKER = "criteria_format: indented"
+_ITEM_INDENT = "  "  # the width of "- "
+
+
+def item_text(text: str) -> str:
+    """The text of one item, as it is written after "- "."""
+    first, *rest = text.replace("\r\n", "\n").split("\n")
+    return "\n".join([first, *(_ITEM_INDENT + ln if ln.strip() else "" for ln in rest)])
+
+
+def is_marked_list(text: str) -> bool:
+    front = re.match(r"\A\ufeff?---\n(.*?)\n---\n", text, re.DOTALL)
+    return front is not None and LIST_MARKER in front[1].split("\n")
+
+
+def read_marked_items(text: str, heading: str, *, indent: str = "") -> list[str]:
+    """The items under the last ``## heading`` of a marked file.
+
+    ``indent`` is what the whole section is indented by.
+    """
+    lines = text.replace("\r\n", "\n").split("\n")
+    starts = [i for i, ln in enumerate(lines) if ln.rstrip() == f"## {heading}"]
+    if not starts:
+        return []
+    items: list[str] = []
+    blank = 0
+    for raw in lines[starts[-1] + 1 :]:
+        if raw.startswith("## "):
+            break
+        line = raw.removeprefix(indent)
+        if not line.strip():
+            blank += 1
+        elif line.startswith("- "):
+            items.append(line[2:])
+            blank = 0
+        elif items:
+            items[-1] += "\n" * (blank + 1) + line.removeprefix(_ITEM_INDENT)
+            blank = 0
+    return items
+
+
+def _marked_criteria(text: str) -> list[str]:
+    """The criteria of a document PFactory wrote; [] for any other."""
+    return read_marked_items(text, "Acceptance Criteria") if is_marked_list(text) else []
+
+
 def _number(criteria: list[str]) -> list[AcceptanceCriterion]:
     """Assign stable ``AC#N`` ids to non-empty criterion strings."""
     return [
@@ -523,7 +576,7 @@ def parse_markdown(
     if not criteria:
         criteria = _first_table_criteria(lines, headings, every, fences=fences, any_table=any_table)
 
-    acs = _number(criteria)
+    acs = _number(_marked_criteria(text) or criteria)
     if not acs:
         raise SpecSourceError(
             "no acceptance criteria found — add an '## Acceptance Criteria' "
