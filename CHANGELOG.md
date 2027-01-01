@@ -13,6 +13,7 @@
   artifacts and the previews (#1359).
 - The web server starts on a clean copy without `PYTHONPATH` (#1350).
 - The rmux attach race test can no longer hang, and a hang in that CI job ends after a minute with stacks (#1342).
+- A terminal session that nobody watched no longer leaves a process behind when it ends. (#1366)
 
 ## 0.11.4 - 2026-12-31
 
