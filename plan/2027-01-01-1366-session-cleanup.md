@@ -61,3 +61,6 @@ None yet.
 - O1: same test
 
 ## Review triage
+
+- codex-diff r1: 1 finding
+- codex-diff r1 F1 [blocker] a writer that starts after the unlink makes a regular file => rejected: it does so today as well; it ends by itself and leaves an empty file. Reviewed on the same change in AIFactory#2668.
