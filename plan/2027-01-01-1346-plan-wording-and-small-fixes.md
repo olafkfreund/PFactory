@@ -150,6 +150,9 @@ Revert the merge commit.
 - Verification and tier tests are in `test_tfactory_block.py`; `test_verification.py` and `test_tier_profile.py` are
   unchanged.
 
+- Review r1: a nested list under a criterion now keeps its lines (`test_ingest_artifacts.py` expectation changed), and a
+  Java plan with Jest also gets `jdk21` with `maven` or `gradle` in its environment.
+
 ## Evidence
 
 - Before the change: `import server.routes.auto_fix` without `PYTHONPATH` → `ModuleNotFoundError: client_errors`;
@@ -163,4 +166,15 @@ Revert the merge commit.
 - Lint: `ruff check` adds nothing on changed files; `test_tfactory_block.py` has older format and line-length findings.
   `ratchet_lint.py` sees no files until the change is committed.
 
+- Review r1 red: `test_criterion_blocks.py`, `test_tfactory_block.py` → 10 failed, 96 passed; start test without the path
+  insert → `ModuleNotFoundError`
+- Review r1 green: the affected files, 8 workers → 618 passed
+
 ## Review triage
+- codex-diff r1: 6 findings
+- codex-diff r1 F1 [blocker] criteria staged by the released version lose their flush continuation lines => fixed (apps/backend/plan/ingest/artifacts.py)
+- codex-diff r1 F2 [blocker] a fence or nested list under the first line is joined into prose => fixed (apps/backend/plan/ingest/artifacts.py)
+- codex-diff r1 F3 [blocker] each render and parse round trip adds two spaces to a block => fixed (apps/backend/plan/ingest/artifacts.py)
+- codex-diff r1 F4 [blocker] Java with Gradle and Jest gets Node and no Gradle => fixed (apps/backend/plan/emit/environment_block.py)
+- codex-diff r1 F5 [blocker] the word Python turns a Java plan with Jest to pytest => fixed (apps/backend/plan/emit/tfactory_block.py)
+- codex-diff r1 F6 [blocker] the start test only imports server.main => fixed (tests/test_server_start.py)

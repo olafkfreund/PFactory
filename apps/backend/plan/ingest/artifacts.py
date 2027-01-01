@@ -20,7 +20,7 @@ def _body(text: str) -> str:
     return re.sub(r"\A---\s*\n.*?\n---\s*\n", "", text, count=1, flags=re.DOTALL)
 
 
-def _section(text: str, name: str) -> str:
+def _raw_section(text: str, name: str) -> str:
     lines = text.splitlines(keepends=True)
     unfenced = [
         " " * len(line.rstrip("\n")) + ("\n" if line.endswith("\n") else "") if hidden else line
@@ -31,28 +31,56 @@ def _section(text: str, name: str) -> str:
     if match is None:
         return ""
     end = re.search(r"(?m)^## ", headings[match.end() :])
+    return text[match.end() : match.end() + end.start() if end else None].strip("\n").rstrip()
+
+
+def _section(text: str, name: str) -> str:
     # Staged artifacts hold a section as an indented block (stage_machine._literal).
-    return textwrap.dedent(text[match.end() : match.end() + end.start() if end else None]).strip()
+    return textwrap.dedent(_raw_section(text, name)).strip()
+
+
+_ITEM_INDENT = 2  # the width of "- "
+
+
+def item_text(text: str) -> str:
+    """A list item's text as it is written under "- ", so ``_bullets`` reads it back.
+
+    A later line indented as far as the item's text stays as it is, so writing what
+    was read changes nothing (#1359).
+    """
+    first, *rest = text.split("\n")
+    for i, line in enumerate(rest):
+        wide = line.expandtabs(4)
+        if line.strip() and len(wide) - len(wide.lstrip()) < _ITEM_INDENT:
+            rest[i] = " " * _ITEM_INDENT + line
+    return "\n".join([first, *rest])
+
+
+# What under an item's first line is not wrapped prose: a fence or a nested list.
+_BLOCK_START = re.compile(r"^(?:```|~~~|[-*+]\s|\d+[.)]\s)")
 
 
 def _bullets(section: str) -> list[str]:
+    """The items of a list section, each with its block lines as they stand."""
+    # A staged section is indented as a whole. The released writer left the later
+    # lines of a criterion flush with its bullet, so there every other line is one.
+    staged = section.startswith("    ")
     items: list[str] = []
     blank, block = 0, False  # blank lines since the item's last line; inside its block
-    for line in section.splitlines():
+    for line in textwrap.dedent(section).splitlines():
         stripped = line.strip()
+        bullet = re.match(r"^[-*+]\s+", line)
         if not stripped:
             blank += 1
-        elif re.match(r"^[-*+]\s+", stripped) and not line[:1].isspace():
-            items.append(re.sub(r"^[-*+]\s+", "", stripped))
+        elif bullet:
+            items.append(line[bullet.end() :].rstrip())
             blank, block = 0, False
-        elif items and line[:1].isspace():
-            if blank or block:
-                # After a blank line the lines are a block and keep their shape (#1359).
-                kept = line[2:] if line[:2] == "  " else line.lstrip()
-                items[-1] += "\n" * (blank + 1) + kept
+        elif items and (staged or line[:1].isspace()):
+            if block or blank or not line[:1].isspace() or _BLOCK_START.match(stripped):
+                items[-1] += "\n" * (blank + 1) + line
                 block = True
             else:
-                items[-1] += " " + re.sub(r"^[-*+]\s+", "", stripped)
+                items[-1] += " " + stripped
             blank = 0
     return items
 
@@ -69,7 +97,7 @@ def ingest_artifacts(
     if title_match is None:
         raise ArtifactIngestError("intent needs a title")
     title = title_match.group(1)
-    criteria = _bullets(_section(spec, "Verification"))
+    criteria = _bullets(_raw_section(spec, "Verification"))
     steps_text = _section(plan_text, "Steps")
     steps: list[str] = []
     step_lines = steps_text.splitlines()

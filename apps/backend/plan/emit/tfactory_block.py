@@ -126,7 +126,9 @@ def build_tfactory(plan: NormalizedPlan, epic: EpicPlan) -> dict[str, Any]:
     unit_only = unit_only_profile(primary, plan)
     # Java with no profile here names Jest or vitest: the words decide, as above.
     mixed_java = primary == "java" and unit_only is None
-    if primary and not mixed_java and (repo_known or primary in PROFILED_LANGUAGES):
+    if mixed_java:  # the frontend's framework, whatever else the text names
+        python_ish, node_ish = False, True
+    elif primary and (repo_known or primary in PROFILED_LANGUAGES):
         python_ish = primary == "python"
         node_ish = primary in NODE_LANGUAGES
     # Framework names count as whole words; "REST" only in capitals (#1346).

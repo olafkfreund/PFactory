@@ -44,7 +44,7 @@ def test_frontmatter_and_nested_criteria() -> None:
         }
     )
     assert plan.title == "Example"
-    assert [c.text for c in plan.criteria] == ["Parent nested detail", "Other"]
+    assert [c.text for c in plan.criteria] == ["Parent\n  - nested detail", "Other"]
     assert [c.kind for c in epic.children] == ["testing", "cicd"]
     assert "Continue" in epic.children[0].body
     assert "Run them" in epic.children[-1].body

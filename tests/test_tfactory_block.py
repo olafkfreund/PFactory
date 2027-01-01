@@ -302,3 +302,24 @@ def test_a_java_plan_with_jest_keeps_both(brief, command, granted) -> None:
 
 def test_javascript_is_not_java() -> None:
     assert _contract("A tool written in JavaScript")["tfactory"]["language"] == "typescript"
+
+
+@pytest.mark.parametrize(
+    ("brief", "tools"),
+    [
+        ("A Java service built with Gradle; Jest for the page", ["jdk21", "gradle"]),
+        ("A Java service with a React page tested with Jest", ["jdk21", "maven"]),
+    ],
+)
+def test_a_java_plan_with_jest_gets_both_toolchains(brief, tools) -> None:
+    env = _contract(brief)["environment"]
+    assert env["language"] == "typescript"  # node comes from the language
+    assert set(tools) <= set(env["system_packages"])
+    assert env["network"] == "restricted"
+
+
+def test_the_word_python_does_not_turn_a_java_jest_plan_to_pytest() -> None:
+    brief = "A Java service that reads Python wheels, with a page tested with Jest"
+    tf = _contract(brief)["tfactory"]
+    assert (tf["language"], tf["frameworks"]["unit"]) == ("typescript", "jest")
+    assert "pytest" not in str(tf)

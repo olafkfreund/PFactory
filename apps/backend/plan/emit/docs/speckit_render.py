@@ -19,6 +19,8 @@ from __future__ import annotations
 import textwrap
 from typing import Any
 
+from plan.ingest.artifacts import item_text
+
 # The three canonical document names (match spec-kit's artifact names).
 SPEC_DOC = "spec.md"
 PLAN_DOC = "plan.md"
@@ -62,7 +64,7 @@ def _acceptance_criteria(contract: dict[str, Any]) -> list[str]:
 
 def _item(text: Any) -> str:
     """A list item; its later lines are indented so they stay in it (#1359)."""
-    return "- " + textwrap.indent(str(text), "  ").lstrip()
+    return "- " + item_text(str(text))
 
 
 def _subtasks(contract: dict[str, Any]) -> list[dict[str, Any]]:

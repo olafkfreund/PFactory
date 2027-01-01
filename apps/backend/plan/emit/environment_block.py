@@ -238,6 +238,13 @@ def derive_environment(contract: dict) -> dict | None:
     needs_net = browser or "api" in lanes or "integration" in lanes
     network = "restricted" if needs_net else "none"
 
+    # A Java plan with a Jest or vitest frontend: the language brings Node only (#1354).
+    granted = contract.get("required_commands") or []
+    java_build = [pkg for tool, pkg in (("mvn", "maven"), ("gradle", "gradle")) if tool in granted]
+    if java_build:
+        system_packages += ["jdk21", *java_build]
+        network = "restricted"
+
     proof: list[str] = ["python --version" if lane_language == "python" else "node --version"]
     if browser:
         proof.append("playwright --version")

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from client_errors import InputRejectedError
+from plan.ingest.artifacts import item_text
 from plan.models import slugify
 from plan.recon.clone import (
     _CRED_PREFIX,
@@ -151,11 +152,6 @@ def _extract_plan_fields(
     return int(resolved_issue), resolved_title, resolved_desc, criteria, children, langs
 
 
-def _item(text: str) -> str:
-    """A list item's text, with its later lines indented so they stay in it (#1359)."""
-    return text.replace("\n", "\n  ")
-
-
 def _literal(text: str) -> str:
     """Keep issue text inside an indented Markdown literal block."""
     return "\n".join(f"    {line}" for line in text.splitlines())
@@ -177,7 +173,7 @@ def render_stage_intent(  # noqa: PLR0913 - template renderer options
     )
     problem = desc or f"Resolve issue #{issue}: {resolved_title}."
     outcome = (
-        "\n".join(f"- {_item(item)}" for item in criteria)
+        "\n".join(f"- {item_text(item)}" for item in criteria)
         if criteria
         else f"- Deliver the requested change for issue #{issue} ({resolved_title})."
     )
@@ -241,7 +237,9 @@ def render_stage_spec(  # noqa: PLR0913 - template renderer options
         design = desc or f"Implement the changes required for {resolved_title}."
     lanes_line = f"- Verification lanes: `{', '.join(verify_lanes)}`\n" if verify_lanes else ""
     ver_items = (
-        "\n".join(f"- {_item(c)}" for c in criteria) if criteria else "- Run unit and lint checks."
+        "\n".join(f"- {item_text(c)}" for c in criteria)
+        if criteria
+        else "- Run unit and lint checks."
     )
     rejected = (
         "- Direct implementation without staged draft-PR review: "
