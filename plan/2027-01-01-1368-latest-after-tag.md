@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1368
 spec: spec/2027-01-01-1368-latest-after-tag.md
 tiers:
