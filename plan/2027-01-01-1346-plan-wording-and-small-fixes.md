@@ -194,4 +194,3 @@ Revert the merge commit.
 - codex-diff r2 F4 [blocker] a Java repository with a Jest plan runs npm test without Node => fixed (apps/backend/plan/emit/environment_block.py)
 - codex-diff r2 F5 [blocker] a second write doubles the criterion id => fixed (apps/backend/plan/ingest/artifacts.py)
 - codex-diff r2 F6 [blocker] the start test fails without the web-server packages => fixed (tests/test_server_start.py)
-
