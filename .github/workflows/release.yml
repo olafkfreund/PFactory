@@ -264,6 +264,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           V="${{ steps.detect.outputs.new }}"
+          ./.github/scripts/check-release-tag.sh --commit-only "$V"
           gh release create "v$V" \
             --title "v$V" \
             --notes-file release-notes.md \

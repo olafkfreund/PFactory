@@ -1,15 +1,26 @@
 #!/usr/bin/env bash
 # May the Release workflow release this version? Yes when the tag is free, or when
 # it is on this commit and has no release page yet (a rerun after a half-made
-# release). Writes exists=true|false to $GITHUB_OUTPUT.
+# release) and no newer version is tagged. Writes exists=true|false to $GITHUB_OUTPUT.
+# --commit-only, right before the release page is made: the tag must be on origin
+# and on this commit (it may have moved during a long build).
 #
-# Usage: check-release-tag.sh <version>
+# Usage: check-release-tag.sh [--commit-only] <version>
 set -euo pipefail
 
-tag="v${1:?usage: check-release-tag.sh <version>}"
+commit_only=false
+if [ "${1:-}" = "--commit-only" ]; then
+  commit_only=true
+  shift
+fi
+tag="v${1:?usage: check-release-tag.sh [--commit-only] <version>}"
 
 refs="$(git ls-remote --tags origin "refs/tags/${tag}" "refs/tags/${tag}^{}")"
 if [ -z "${refs}" ]; then
+  if "${commit_only}"; then
+    echo "::error::Tag ${tag} is not on origin, no release made."
+    exit 1
+  fi
   echo "Tag ${tag} is available."
   echo "exists=false" >> "${GITHUB_OUTPUT}"
   exit 0
@@ -23,6 +34,10 @@ if [ "${commit}" != "$(git rev-parse HEAD)" ]; then
   exit 1
 fi
 
+if "${commit_only}"; then
+  exit 0
+fi
+
 if out="$(gh release view "${tag}" 2>&1)"; then
   echo "::error::Tag ${tag} already has a release. Bump the version again."
   exit 1
@@ -34,6 +49,14 @@ case "${out}" in
     exit 1
     ;;
 esac
+
+# A rerun of an old release would push its images over latest*.
+all="$(git ls-remote --tags origin 'refs/tags/v*')"
+highest="$(printf '%s\n' "${all}" | sed -nE 's#.*refs/tags/(v[0-9]+\.[0-9]+\.[0-9]+)$#\1#p' | sort -V | tail -n 1)"
+if [ "${highest}" != "${tag}" ]; then
+  echo "::error::${tag} is superseded by ${highest}, nothing released."
+  exit 1
+fi
 
 echo "Tag ${tag} is on this commit and has no release; the tag step is skipped."
 echo "exists=true" >> "${GITHUB_OUTPUT}"

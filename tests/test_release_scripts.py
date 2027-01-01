@@ -225,3 +225,63 @@ def test_tag_check_is_wired_into_the_release_workflow():
     step = text.split("- name: Create + push tag", 1)[1].split("run:", 1)[0]
     assert "steps.tag.outputs.exists != 'true'" in step
     assert os.access(SCRIPTS / "check-release-tag.sh", os.X_OK)
+
+
+@pytest.mark.parametrize("newer", ["v1.2.20", "v1.10.0", "v2.0.0"])
+def test_rerun_of_a_superseded_release_fails(tmp_path, newer):
+    work = _repo(tmp_path)
+    _push_tag(work, "-a", "-m", "r")
+    _push_tag(work, name=newer)
+    run, output = _tag_check(tmp_path, work, "missing")
+    assert (run.returncode, output) == (1, ""), run.stdout + run.stderr
+    assert f"superseded by {newer}" in run.stdout
+
+
+def test_rerun_ignores_older_and_prerelease_tags(tmp_path):
+    work = _repo(tmp_path)
+    for name in ("v1.2.3", "v1.2.2", "v0.10.0", "v9.0.0-rc1"):
+        _push_tag(work, name=name)
+    run, output = _tag_check(tmp_path, work, "missing")
+    assert (run.returncode, output) == (0, "exists=true\n"), run.stdout + run.stderr
+
+
+def _commit_check(tmp_path: Path, work: Path):
+    return subprocess.run(
+        ["bash", str(SCRIPTS / "check-release-tag.sh"), "--commit-only", "1.2.3"],
+        cwd=work,
+        env=_env(tmp_path, gh=FAKE_GH),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+
+
+def test_commit_only_passes_on_this_commit(tmp_path):
+    work = _repo(tmp_path)
+    _push_tag(work, "-a", "-m", "r")
+    run = _commit_check(tmp_path, work)
+    assert run.returncode == 0, run.stdout + run.stderr
+
+
+def test_commit_only_fails_when_the_tag_moved(tmp_path):
+    work = _repo(tmp_path)
+    _git(work, "commit", "-q", "--allow-empty", "-m", "two")
+    _push_tag(work, "-a", "-m", "r")
+    _git(work, "reset", "-q", "--hard", "HEAD~1")
+    run = _commit_check(tmp_path, work)
+    assert run.returncode == 1
+    assert "another commit" in run.stdout
+
+
+def test_commit_only_fails_when_the_tag_is_gone(tmp_path):
+    run = _commit_check(tmp_path, _repo(tmp_path))
+    assert run.returncode == 1
+    assert "not on origin" in run.stdout
+
+
+def test_release_page_is_made_only_after_the_commit_is_checked_again():
+    text = (WORKFLOWS / "release.yml").read_text()
+    step = text.split("- name: Create GitHub release", 1)[1].split("- name:", 1)[0]
+    check = step.index('check-release-tag.sh --commit-only "$V"')
+    assert check < step.index('gh release create "v$V"')
