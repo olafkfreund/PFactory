@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# May the Release workflow release this version? Yes when the tag is free, or when
-# it is on this commit and has no release page yet (a rerun after a half-made
-# release) and no newer version is tagged. Writes exists=true|false to $GITHUB_OUTPUT.
+# May the Release workflow release this version? Only when no newer version is
+# tagged, and the tag is free or is on this commit with no release page yet (a
+# rerun after a half-made release). Writes exists=true|false to $GITHUB_OUTPUT.
 # --commit-only, right before the release page is made: the tag must be on origin
 # and on this commit (it may have moved during a long build).
 #
@@ -13,7 +13,23 @@ if [ "${1:-}" = "--commit-only" ]; then
   commit_only=true
   shift
 fi
-tag="v${1:?usage: check-release-tag.sh [--commit-only] <version>}"
+version="${1-}"
+# The superseded check below compares x.y.z; `sort -V` puts 1.2.3-rc.1 after 1.2.3.
+if ! [[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "::error::'${version}' is not a plain x.y.z version, this workflow releases only those."
+  exit 1
+fi
+tag="v${version}"
+
+# A rerun of an old release would push its images over latest*, tag made or not.
+if ! "${commit_only}"; then
+  all="$(git ls-remote --tags origin 'refs/tags/v*')"
+  highest="$(printf '%s\n' "${all}" | sed -nE 's#.*refs/tags/(v[0-9]+\.[0-9]+\.[0-9]+)$#\1#p' | sort -V | tail -n 1)"
+  if [ "$(printf '%s\n' "${highest}" "${tag}" | sort -V | tail -n 1)" != "${tag}" ]; then
+    echo "::error::${tag} is superseded by ${highest}, nothing released."
+    exit 1
+  fi
+fi
 
 refs="$(git ls-remote --tags origin "refs/tags/${tag}" "refs/tags/${tag}^{}")"
 if [ -z "${refs}" ]; then
@@ -49,14 +65,6 @@ case "${out}" in
     exit 1
     ;;
 esac
-
-# A rerun of an old release would push its images over latest*.
-all="$(git ls-remote --tags origin 'refs/tags/v*')"
-highest="$(printf '%s\n' "${all}" | sed -nE 's#.*refs/tags/(v[0-9]+\.[0-9]+\.[0-9]+)$#\1#p' | sort -V | tail -n 1)"
-if [ "${highest}" != "${tag}" ]; then
-  echo "::error::${tag} is superseded by ${highest}, nothing released."
-  exit 1
-fi
 
 echo "Tag ${tag} is on this commit and has no release; the tag step is skipped."
 echo "exists=true" >> "${GITHUB_OUTPUT}"

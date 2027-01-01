@@ -28,7 +28,7 @@ on:
         default: ""
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 
 permissions:
@@ -165,7 +165,6 @@ jobs:
           push: true
           tags: |
             ghcr.io/${{ github.repository_owner }}/pfactory:v${{ steps.detect.outputs.new }}
-            ghcr.io/${{ github.repository_owner }}/pfactory:latest
           # Default WITH_RMUX=false in the Dockerfile — bank-pilot image
           # contains no rmux binary and no rmux deps.  Trivy + SBOM
           # verify this in the post-build steps below.
@@ -190,7 +189,6 @@ jobs:
             WITH_RMUX=true
           tags: |
             ghcr.io/${{ github.repository_owner }}/pfactory:v${{ steps.detect.outputs.new }}-rmux
-            ghcr.io/${{ github.repository_owner }}/pfactory:latest-rmux
           provenance: mode=max
           sbom: true
 
@@ -277,3 +275,11 @@ jobs:
         run: |
           V="${{ steps.detect.outputs.new }}"
           gh release upload "v$V" sbom.spdx.json sbom.cyclonedx.json --clobber
+
+      # Only now, for a release that exists, does `latest` move (#1368). Last, so
+      # a failed move leaves the release complete.
+      - name: Point latest at the released images
+        if: steps.detect.outputs.should_release == 'true'
+        run: |
+          ./.github/scripts/move-latest.sh "${{ steps.detect.outputs.new }}" \
+            "${{ steps.build.outputs.digest }}" "${{ steps.build_rmux.outputs.digest }}"
