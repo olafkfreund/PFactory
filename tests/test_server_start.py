@@ -11,6 +11,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import pytest
+
 WEB_SERVER = Path(__file__).resolve().parents[1] / "apps" / "web-server"
 _START_LIMIT = 120
 
@@ -32,6 +34,8 @@ def _answers(url: str) -> bool:
 
 
 def test_the_server_starts_without_pythonpath(tmp_path):
+    for package in ("fastapi", "uvicorn", "sqlalchemy"):  # apps/web-server/requirements.txt
+        pytest.importorskip(package)
     port = _free_port()
     # Only what a fresh shell has: no PYTHONPATH, DATABASE_URL or other CI settings.
     env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path)}

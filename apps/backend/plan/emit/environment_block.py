@@ -28,7 +28,11 @@ import logging
 import re
 from typing import Any
 
-from plan.emit.language_profile import JAVA_GRADLE, UNIT_ONLY_LANGUAGES
+from plan.emit.language_profile import (
+    JAVA_GRADLE,
+    NODE_LANGUAGES,
+    UNIT_ONLY_LANGUAGES,
+)
 
 logger = logging.getLogger(__name__)
 _EXACT_VERSION = re.compile(r"[0-9]{1,4}(\.[0-9]{1,4}){0,2}")
@@ -241,8 +245,12 @@ def derive_environment(contract: dict) -> dict | None:
     # A Java plan with a Jest or vitest frontend: the language brings Node only (#1354).
     granted = contract.get("required_commands") or []
     java_build = [pkg for tool, pkg in (("mvn", "maven"), ("gradle", "gradle")) if tool in granted]
+    # The language the environment reports is what gets provisioned; add the rest.
+    reported_language = (baseline.get("languages") or [lane_language])[0]
     if java_build:
         system_packages += ["jdk21", *java_build]
+        if "npm" in granted and reported_language not in NODE_LANGUAGES:
+            system_packages.append("node")
         network = "restricted"
 
     proof: list[str] = ["python --version" if lane_language == "python" else "node --version"]
@@ -252,8 +260,6 @@ def derive_environment(contract: dict) -> dict | None:
     # RFC-0010: report the repo's actual primary language + pinned versions when
     # reconnaissance grounded the plan (the manifest's source of truth), else the
     # framework-derived language.
-    reported_language = (baseline.get("languages") or [lane_language])[0]
-
     env = {
         "language": reported_language,
         "verify_commands": verify_commands,

@@ -19,7 +19,7 @@ from __future__ import annotations
 import textwrap
 from typing import Any
 
-from plan.ingest.artifacts import item_text
+from spec_sources import LIST_MARKER, item_text
 
 # The three canonical document names (match spec-kit's artifact names).
 SPEC_DOC = "spec.md"
@@ -50,6 +50,8 @@ def _front_matter(contract: dict[str, Any], doc: str) -> str:
     if ck is not None:
         lines.append(f"correlation_key: {ck}")
     lines.append(f"generated_by: {_GENERATED_BY}")
+    if doc == SPEC_DOC:
+        lines.append(LIST_MARKER)
     lines.append("---\n")
     return "\n".join(lines)
 
