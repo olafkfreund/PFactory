@@ -15,7 +15,6 @@ from pathlib import Path
 from typing import Any
 
 from client_errors import InputRejectedError
-from plan.ingest.artifacts import item_text
 from plan.models import slugify
 from plan.recon.clone import (
     _CRED_PREFIX,
@@ -38,6 +37,7 @@ from plan.stage_policy import (
     verify_bound_approval,
 )
 from runners.github.providers.protocol import PRFilters
+from spec_sources import LIST_MARKER, item_text
 
 __all__ = [
     "STAGES",
@@ -142,7 +142,7 @@ def _extract_plan_fields(
     ).strip()
     raw_criteria = getattr(plan, "criteria", None) or []
     criteria = [
-        f"{getattr(c, 'id', '').strip()}: {getattr(c, 'text', str(c)).strip()}".lstrip(": ")
+        f"{getattr(c, 'id', '').strip()}: {getattr(c, 'text', str(c)).strip()}".removeprefix(": ")
         for c in raw_criteria
         if str(getattr(c, "text", c)).strip()
     ]
@@ -250,6 +250,7 @@ def render_stage_spec(  # noqa: PLR0913 - template renderer options
         f"status: {status}\n"
         f"issue: {issue}\n"
         f"intent: intent/{slug}.md\n"
+        f"{LIST_MARKER}\n"
         f"---\n\n"
         f"# Spec: {_markdown_heading_title(resolved_title)}\n\n"
         f"## Design\n\n"
@@ -318,6 +319,7 @@ def render_stage_plan(  # noqa: PLR0913 - template renderer options
         f"status: {status}\n"
         f"issue: {issue}\n"
         f"spec: spec/{slug}.md\n"
+        f"{LIST_MARKER}\n"
         f"---\n\n"
         f"# Plan: {_markdown_heading_title(resolved_title)}\n\n"
         f"{_literal(summary)}\n\n"

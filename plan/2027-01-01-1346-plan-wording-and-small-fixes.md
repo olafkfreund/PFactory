@@ -21,12 +21,14 @@ files:
   - apps/backend/plan/emit/docs/speckit_render.py
   - apps/backend/plan/ingest/artifacts.py
   - apps/backend/plan/stage_machine.py
+  - apps/backend/spec_sources.py
   - apps/frontend-web/src/components/planning/PipelinePanel.tsx
   - apps/web-server/server/__init__.py
   - tests/test_tfactory_block.py
   - tests/test_verification.py
   - tests/test_tier_profile.py
   - tests/test_criterion_blocks.py
+  - tests/test_ingest_artifacts.py
   - tests/test_server_start.py
   - apps/frontend-web/src/components/planning/__tests__/PipelinePanel.test.tsx
   - tests/rmux/test_bridge.py
@@ -153,6 +155,10 @@ Revert the merge commit.
 - Review r1: a nested list under a criterion now keeps its lines (`test_ingest_artifacts.py` expectation changed), and a
   Java plan with Jest also gets `jdk21` with `maven` or `gradle` in its environment.
 
+- Review r2: files PFactory writes carry `criteria_format: indented` in their frontmatter (staged spec and plan, SpecKit
+  `spec.md`). One rule in `spec_sources.py` writes and reads their lists. Only unmarked files are read as hand-written or
+  as the released layout. The staged folder holds no criteria as data, so Markdown is what is read.
+
 ## Evidence
 
 - Before the change: `import server.routes.auto_fix` without `PYTHONPATH` → `ModuleNotFoundError: client_errors`;
@@ -170,6 +176,9 @@ Revert the merge commit.
   insert → `ModuleNotFoundError`
 - Review r1 green: the affected files, 8 workers → 618 passed
 
+- Review r2 green: 300 generated criterion sets read back equal, twice, from staged and SpecKit files; affected files,
+  8 workers → 848 passed
+
 ## Review triage
 - codex-diff r1: 6 findings
 - codex-diff r1 F1 [blocker] criteria staged by the released version lose their flush continuation lines => fixed (apps/backend/plan/ingest/artifacts.py)
@@ -178,3 +187,11 @@ Revert the merge commit.
 - codex-diff r1 F4 [blocker] Java with Gradle and Jest gets Node and no Gradle => fixed (apps/backend/plan/emit/environment_block.py)
 - codex-diff r1 F5 [blocker] the word Python turns a Java plan with Jest to pytest => fixed (apps/backend/plan/emit/tfactory_block.py)
 - codex-diff r1 F6 [blocker] the start test only imports server.main => fixed (tests/test_server_start.py)
+- codex-diff r2: 6 findings
+- codex-diff r2 F1 [blocker] a released flush bullet inside an open fence becomes a criterion => fixed (apps/backend/plan/ingest/artifacts.py)
+- codex-diff r2 F2 [blocker] block lines gain indent or are joined on read back => fixed (apps/backend/spec_sources.py)
+- codex-diff r2 F3 [blocker] parse_markdown splits a fenced or nested list of a SpecKit spec => fixed (apps/backend/spec_sources.py)
+- codex-diff r2 F4 [blocker] a Java repository with a Jest plan runs npm test without Node => fixed (apps/backend/plan/emit/environment_block.py)
+- codex-diff r2 F5 [blocker] a second write doubles the criterion id => fixed (apps/backend/plan/ingest/artifacts.py)
+- codex-diff r2 F6 [blocker] the start test fails without the web-server packages => fixed (tests/test_server_start.py)
+

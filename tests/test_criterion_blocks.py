@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import random
+
 import pytest
 
 from plan.annotate.annotate import _criterion_anchor
@@ -108,8 +110,7 @@ def test_a_staged_artifact_reads_the_block_back():
         "plan": render_stage_plan(plan, "s", issue_number=1),
     }
     read, epic = ingest_artifacts(artifacts)
-    texts = [c.text for c in read.criteria]
-    assert texts[-2:] == ["AC1: one", f"AC2: {BLOCK}"]
+    assert [(c.id, c.text) for c in read.criteria] == [("AC1", "one"), ("AC2", BLOCK)]
     assert len(epic.children) == 2
     assert epic.children[1].title.endswith("exactly these lines: → verify by test suite")
 
@@ -128,26 +129,45 @@ def test_the_speckit_documents_indent_every_line_of_the_block():
         "phases": [{"name": "p", "subtasks": [{"id": "C1", "acceptance_criteria": [BLOCK]}]}],
     }
     assert "  - AC: AC2: exactly these lines:\n\n        requests: 3\n" in render_tasks_md(contract)
-    assert "- AC2: exactly these lines:\n\n    requests: 3\n" in render_spec_md(contract)
+    assert "- AC2: exactly these lines:\n\n      requests: 3\n" in render_spec_md(contract)
 
 
 NASTY = [
-    "AC1: fenced:\n  ```\n  ## not a heading\n    indented\n\n  - not a criterion\n  ```",
-    "AC2: nested:\n  - first\n  - second",
-    "AC3: blank lines:\n\n    one\n\n\n    two",
-    "AC4: a heading-like line:\n\n    ## Steps\n    # title",
-    "AC5: trailing spaces:\n\n    a   \n    b",
-    "AC6: one line",
+    "fenced:\n```\n## not a heading\n  indented\n\n- not a criterion\n```",
+    "nested:\n- first\n  - second",
+    "blank lines:\n\none\n\n\n  two",
+    "a heading-like line:\n\n## Steps\n# title",
+    "trailing spaces:\n\na   \nb",
+    "output:\n\nfirst\n  second",
+    "output:\nfirst\nsecond",
+    "one line",
 ]
+# What a generated criterion is made of.
+ALPHABET = ["```", "~~~", "- a", "  - b", "1. c", "", "\tx", "    y", "  z ", "## h", "AC9: d",
+            "word", "* e", "> f", "| g |"]  # fmt: skip
 
 
-def _staged(criteria: list[str]) -> dict[str, str]:
-    plan = NormalizedPlan(
+def _generated(seed: int) -> list[str]:
+    rng = random.Random(seed)  # noqa: S311 - reproducible test input
+    out = []
+    for _ in range(rng.randint(1, 4)):
+        lines = [rng.choice(ALPHABET) for _ in range(rng.randint(0, 7))]
+        # Canonical: stripped, and a blank line holds nothing.
+        first = rng.choice(["x", "x:", "```"])
+        out.append("\n".join([first, *(ln if ln.strip() else "" for ln in lines)]).strip())
+    return out
+
+
+def _plan_of(texts: list[str]) -> NormalizedPlan:
+    return NormalizedPlan(
         plan_id="001-tool",
         title="Tool",
         source_format="markdown",
-        criteria=[Criterion(id=t[:3], text=t[5:]) for t in criteria],
+        criteria=[Criterion(id=f"AC{i}", text=t) for i, t in enumerate(texts, 1)],
     ).with_hash()
+
+
+def _stage(plan: NormalizedPlan) -> dict[str, str]:
     return {
         "intent": render_stage_intent(plan, issue_number=1),
         "spec": render_stage_spec(plan, "s", issue_number=1),
@@ -157,42 +177,59 @@ def _staged(criteria: list[str]) -> dict[str, str]:
 
 def _read(artifacts: dict[str, str]) -> list[str]:
     plan, _ = ingest_artifacts(artifacts)
-    return [c.text for c in plan.criteria if c.text.startswith("AC")]
+    return [f"{c.id}: {c.text}" for c in plan.criteria]
 
 
-def test_staged_artifacts_give_the_criteria_back():
-    first = _read(_staged(NASTY))
-    assert first == NASTY
-    assert _read(_staged(first)) == first
+def _speckit(texts: list[str]) -> list[str]:
+    doc = render_spec_md({"feature": "Tool", "final_acceptance": texts})
+    return [c.text for c in parse_markdown(doc).criteria]
+
+
+def _assert_both_round_trips(texts: list[str]) -> None:
+    expected = [(f"AC{i}", t) for i, t in enumerate(texts, 1)]
+    plan = _plan_of(texts)
+    for _ in range(2):  # the model that was read is what is written next
+        plan, _epic = ingest_artifacts(_stage(plan))
+        assert [(c.id, c.text) for c in plan.criteria] == expected
+    once = _speckit(texts)
+    assert once == texts
+    assert _speckit(once) == texts
+
+
+def test_nasty_criteria_survive_both_round_trips():
+    _assert_both_round_trips(NASTY)
+
+
+def test_generated_criteria_survive_both_round_trips():
+    for seed in range(300):
+        _assert_both_round_trips(_generated(seed))
 
 
 def test_the_layout_of_the_released_version_loses_nothing():
     # 0.11.4 wrote the later lines of a criterion flush left inside the indented section.
     items = "\n".join(f"- {c}" for c in ("AC1: exactly:\n\nfirst line\n  second", "AC2: two"))
     spec = "## Verification\n\n" + "".join(f"    {ln}\n" for ln in items.splitlines())
-    artifacts = _staged(["AC1: x"]) | {"spec": spec}
-    assert _read(artifacts) == ["AC1: exactly:\n\nfirst line\n  second", "AC2: two"]
+    artifacts = _stage(_plan_of(["x"])) | {"spec": spec}
+    assert _read(artifacts) == ["AC1: AC1: exactly:\n\nfirst line\n  second", "AC2: AC2: two"]
 
 
 @pytest.mark.parametrize(
     "block", ["\n  ```\n  code\n  ```", "\n  - one\n  - two", "\n  1. one\n  2. two"]
 )
 def test_a_fence_or_list_right_under_the_criterion_keeps_its_lines(block):
-    artifacts = _staged(["AC1: x"]) | {"spec": f"## Verification\n\n- AC1: this:{block}\n"}
-    assert _read(artifacts) == [f"AC1: this:{block}"]
+    artifacts = _stage(_plan_of(["x"])) | {"spec": f"## Verification\n\n- AC1: this:{block}\n"}
+    assert _read(artifacts) == [f"AC1: AC1: this:{block}"]
 
 
 def test_prose_after_a_hand_written_list_stays_out():
     spec = "## Verification\n\n- AC1: one\n\nProse.\n"
-    assert _read(_staged(["AC1: x"]) | {"spec": spec}) == ["AC1: one"]
+    assert _read(_stage(_plan_of(["x"])) | {"spec": spec}) == ["AC1: AC1: one"]
 
 
-@pytest.mark.parametrize("criteria", [NASTY[2:], ["AC1: x:\n\n        code\n          more"]])
-def test_the_speckit_spec_round_trip_does_not_drift(criteria):
-    def read(texts: list[str]) -> list[str]:
-        doc = render_spec_md({"feature": "Tool", "final_acceptance": texts})
-        return [c.text for c in parse_markdown(doc).criteria]
-
-    first = read(criteria)
-    assert len(first) == len(criteria)
-    assert read(first) == first
+@pytest.mark.parametrize("mark", ["```", "~~~"])
+def test_a_released_fence_keeps_its_flush_bullet(mark):
+    text = f"AC1: output:\n{mark}\n- alpha\n{mark}"
+    items = f"- {text}\n- AC2: two"
+    spec = "## Verification\n\n" + "".join(f"    {ln}\n" for ln in items.splitlines())
+    artifacts = _stage(_plan_of(["x"])) | {"spec": spec}
+    assert _read(artifacts) == [f"AC1: {text}", "AC2: AC2: two"]
