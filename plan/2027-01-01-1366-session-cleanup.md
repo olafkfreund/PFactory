@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1366
 tiers:
   1: "standard — local change of a cleanup path, with a regression test"
