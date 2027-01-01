@@ -352,7 +352,7 @@ def test_the_workflow_moves_latest_with_the_script_and_both_digests():
 FAKE_DOCKER = """#!/usr/bin/env bash
 echo "$*" >> "$FAKE_LOG/docker"
 if [ "$3" = create ]; then
-  case "$5" in *":${FAKE_FAIL:-none}") exit 1 ;; esac
+  case "$5" in *":${FAKE_FAIL:-none}") exit 1 ;; *-rmux) ${FAKE_DURING:+bash "$FAKE_DURING"} ;; esac
   exit 0
 fi
 case "${@: -1}" in *":${FAKE_FAIL:-none}") echo sha256:old; exit 0 ;; esac
@@ -364,8 +364,16 @@ esac
 """
 
 
-def _move(tmp_path: Path, work: Path, answers: str = "same", fail: str = "none"):
+def _move(
+    tmp_path: Path,
+    work: Path,
+    answers: str = "same",
+    fail: str = "none",
+    during: Path | None = None,
+):
     env = _env(tmp_path, docker=FAKE_DOCKER)
+    if during:
+        env["FAKE_DURING"] = str(during)
     env.update(FAKE_ANSWERS=answers, FAKE_FAIL=fail, GITHUB_REPOSITORY_OWNER="o")
     run = subprocess.run(
         ["bash", str(SCRIPTS / "move-latest.sh"), "1.2.3", "sha256:main", "sha256:rmux"],
@@ -399,6 +407,23 @@ def test_the_move_points_latest_at_the_built_digests(tmp_path):
     assert RETRY in run.stdout
 
 
+def test_a_withdrawn_tag_does_not_get_latest(tmp_path):
+    work = _repo(tmp_path)
+    _push_tag(work, name="v1.2.2")
+    run, log = _move(tmp_path, work)
+    assert run.returncode == 1, run.stdout + run.stderr
+    assert log == "" and "The newest tag is v1.2.2, not v1.2.3." in run.stdout
+
+
+def test_a_release_during_the_move_is_reported(tmp_path):
+    work = _released(tmp_path)
+    hook = tmp_path / "during"
+    hook.write_text("git tag v1.2.4 && git push -q origin v1.2.4\n")
+    run, log = _move(tmp_path, work, during=hook)
+    assert run.returncode == 1, run.stdout + run.stderr
+    assert "imagetools create" in log and "latest may now be too old" in run.stdout
+
+
 @pytest.mark.parametrize("fail", ["latest", "latest-rmux"])
 def test_a_failed_alias_does_not_stop_the_other(tmp_path, fail):
     run, log = _move(tmp_path, _released(tmp_path), fail=fail)
@@ -418,5 +443,5 @@ def test_the_move_fails_when_a_tag_reads_back_differently(tmp_path, answers):
 def test_latest_does_not_move_back_past_a_newer_version(tmp_path):
     run, log = _move(tmp_path, _released(tmp_path, "v1.3.0"))
     assert (run.returncode, log) == (1, ""), run.stdout + run.stderr
-    assert "superseded by v1.3.0" in run.stdout
+    assert "The newest tag is v1.3.0, not v1.2.3." in run.stdout
     assert RETRY in run.stdout

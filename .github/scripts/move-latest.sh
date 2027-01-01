@@ -15,12 +15,17 @@ repo="ghcr.io/${GITHUB_REPOSITORY_OWNER:-olafkfreund}/pfactory"
 # First, so it is in the log whatever fails below.
 echo "To retry: .github/scripts/move-latest.sh ${version} ${digest} ${rmux_digest}"
 
-all="$(git ls-remote --tags origin 'refs/tags/v*')"
-highest="$(printf '%s\n' "${all}" | sed -nE 's#.*refs/tags/(v[0-9]+\.[0-9]+\.[0-9]+)$#\1#p' | sort -V | tail -n 1)"
-if [ "$(printf '%s\n' "${highest}" "v${version}" | sort -V | tail -n 1)" != "v${version}" ]; then
-  echo "::error::v${version} is superseded by ${highest}, latest stays where it is."
-  exit 1
-fi
+# Only the newest tagged version may hold latest.
+must_be_newest() {
+  local all highest
+  all="$(git ls-remote --tags origin 'refs/tags/v*')"
+  highest="$(printf '%s\n' "${all}" | sed -nE 's#.*refs/tags/(v[0-9]+\.[0-9]+\.[0-9]+)$#\1#p' | sort -V | tail -n 1)"
+  if [ "${highest}" != "v${version}" ]; then
+    echo "::error::The newest tag is ${highest:-missing}, not v${version}. $1"
+    exit 1
+  fi
+}
+must_be_newest "latest stays where it is."
 
 failed=()
 move() {
@@ -39,3 +44,5 @@ if [ "${#failed[@]}" -gt 0 ]; then
   echo "::error::Could not move: ${failed[*]}. Retry with the command at the top of this step."
   exit 1
 fi
+# A retry by hand runs outside the workflow's queue: a release may have passed it.
+must_be_newest "latest may now be too old: run the newest release's own retry command."

@@ -70,8 +70,13 @@ Revert the merge commit. A `latest` left behind is moved with `docker buildx ima
 - The superseded check now stands once, before the tag is looked up, for both the free and the existing tag; with a
   newer version tagged it is reported ahead of "already has a release" or "another commit".
 
+- After the second review: only the newest tag itself may hold `latest`, and the retry
+  checks the tags again after the move. A release that passes a retry by hand in between is
+  reported as an error, not prevented.
+
 ## Evidence
 
+- Review r2: `tests/test_release_scripts.py` → 47 passed, two new tests
 - Review r1 red: 15 failed, 30 passed; green: `tests/test_release_scripts.py` → 45 passed
 
 - 1-2 red: `tests/test_release_scripts.py` → 7 failed, 27 passed
@@ -86,3 +91,7 @@ Revert the merge commit. A `latest` left behind is moved with `docker buildx ima
 - codex-diff r1 F2 [blocker] sort -V puts a pre-release after its final version => fixed (.github/scripts/check-release-tag.sh)
 - codex-diff r1 F3 [blocker] a failed retag cannot be recovered safely => fixed (.github/scripts/move-latest.sh)
 - codex-diff r1 F4 [blocker] a failed alias move skips the SBOM upload => fixed (.github/workflows/release.yml)
+- codex-diff r2: 3 findings
+- codex-diff r2 F1 [blocker] a retry by hand runs outside the release queue => fixed (.github/scripts/move-latest.sh)
+- codex-diff r2 F2 a withdrawn tag can still get latest => fixed (.github/scripts/move-latest.sh)
+- codex-diff r2 F3 GitHub keeps one pending run per group => rejected: a dispatch from another branch while a release runs and another waits is rare, and the dropped run shows as cancelled and can be rerun
