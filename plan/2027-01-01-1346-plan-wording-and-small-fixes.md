@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1346
 tiers:
   1: "standard — changes which test lanes a build gets, with a table of plan sentences"
