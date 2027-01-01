@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1368
 intent: intent/2027-01-01-1368-latest-after-tag.md
 ---
