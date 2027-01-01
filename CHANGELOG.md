@@ -2,10 +2,10 @@
 
 ## Unreleased
 
-- The signature checks after signing wait up to a minute for the registry, and the Release workflow can be
-  rerun when the tag is on the same commit and has no release yet.
 ### Bug Fixes
 
+- The signature checks after signing wait up to a minute for the registry, and the Release workflow can be
+  rerun when the tag is on the same commit and has no release yet.
 - The words "next" and "rest" in a plan no longer add the browser or API test lane; framework names count as whole words (#1346).
 - Swift, Kotlin and Java plans no longer ask for pytest. Java plans run `mvn test`, or `gradle test` when they name Gradle,
   and get TFactory's unit lane only: a Java app's web page gets no browser test, unless the plan names Jest or vitest (#1354).
