@@ -29,6 +29,7 @@ for the same ``spec_id``, and (b) attach-mode flips so a 1000-concurrent
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 from collections.abc import Iterator
@@ -167,6 +168,12 @@ class SessionRegistry:
                 sanitize_log(state.session_name),
                 exc_info=True,
             )
+        # A writer that never had a reader still waits in open(): let it through,
+        # it then finds its input closed and ends. Open until after the unlink, so
+        # a late writer does not wait for a deleted pipe (#1366).
+        reader = None
+        with contextlib.suppress(OSError):
+            reader = os.open(state.fifo_path, os.O_RDONLY | os.O_NONBLOCK)
         try:
             state.fifo_path.unlink(missing_ok=True)
         except OSError:
@@ -175,6 +182,9 @@ class SessionRegistry:
                 sanitize_log(state.fifo_path),
                 exc_info=True,
             )
+        finally:
+            if reader is not None:
+                os.close(reader)
 
         logger.info(
             "rmux session reaped: spec_id=%s session=%s",

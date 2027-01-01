@@ -203,7 +203,8 @@ def _render_document(plan: NormalizedPlan, descriptor: PlanTypeDescriptor) -> st
     if plan.criteria:
         for c in plan.criteria:
             approach = _approach_for(c.text)
-            text = c.text.replace("|", "\\|")
+            # A table cell is one line (#1359).
+            text = c.text.replace("|", "\\|").replace("\n", "<br>")
             lines.append(f"| `{c.id}` | {text} | {approach} |")
     else:
         lines.append("| — | _No acceptance criteria defined on the plan._ | — |")
