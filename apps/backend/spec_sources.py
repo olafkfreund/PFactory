@@ -185,7 +185,7 @@ def item_text(text: str) -> str:
 
 def is_marked_list(text: str) -> bool:
     front = re.match(r"\A\ufeff?---\n(.*?)\n---\n", text, re.DOTALL)
-    return bool(front) and LIST_MARKER in front[1].split("\n")
+    return front is not None and LIST_MARKER in front[1].split("\n")
 
 
 def read_marked_items(text: str, heading: str, *, indent: str = "") -> list[str]:
