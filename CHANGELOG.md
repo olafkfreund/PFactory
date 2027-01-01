@@ -4,6 +4,8 @@
 
 ### Bug Fixes
 
+- A release moves `latest` and `latest-rmux` only after its GitHub release exists, and a version older than a tagged one
+  is refused before any image is pushed (#1368).
 - The signature checks after signing wait up to a minute for the registry, and the Release workflow can be
   rerun when the tag is on the same commit and has no release yet.
 

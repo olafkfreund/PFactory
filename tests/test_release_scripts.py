@@ -6,6 +6,7 @@
 import os
 import re
 import subprocess
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -178,7 +179,7 @@ def _tag_check(tmp_path: Path, work: Path, gh: str):
 
 def test_tag_absent_passes(tmp_path):
     work = _repo(tmp_path)
-    _push_tag(work, name="v1.2.30")
+    _push_tag(work, name="v1.2.3-rc1")  # shares the prefix, is not this tag
     run, output = _tag_check(tmp_path, work, "error")
     assert (run.returncode, output) == (0, "exists=false\n"), run.stdout + run.stderr
 
@@ -285,3 +286,82 @@ def test_release_page_is_made_only_after_the_commit_is_checked_again():
     step = text.split("- name: Create GitHub release", 1)[1].split("- name:", 1)[0]
     check = step.index('check-release-tag.sh --commit-only "$V"')
     assert check < step.index('gh release create "v$V"')
+
+
+@pytest.mark.parametrize("newer", ["v1.2.4", "v1.2.20", "v1.10.0"])
+def test_a_free_tag_older_than_a_tagged_version_fails(tmp_path, newer):
+    work = _repo(tmp_path)
+    _push_tag(work, name=newer)
+    run, output = _tag_check(tmp_path, work, "error")
+    assert (run.returncode, output) == (1, ""), run.stdout + run.stderr
+    assert f"superseded by {newer}" in run.stdout
+
+
+def test_a_free_tag_newer_than_every_tag_passes(tmp_path):
+    work = _repo(tmp_path)
+    for name in ("v1.2.2", "v0.10.0", "v9.0.0-rc1"):
+        _push_tag(work, name=name)
+    run, output = _tag_check(tmp_path, work, "error")
+    assert (run.returncode, output) == (0, "exists=false\n"), run.stdout + run.stderr
+
+
+def _release_steps() -> list[str]:
+    return (WORKFLOWS / "release.yml").read_text().split("\n      - name: ")[1:]
+
+
+def test_latest_moves_only_after_the_release_exists():
+    steps = _release_steps()
+    release = next(i for i, s in enumerate(steps) if s.startswith("Create GitHub release"))
+    move = [i for i, s in enumerate(steps) if "imagetools create" in s]
+    assert len(move) == 1
+    assert move[0] > release
+    assert not [s.splitlines()[0] for s in steps[: release + 1] if "pfactory:latest" in s]
+
+
+def _move_step(tmp_path: Path, answers: str):
+    """Run the move step's script against a fake docker that answers ``answers``."""
+    step = next(s for s in _release_steps() if "imagetools create" in s)
+    assert "if: steps.detect.outputs.should_release == 'true'" in step
+    script = textwrap.dedent(step.split("run: |\n", 1)[1])
+    for name, value in {
+        "${{ github.repository_owner }}": "o",
+        "${{ steps.build.outputs.digest }}": "sha256:main",
+        "${{ steps.build_rmux.outputs.digest }}": "sha256:rmux",
+    }.items():
+        script = script.replace(name, value)
+    fake = (
+        "#!/usr/bin/env bash\n"
+        'echo "$*" >> "$FAKE_LOG"\n'
+        'if [ "$3" = inspect ]; then\n'
+        '  case "$FAKE_ANSWERS" in\n'
+        '    same) case "${@: -1}" in *-rmux) echo sha256:rmux ;; *) echo sha256:main ;; esac ;;\n'
+        "    other) echo sha256:else ;;\n"
+        "  esac\n"
+        "fi\n"
+    )
+    env = _env(tmp_path, docker=fake)
+    env.update(FAKE_ANSWERS=answers, FAKE_LOG=str(tmp_path / "log"))
+    run = subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", script],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    return run, (tmp_path / "log").read_text()
+
+
+def test_the_move_points_latest_at_the_built_digests(tmp_path):
+    run, log = _move_step(tmp_path, "same")
+    assert run.returncode == 0, run.stdout + run.stderr
+    repo = "ghcr.io/o/pfactory"
+    assert f"buildx imagetools create -t {repo}:latest {repo}@sha256:main" in log
+    assert f"buildx imagetools create -t {repo}:latest-rmux {repo}@sha256:rmux" in log
+
+
+@pytest.mark.parametrize("answers", ["other", "empty"])
+def test_the_move_fails_when_the_tag_reads_back_differently(tmp_path, answers):
+    run, _log = _move_step(tmp_path, answers)
+    assert run.returncode == 1, run.stdout + run.stderr
+    assert "imagetools create" in run.stdout  # the command to finish by hand

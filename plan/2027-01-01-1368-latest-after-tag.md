@@ -27,6 +27,9 @@ Keep PFactory's order (build, sign, attest, verify, tag, release). Refuse a supe
 Push only version tags in the builds; move `latest*` after the release, by digest, and read it back.
 `deploy.yml` is not changed.
 
+Known limit: `deploy.yml` keeps pushing `latest` on every push to `main`, before it signs. So `latest` is not a release
+pointer, and on a release merge whichever workflow writes last wins.
+
 ## Steps
 
 1. Script: compare with the highest tag before the "tag is free" exit, refuse only when it is higher; skip under
@@ -57,6 +60,14 @@ Revert the merge commit. A `latest` left behind is moved with `docker buildx ima
 
 ## Deviations
 
+- The superseded check now stands once, before the tag is looked up, for both the free and the existing tag; with a
+  newer version tagged it is reported ahead of "already has a release" or "another commit".
+
 ## Evidence
+
+- 1-2 red: `tests/test_release_scripts.py` → 7 failed, 27 passed
+- 1-2 green: the same file, 8 workers → 34 passed
+- `actionlint` on `release.yml`: one style note on an older step (line 53); ruff check and format clean
+- Not proven before a real release: that the retag keeps the digest (the step fails if it does not)
 
 ## Review triage
