@@ -168,10 +168,10 @@ export function AgentProfileSettings() {
 
             {/* Model and thinking level badges */}
             <div className="mt-2 flex flex-wrap gap-1.5">
-              <span className="inline-flex items-center rounded bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+              <span className="inline-flex items-center rounded bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
                 {getModelLabel(profile.model)}
               </span>
-              <span className="inline-flex items-center rounded bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+              <span className="inline-flex items-center rounded bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
                 {getThinkingLabel(profile.thinkingLevel)} {t('agentProfile.thinking')}
               </span>
             </div>
@@ -296,7 +296,7 @@ export function AgentProfileSettings() {
                 </div>
 
                 {/* Info note */}
-                <p className="text-[10px] text-muted-foreground mt-4 pt-3 border-t border-border">
+                <p className="text-xs text-muted-foreground mt-4 pt-3 border-t border-border">
                   {t('agentProfile.phaseConfigNote')}
                 </p>
               </div>

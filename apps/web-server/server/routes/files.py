@@ -30,6 +30,8 @@ from server.auth import (
 from server.database.engine import get_db
 from server.pty.access import project_id_for_path
 from server.routes.project_authz import (
+    guarded_by,
+    is_deployment_admin,
     require_plan_access,
     require_project_role,
     visible_project_ids,
@@ -105,6 +107,8 @@ def _is_secret_path(path: Path) -> bool:
         path.name == ".env"
         or path.name.startswith(".env.")
         or path.name in {"secrets.json", "credentials.json"}
+        # .git/config can hold a remote's token
+        or any(part.lower() == ".git" for part in path.parts)
     )
 
 
@@ -152,6 +156,7 @@ class DiscoveredProject(BaseModel):
 
 
 @router.get("/discover", dependencies=[Depends(require_plan_access("member"))])
+@guarded_by(visible_project_ids)
 async def discover_projects(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -170,6 +175,11 @@ async def discover_projects(
     visible = await visible_project_ids(getattr(request.state, "user", None), db)
     base_owner = project_id_for_path(str(base))
     if base_owner is not None and base_owner not in visible:
+        raise HTTPException(status_code=404, detail="Project not found")
+    # a host folder outside every project; 404 as for any hidden path
+    if base_owner is None and not await is_deployment_admin(
+        getattr(request.state, "user", None), db
+    ):
         raise HTTPException(status_code=404, detail="Project not found")
 
     if not base.exists():
@@ -248,6 +258,7 @@ async def discover_projects(
 
 
 @router.get("/list")
+@guarded_by(require_project_role, visible_project_ids)
 async def list_directory_direct(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -315,6 +326,7 @@ async def list_directory_direct(
 
 
 @router.get("/read")
+@guarded_by(require_project_role)
 async def read_file_direct(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -448,6 +460,7 @@ async def _resolve_serve_principal(request: Request, token: str) -> dict[str, An
 
 
 @router.get("/serve")
+@guarded_by(require_project_role)
 async def serve_project_file(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],

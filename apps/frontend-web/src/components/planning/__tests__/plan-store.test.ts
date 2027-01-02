@@ -136,7 +136,8 @@ describe('ingestTextPlan', () => {
     await expect(
       usePlanStore.getState().ingestTextPlan({ text: 'x' })
     ).rejects.toThrow('bad input');
-    expect(usePlanStore.getState().error).toBe('bad input');
+    expect(usePlanStore.getState().actionError).toBe('bad input');
+    expect(usePlanStore.getState().error).toBeNull();
   });
 });
 

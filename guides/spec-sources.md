@@ -38,7 +38,16 @@ python spec_sources.py requirements.txt --format ears --title "Auth service"
 
 ### Markdown
 Bullets/numbered items under an **Acceptance Criteria** / **Acceptance** /
-**Requirements** heading, or inline `AC#N: …` lines anywhere:
+**Requirements** heading, or inline `AC#N: …` lines anywhere. When a document has neither,
+a table under such a heading gives one criterion per row (cells joined with `|`, the header
+row left out); tables with a column named **Criterion** or **Criteria** are preferred. Beside
+bullets or `AC#N:` lines a table is not read. A spec-kit `spec.md` reads only tables with such
+a column.
+A `gherkin` or other code block does not change the format of a Markdown document that has
+bullets or table rows under an **Acceptance Criteria** heading, or a line starting `AC#N:`,
+outside the block; the scenarios in the block are then not criteria. Every other document with
+such a block is read as Gherkin or EARS, also one with bullets or tables under other headings,
+and one whose Acceptance Criteria section itself holds the `Scenario:` or "shall" block.
 
 ```markdown
 # Login feature

@@ -12,13 +12,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from factory_common.logsafe import sanitize_log
 from server.database.engine import async_session_factory
 from server.error_ref import error_message
 from server.pty.access import (
+    deployment_admin,
     may_use,
     path_in_project,
     project_id_for_path,
@@ -26,7 +27,13 @@ from server.pty.access import (
 )
 from server.pty.manager import DuplicateSessionError, get_pty_manager
 from server.pty.session import PTYSession
-from server.routes.project_authz import is_service_principal, require_project_role
+from server.routes.project_authz import (
+    authorize_project_for_user,
+    guarded_by,
+    is_service_principal,
+    require_deployment_admin,
+    require_project_role,
+)
 from server.services.git_utils import (  # #335, #553
     confine_to_project,
     confine_to_workspace,
@@ -39,7 +46,8 @@ from .projects import load_projects
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter()
+# A terminal is a host shell: it can read every deployment secret.
+router = APIRouter(dependencies=[Depends(require_deployment_admin)])
 
 
 # --------------------------------------------------------------------------
@@ -159,18 +167,6 @@ def _user(http_request: Request) -> dict[str, Any] | None:
     return getattr(http_request.state, "user", None)
 
 
-def _service_only(http_request: Request) -> None:
-    user = _user(http_request)
-    if not (
-        is_service_principal(user)
-        or (get_settings().DISABLE_AUTH and (user or {}).get("id") == "default")
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="This operation is limited to the service principal",
-        )
-
-
 async def _authorize_path(user: dict[str, Any] | None, path: str | None) -> str | None:
     """Project id for `path`; non-service callers must be authorized for it."""
     project_id = project_id_for_path(path)
@@ -211,6 +207,7 @@ async def _visible(http_request: Request) -> list[PTYSession]:
 
 
 @router.get("", response_model=TerminalListResponse)
+@guarded_by(may_use)
 async def list_terminals(http_request: Request):
     """List the caller's active terminal sessions."""
     settings = get_settings()
@@ -225,6 +222,7 @@ async def list_terminals(http_request: Request):
 
 
 @router.post("", response_model=TerminalInfo, status_code=status.HTTP_201_CREATED)
+@guarded_by(authorize_project_for_user, may_use)
 async def create_terminal(request: CreateTerminalRequest, http_request: Request):
     """Create a new terminal session.
 
@@ -266,14 +264,17 @@ async def create_terminal(request: CreateTerminalRequest, http_request: Request)
             return TerminalInfo(**existing.to_dict())
         manager.close_session(existing.id, expected=existing)
 
-    # Bind the session (#3740). Non-service callers must land inside a
-    # registered project they are authorized for.
+    # Bind the session (#3740). Inside a project the caller must be its admin.
     project_id = project_id_for_path(cwd)
     local = settings.DISABLE_AUTH and (user or {}).get("id") == "default"
-    if not (is_service_principal(user) or local) and (
-        not project_id
-        or not path_in_project(cwd, project_id)
-        or not await project_ok(user, project_id, "admin")
+    member_shell = (
+        project_id is not None
+        and path_in_project(cwd, project_id)
+        and await project_ok(user, project_id, "admin")
+    )
+    # outside every project: a deployment administrator's own shell
+    if not (is_service_principal(user) or local or member_shell) and (
+        project_id or not await deployment_admin(user)
     ):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -324,6 +325,7 @@ async def get_session_dates(project: str | None = None):
 
 
 @router.get("/sessions")
+@guarded_by(may_use)
 async def get_sessions(http_request: Request, project: str | None = None):
     """Get the caller's terminal sessions, for a project when given."""
     sessions = await _visible(http_request)
@@ -334,15 +336,15 @@ async def get_sessions(http_request: Request, project: str | None = None):
 
 
 @router.post("/cleanup")
-async def cleanup_terminals(http_request: Request):
+async def cleanup_terminals():
     """Clean up dead terminal sessions."""
-    _service_only(http_request)
     manager = get_pty_manager()
     cleaned = manager.cleanup_dead_sessions()
     return {"cleaned": cleaned}
 
 
 @router.post("/restore")
+@guarded_by(require_project_role, may_use)
 async def restore_session(session: dict, http_request: Request):
     """Restore a terminal session."""
     owned = await _owned(str(session.get("id", "")), http_request)
@@ -351,6 +353,7 @@ async def restore_session(session: dict, http_request: Request):
 
 
 @router.post("/restore-date")
+@guarded_by(require_project_role)
 async def restore_sessions_from_date(request: dict, http_request: Request):
     """Restore terminal sessions from a date."""
     project_id = project_id_for_path(request.get("project"))
@@ -359,6 +362,7 @@ async def restore_sessions_from_date(request: dict, http_request: Request):
 
 
 @router.delete("/sessions")
+@guarded_by(authorize_project_for_user)
 async def clear_terminal_sessions(http_request: Request, project: str | None = None):
     """Clear terminal session history.
 
@@ -375,8 +379,6 @@ async def clear_terminal_sessions(http_request: Request, project: str | None = N
 
     if project:
         await _authorize_path(_user(http_request), project)
-    else:
-        _service_only(http_request)
 
     cleared_count = 0
     errors = []
@@ -472,6 +474,7 @@ async def generate_terminal_name(request: dict):
 
 
 @router.get("/worktrees")
+@guarded_by(authorize_project_for_user)
 async def list_terminal_worktrees(http_request: Request, project: str = Query(...)):
     """List all terminal worktrees for a project.
 
@@ -492,6 +495,7 @@ async def list_terminal_worktrees(http_request: Request, project: str = Query(..
 
 
 @router.post("/worktrees", response_model=TerminalWorktreeResult)
+@guarded_by(authorize_project_for_user)
 async def create_terminal_worktree(request: CreateTerminalWorktreeRequest, http_request: Request):
     """Create a new terminal worktree.
 
@@ -532,6 +536,7 @@ async def create_terminal_worktree(request: CreateTerminalWorktreeRequest, http_
 
 
 @router.delete("/worktrees/{name}")
+@guarded_by(authorize_project_for_user)
 async def remove_terminal_worktree(
     name: str,
     http_request: Request,
@@ -591,6 +596,7 @@ async def get_sessions_for_date(date: str, project: str | None = None):
 
 
 @router.get("/{terminal_id}", response_model=TerminalInfo)
+@guarded_by(may_use)
 async def get_terminal(terminal_id: str, http_request: Request):
     """Get information about a specific terminal."""
     session = await _owned(terminal_id, http_request)
@@ -598,6 +604,7 @@ async def get_terminal(terminal_id: str, http_request: Request):
 
 
 @router.delete("/{terminal_id}", status_code=status.HTTP_204_NO_CONTENT)
+@guarded_by(may_use)
 async def close_terminal(terminal_id: str, http_request: Request):
     """Close a terminal session."""
     session = await _owned(terminal_id, http_request)
@@ -610,6 +617,7 @@ async def close_terminal(terminal_id: str, http_request: Request):
 
 
 @router.post("/{terminal_id}/resize")
+@guarded_by(may_use)
 async def resize_terminal(terminal_id: str, request: ResizeTerminalRequest, http_request: Request):
     """Resize a terminal.
 
@@ -622,6 +630,7 @@ async def resize_terminal(terminal_id: str, request: ResizeTerminalRequest, http
 
 
 @router.post("/{terminal_id}/buffer")
+@guarded_by(may_use)
 async def save_terminal_buffer(terminal_id: str, request: dict, http_request: Request):
     """Save terminal buffer to session file.
 
@@ -733,6 +742,7 @@ async def save_terminal_buffer(terminal_id: str, request: dict, http_request: Re
 
 
 @router.get("/{terminal_id}/alive")
+@guarded_by(may_use)
 async def check_terminal_alive(terminal_id: str, http_request: Request):
     """Check if terminal PTY is alive."""
     session = get_pty_manager().get_session(terminal_id)
@@ -742,6 +752,7 @@ async def check_terminal_alive(terminal_id: str, http_request: Request):
 
 
 @router.post("/{terminal_id}/invoke-claude")
+@guarded_by(require_project_role, may_use)
 async def invoke_claude_in_terminal(terminal_id: str, http_request: Request, request: dict = None):
     """Invoke Claude CLI in terminal."""
     owned = await _owned(terminal_id, http_request)
@@ -750,6 +761,7 @@ async def invoke_claude_in_terminal(terminal_id: str, http_request: Request, req
 
 
 @router.post("/{terminal_id}/resume-claude")
+@guarded_by(require_project_role, may_use)
 async def resume_claude_in_terminal(terminal_id: str, http_request: Request, request: dict = None):
     """Resume Claude session in terminal."""
     owned = await _owned(terminal_id, http_request)

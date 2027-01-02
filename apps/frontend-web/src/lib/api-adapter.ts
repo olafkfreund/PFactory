@@ -208,13 +208,9 @@ const githubAPI: API['github'] = {
   },
   checkAutoFixLabels: async () => [],
   checkNewIssues: async (projectId: string) => {
-    // Backend's check-new endpoint imports + starts each new issue and
-    // returns the list of started items. The hook expects an array of
-    // ``{number, ...}``-shaped issues so it can also fire ``startAutoFix``
-    // per-issue — that's redundant after this call (the agent is
-    // already running) but harmless: startAutoFix is idempotent on the
-    // spec side and ``agent_service`` rejects double-starts with a
-    // "already running" ValueError that we swallow.
+    // Backend's check-new endpoint imports + starts new issues (up to its
+    // per-round limit) and returns the ones it started. The caller must not
+    // start them again (#1299).
     const result = await post(`/projects/${projectId}/auto-fix/check-new`, {});
     const data = (result.success ? result.data : null) as { started?: Array<{ number: number }> } | null;
     return (data?.started ?? []) as never;
@@ -339,15 +335,16 @@ export const webAPI: API & { _isWebMode: boolean } = {
     // Prevent duplicate start requests
     if (pendingTaskStarts.has(taskId)) {
       log.warn(`Task ${taskId} start already in progress, ignoring duplicate request`);
-      return;
+      return Promise.resolve(undefined);
     }
     log.info(`Starting task: ${taskId}`, options);
     pendingTaskStarts.add(taskId);
-    post(`/tasks/${taskId}/start`, options ?? {})
+    return post(`/tasks/${taskId}/start`, options ?? {})
       .then((result) => {
         if (!result.success) {
           log.error(`Failed to start task ${taskId}`, result.error);
         }
+        return result;
       })
       .finally(() => {
         // Clear pending state after a short delay to handle rapid clicks

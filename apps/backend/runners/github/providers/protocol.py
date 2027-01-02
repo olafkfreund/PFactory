@@ -496,7 +496,7 @@ class WorkItemProvider(Protocol):
         self,
         issue_number: IssueRef,
         assignees: list[str],
-    ) -> None:
+    ) -> bool | None:
         """
         Assign an issue to one or more users or autonomous agents.
 
@@ -505,14 +505,12 @@ class WorkItemProvider(Protocol):
               (login: copilot-swe-agent). The agent is assigned via the
               GraphQL replaceActorsForAssignable mutation.
 
-        Silent no-op semantics: if a requested assignee cannot be assigned
-        because the agent is disabled at the org/repo level, the call
-        returns without raising. Callers should verify success by
-        re-fetching the issue and checking IssueData.assignees.
+        Returns False, without raising, when the assignment was not accepted
+        (agent disabled at the org/repo level, Duo refused). None means the
+        provider cannot tell. A False answer means no agent was started.
 
-        Other providers (GitLab, Azure DevOps) raise NotImplementedError
-        until their equivalent autonomous-agent APIs are wired up
-        (Duo Workflow lands in V1.5 — see issue #98).
+        On GitLab the agent is Duo Workflow. Azure DevOps has none and raises
+        NotImplementedError.
 
         Args:
             issue_number: Issue number (GitHub) or IID (GitLab/ADO)

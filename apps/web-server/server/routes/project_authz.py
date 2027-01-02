@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import os
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from typing import Annotated, Any
+from typing import Annotated, Any, TypeVar
 from urllib.parse import urlsplit
 
 from fastapi import Depends, HTTPException, Request, status
@@ -16,13 +17,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from plan.repo_ref import PROVIDER_GIT_HOST, parse_repo_ref
 from server.config import get_settings
 from server.database.engine import get_db
-from server.database.models import Organization, OrgMember
+from server.database.models import Organization, OrgMember, User
 from server.routes.organizations import ROLE_LEVELS
 from server.services import audit_service, project_paths
 
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "ENDPOINT_GUARDS",
     "BodyProjectAccessChecker",
     "CamelProjectAccessChecker",
     "PlanAccessChecker",
@@ -36,10 +38,17 @@ __all__ = [
     "check_plan_session_access",
     "check_project_access",
     "creator_org",
+    "dependency_guard_params",
+    "guarded_by",
+    "is_deployment_admin",
+    "is_project_guard",
     "is_service_principal",
     "plan_session_filter",
+    "project_guard",
+    "project_guard_for",
     "require_body_project_access",
     "require_camel_project_access",
+    "require_deployment_admin",
     "require_path_project_role",
     "require_plan_access",
     "require_project_access",
@@ -50,6 +59,52 @@ __all__ = [
     "scope_role_ceiling",
     "visible_project_ids",
 ]
+
+
+_T = TypeVar("_T")
+
+# Read by the route-table authorization test (#1251); nothing reads these on a request.
+_PROJECT_GUARDS: dict[object, frozenset[str]] = {}
+ENDPOINT_GUARDS: dict[object, tuple[object, ...]] = {}
+
+
+def project_guard(obj: _T, path_params: tuple[str, ...] = ()) -> _T:
+    """Register an access guard: a function or a dependency class."""
+    _PROJECT_GUARDS[obj] = frozenset(path_params)
+    return obj
+
+
+def project_guard_for(*params: str) -> Callable[[_T], _T]:
+    """Register a dependency class for the route parameters it authorizes."""
+
+    def register(obj: _T) -> _T:
+        return project_guard(obj, params)
+
+    return register
+
+
+def dependency_guard_params(obj: object) -> frozenset[str]:
+    """Parameters a dependency authorizes; a class only builds a checker, so it has none."""
+    if isinstance(obj, type):
+        return frozenset()
+    # The exact class: a subclass may override the check.
+    return _PROJECT_GUARDS.get(type(obj), frozenset())
+
+
+def is_project_guard(obj: object) -> bool:
+    return obj in _PROJECT_GUARDS
+
+
+def guarded_by(*guards: object) -> Callable[[_T], _T]:
+    """Declare the registered guards a route handler relies on."""
+    if not guards or not all(is_project_guard(guard) for guard in guards):
+        raise ValueError("guarded_by needs registered project guards")
+
+    def mark(endpoint: _T) -> _T:
+        ENDPOINT_GUARDS[endpoint] = guards
+        return endpoint
+
+    return mark
 
 
 def _auth_disabled() -> bool:
@@ -71,6 +126,61 @@ def _org_service_key(user: dict[str, Any] | None) -> bool:
 
 def _forbidden(detail: str) -> HTTPException:
     return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
+
+
+@project_guard
+async def is_deployment_admin(principal: dict[str, Any] | None, db: AsyncSession) -> bool:
+    """Who may read deployment secrets, change settings and run host actions.
+
+    The shared token; the local default user when auth is off; an OIDC user who
+    is admin or owner of the OIDC default org (re-synced on every login); any
+    other user whose own ``role`` is ``admin``. Owning some other org never counts.
+    """
+    # no principal with auth off: same rule as ProjectAccessChecker
+    if (principal is None and _auth_disabled()) or is_service_principal(principal):
+        return True
+    claims = principal or {}
+    user_id = claims.get("id")
+    if not user_id:
+        return False
+    if _auth_disabled() and user_id == "default":
+        return True
+    user = await db.get(User, user_id)
+    # an API key counts only with the 'admin' scope itself; 'task:merge' does not
+    keyed = "api_key_id" in claims or "scopes" in claims
+    if (
+        user is None
+        or not user.is_active
+        or (keyed and "admin" not in (claims.get("scopes") or ()))
+    ):
+        return False
+    # An SSO user never falls back to the global role: it is not cleared on
+    # demotion. A local user is never judged by the SSO default org.
+    if not user.oidc_sub:
+        return user.role == "admin"
+    slug = os.environ.get("APP_OIDC_DEFAULT_ORG_SLUG", "default")
+    row = (
+        await db.execute(
+            select(OrgMember.role, OrgMember.org_id)
+            .join(Organization, Organization.id == OrgMember.org_id)
+            .where(Organization.slug == slug, OrgMember.user_id == user_id)
+        )
+    ).first()
+    return (
+        row is not None
+        and row.role in ("admin", "owner")
+        # an API key limited to another org does not carry the role
+        and claims.get("org_id") in (None, row.org_id)
+    )
+
+
+@project_guard
+async def require_deployment_admin(
+    request: Request, db: Annotated[AsyncSession, Depends(get_db)]
+) -> None:
+    """403 unless the caller is a deployment administrator."""
+    if not await is_deployment_admin(getattr(request.state, "user", None), db):
+        raise _forbidden("This action requires a deployment administrator")
 
 
 def _check_role(role: str | None, minimum_role: str) -> None:
@@ -149,6 +259,7 @@ def check_project_access(
         raise _forbidden(f"Requires {minimum_role} role on project")
 
 
+@project_guard
 async def require_project_role(
     principal: dict[str, Any] | None,
     project_id: str | None,
@@ -214,6 +325,7 @@ async def require_project_role(
     return ProjectAccess(project_id, org_id, role, principal.get("id") or "")
 
 
+@project_guard
 async def visible_project_ids(
     principal: dict[str, Any] | None, db: AsyncSession, min_role: str = "viewer"
 ) -> set[str]:
@@ -243,6 +355,7 @@ async def visible_project_ids(
     }
 
 
+@project_guard
 async def require_path_project_role(
     principal: dict[str, Any] | None, path: str | None, min_role: str, db: AsyncSession
 ) -> ProjectAccess:
@@ -251,6 +364,7 @@ async def require_path_project_role(
     )
 
 
+@project_guard
 async def require_repo_project_role(  # noqa: PLR0913 - provider is part of repository identity
     principal: dict[str, Any] | None,
     repo: str | None,
@@ -442,6 +556,7 @@ async def _project_decision(
     ctx["member"] = True
 
 
+@project_guard
 async def authorize_project_for_user(
     user: dict[str, Any] | None,
     project_id: str | None,
@@ -487,6 +602,7 @@ class _AccessChecker:
         return await self.check(getattr(request.state, "user", None), key, db)
 
 
+@project_guard_for("project_id")
 class ProjectAccessChecker(_AccessChecker):
     """Dependency: authorize the caller against a ``project_id`` path param."""
 
@@ -496,6 +612,7 @@ class ProjectAccessChecker(_AccessChecker):
         return await self._authorize(project_id, request, db)
 
 
+@project_guard
 async def authorize_project(
     user: dict[str, Any] | None,
     project_id: str | None,
@@ -506,6 +623,7 @@ async def authorize_project(
     await ProjectAccessChecker(minimum_role).check(user, project_id, db)
 
 
+@project_guard_for("projectId")
 class CamelProjectAccessChecker(_AccessChecker):
     """Dependency for routes with a camelCase project path parameter."""
 
@@ -518,6 +636,7 @@ class CamelProjectAccessChecker(_AccessChecker):
         return await self._authorize(projectId, request, db)
 
 
+@project_guard
 class BodyProjectAccessChecker(_AccessChecker):
     """Dependency for routes with a project ID in the JSON body."""
 
@@ -532,6 +651,7 @@ class BodyProjectAccessChecker(_AccessChecker):
         return await self.check(getattr(request.state, "user", None), key, db)
 
 
+@project_guard_for("task_id")
 class TaskAccessChecker(_AccessChecker):
     """Keyed on a ``task_id`` path param of the form ``project_id:spec_id``."""
 
@@ -541,6 +661,7 @@ class TaskAccessChecker(_AccessChecker):
         return await self._authorize(task_id.split(":", 1)[0], request, db)
 
 
+@project_guard
 class PlanAccessChecker(_AccessChecker):
     """Plan-pipeline routes have no project path param: the caller needs the
     minimum role in at least one org (an ``acw_`` key: in its own org)."""
@@ -666,6 +787,7 @@ async def _member_roles(user: dict[str, Any] | None, db: AsyncSession) -> dict[s
     return {str(org): str(role) for org, role in rows}
 
 
+@project_guard
 async def authorize_plan_session(
     user: dict[str, Any] | None,
     session_id: str,
@@ -704,6 +826,7 @@ async def authorize_plan_session(
     return None
 
 
+@project_guard
 async def plan_session_filter(
     user: dict[str, Any] | None,
     db: AsyncSession,
@@ -731,6 +854,7 @@ def _org_key(user: dict[str, Any] | None) -> str | None:
     return None
 
 
+@project_guard
 async def authorize_plan_ingest(
     user: dict[str, Any] | None,
     repo_org: str | None,

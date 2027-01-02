@@ -28,6 +28,12 @@ import logging
 import re
 from typing import Any
 
+from plan.emit.language_profile import (
+    JAVA_GRADLE,
+    NODE_LANGUAGES,
+    UNIT_ONLY_LANGUAGES,
+)
+
 logger = logging.getLogger(__name__)
 _EXACT_VERSION = re.compile(r"[0-9]{1,4}(\.[0-9]{1,4}){0,2}")
 _CLAUSE = re.compile(r"(~=|==|!=|<=|>=|<|>)\s*([0-9]{1,4}(?:\.[0-9]{1,4}){0,2})(\.\*)?")
@@ -189,6 +195,24 @@ def derive_environment(contract: dict) -> dict | None:
     lane_language = str(
         tf.get("language") or ("python" if unit_fw == "pytest" else "typescript")
     ).lower()
+    unit_only = UNIT_ONLY_LANGUAGES.get(lane_language)
+    if unit_only:
+        # Gradle-built Java: the granted tool is the contract's record of it (#1354).
+        if lane_language == "java" and "gradle" in (contract.get("required_commands") or []):
+            unit_only = {**unit_only, **JAVA_GRADLE}
+        env: dict[str, Any] = {
+            "language": lane_language,
+            "verify_commands": [unit_only["command"]],
+            "system_packages": list(unit_only["packages"]),
+            "provisioning": {"method": "nix", "ref": "flake.nix", "generated": True},
+            # Modules and crates are fetched when the tests are built.
+            "network": "restricted",
+            "proof": {"verify": [unit_only["proof"]]},
+        }
+        toolchain = contract_toolchain(baseline.get("versions") or {})
+        if toolchain:
+            env["toolchain"] = toolchain
+        return env
     if lane_language not in ("python", "typescript", "javascript"):
         # FAIL CLOSED. Reaching here means the tfactory block names a language
         # (swift, kotlin, ...) that _descriptor_environment could not resolve —
@@ -218,6 +242,17 @@ def derive_environment(contract: dict) -> dict | None:
     needs_net = browser or "api" in lanes or "integration" in lanes
     network = "restricted" if needs_net else "none"
 
+    # A Java plan with a Jest or vitest frontend: the language brings Node only (#1354).
+    granted = contract.get("required_commands") or []
+    java_build = [pkg for tool, pkg in (("mvn", "maven"), ("gradle", "gradle")) if tool in granted]
+    # The language the environment reports is what gets provisioned; add the rest.
+    reported_language = (baseline.get("languages") or [lane_language])[0]
+    if java_build:
+        system_packages += ["jdk21", *java_build]
+        if "npm" in granted and reported_language not in NODE_LANGUAGES:
+            system_packages.append("node")
+        network = "restricted"
+
     proof: list[str] = ["python --version" if lane_language == "python" else "node --version"]
     if browser:
         proof.append("playwright --version")
@@ -225,9 +260,7 @@ def derive_environment(contract: dict) -> dict | None:
     # RFC-0010: report the repo's actual primary language + pinned versions when
     # reconnaissance grounded the plan (the manifest's source of truth), else the
     # framework-derived language.
-    reported_language = (baseline.get("languages") or [lane_language])[0]
-
-    env: dict[str, Any] = {
+    env = {
         "language": reported_language,
         "verify_commands": verify_commands,
         "system_packages": system_packages,

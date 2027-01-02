@@ -467,7 +467,7 @@ describe('project routing', () => {
     useAuthStore.setState({ isAuthenticated: true });
     renderAt('/');
     await waitFor(() => expect(pathname).toBe('/p/beta/insights'));
-    expect(screen.getByTestId('insights')).toHaveTextContent('id-beta');
+    expect(await screen.findByTestId('insights')).toHaveTextContent('id-beta');
     expect(sessionStorage.getItem('pf-return-to')).toBeNull();
   });
 });

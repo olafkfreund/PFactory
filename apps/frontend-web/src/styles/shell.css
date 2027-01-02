@@ -119,7 +119,8 @@
 }
 .f-topbar__right {
   margin-left: auto; justify-content: flex-end;
-  white-space: nowrap;
+  /* the project name gives way, not these controls */
+  flex-shrink: 0; white-space: nowrap;
 }
 .f-topbar__menu-toggle,
 .f-side__close { display: none; }
@@ -160,7 +161,8 @@
   overflow: visible; white-space: nowrap;
   gap: var(--f-space-2);
 }
-.f-topbar__crumbs .f-project-switcher { min-width: 0; max-width: 100%; }
+/* the view name keeps its width; the project name takes the rest and is cut first */
+.f-topbar__crumbs .f-project-switcher { flex: 1 1 0; min-width: 0; max-width: 16rem; }
 .f-topbar__sep {
   color: var(--f-text-muted); font-family: var(--f-font-mono);
   font-size: var(--f-text-data); line-height: var(--f-leading-data);
@@ -325,7 +327,7 @@
 }
 .f-project-switcher__trigger {
   display: inline-flex; align-items: center;
-  gap: 6px; max-width: 16rem;
+  gap: 6px; min-width: 0; max-width: 16rem;
   padding: var(--f-space-1) var(--f-space-2); min-height: 30px;
   border: 1px solid var(--f-border-subtle); border-radius: var(--f-radius-control);
   background: var(--f-surface-1); color: var(--f-text);
@@ -524,9 +526,9 @@
   color: var(--f-text-secondary); font-weight: 600;
 }
 .f-strip {
-  display: flex; align-items: center;
-  gap: var(--f-space-2); height: 64px;
-  min-height: 64px; padding: 0 var(--f-space-4);
+  display: flex; flex-wrap: wrap; align-items: center;
+  gap: var(--f-space-2);
+  min-height: 64px; padding: var(--f-space-2) var(--f-space-4);
   flex: none; overflow: visible;
   border-bottom: 1px solid var(--f-border-subtle); background: color-mix(in oklch, var(--f-surface-1) 60%, var(--f-bg));
 }
@@ -675,8 +677,10 @@ button.f-strip__fail:hover {
   border-color: var(--f-danger);
 }
 .f-strip__connector {
-  flex: 0 1 64px;
+  /* Basis 0: the strip wraps only when stages do not fit, not for connector length. */
+  flex: 1 1 0;
   min-width: 16px;
+  max-width: 64px;
   height: 2px;
   border-radius: 2px;
   background: var(--f-border-subtle);
@@ -1203,6 +1207,7 @@ button.f-strip__fail:hover {
   --f-card-tone: var(--f-danger);
 }
 .f-card--collapsed {
+  container: f-card / inline-size;
   box-sizing: border-box;
   flex-direction: row;
   align-items: center;
@@ -1214,6 +1219,20 @@ button.f-strip__fail:hover {
 }
 .f-card--collapsed .f-card__row {
   flex: 1;
+}
+/* A narrow collapsed card keeps its title (Factory#3873): the age goes first,
+   then the status badge, which stays readable to a screen reader. */
+@container f-card (max-width: 360px) {
+  .f-card--collapsed .f-card__age { display: none; }
+}
+@container f-card (max-width: 280px) {
+  .f-card--collapsed .f-card__badge {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
 }
 .f-card--active {
   min-height: 72px;
@@ -1451,7 +1470,28 @@ button.f-card__title:hover,
 }
 .f-shell :is(button, a[href], summary, input, [role="option"]):focus-visible,
 .f-cmdk :is(button, input):focus-visible { outline: 2px solid var(--f-accent); outline-offset: 2px; }
-@media (max-width: 899px) {
+/* One row down to 1140px (Factory#3873): the secondary words go first, in this
+   order, so the project name keeps 5rem. Every control stays. */
+@media (max-width: 1359px) {
+.f-topbar__kbd { display: none; }
+}
+@media (max-width: 1299px) {
+.f-project-switcher__prefix { display: none; }
+}
+/* Only the word goes: it is still the button's accessible name. */
+@media (max-width: 1219px) {
+.f-topbar__search { font-size: 0; }
+.f-topbar__search-glyph { font-size: var(--f-text-caption); }
+}
+/* the floor: 5rem of name plus the button's own edges (and the prefix) */
+@media (min-width: 900px) and (max-width: 1299px) {
+.f-topbar__crumbs .f-project-switcher { min-width: 7.25rem; }
+}
+@media (min-width: 1300px) and (max-width: 1359px) {
+.f-topbar__crumbs .f-project-switcher { min-width: 11.25rem; }
+}
+/* Below that, brand, portals and controls do not fit one row. */
+@media (max-width: 1139px) {
 .f-topbar {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);
@@ -1461,6 +1501,8 @@ button.f-card__title:hover,
   }
   .f-topbar__left { grid-column: 1; }
   .f-topbar__crumbs { grid-column: 2; justify-self: end; max-width: 100%; }
+  /* the switcher sits at the right edge here, so its menu opens leftwards */
+  .f-project-switcher__popover { left: auto; right: 0; width: min(18rem, calc(100vw - 16px)); }
   .f-topbar__right {
     grid-column: 1 / -1;
     width: 100%;
@@ -1468,6 +1510,15 @@ button.f-card__title:hover,
     margin-left: 0;
     justify-content: flex-end;
   }
+}
+@media (max-width: 899px) {
+.f-topbar__sep,
+.f-topbar__view,
+.f-project-switcher__prefix,
+.f-project-switcher__subtitle { display: none; }
+}
+@media (max-width: 399px) {
+.f-theme-switch__opt { padding-inline: var(--f-space-1); }
 }
 @media (max-width: 639px) {
 .f-brand__name,
@@ -1478,7 +1529,6 @@ button.f-card__title:hover,
 .f-topbar__kbd,
 .f-topbar__version { display: none; }
 .f-project-switcher__trigger { max-width: 100%; }
-.f-project-switcher__popover { left: auto; right: 0; width: min(18rem, calc(100vw - 16px)); }
 .f-topbar__right { gap: var(--f-space-1); }
 .f-topbar__search { font-size: 0; }
 .f-topbar__search-glyph { font-size: var(--f-text-caption); }
@@ -1501,6 +1551,8 @@ button.f-card__title:hover,
   white-space: normal;
 }
 .f-topbar__status:not([open]) > .f-topbar__status-content { display: none; }
-.f-strip { flex-wrap: wrap; height: auto; padding-block: var(--f-space-2); }
 .f-strip__connector { display: none; }
+/* A stage wider than a phone wraps: the failure pill drops below, then long names break. */
+.f-strip__item { flex: 0 1 auto; flex-wrap: wrap; row-gap: var(--f-space-1); }
+.f-strip__label, .f-strip__service { overflow-wrap: anywhere; }
 }

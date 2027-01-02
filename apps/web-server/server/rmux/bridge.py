@@ -38,14 +38,26 @@ import asyncio
 import logging
 import uuid
 from pathlib import Path
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from server.auth import WebSocketAuthError, authenticate_websocket
+from server.auth import (
+    WebSocketAuthError,
+    _ws_acw_principal,
+    _ws_extract_token,
+    authenticate_websocket,
+)
 from server.database.engine import async_session_factory, get_db
-from server.routes.project_authz import authorize_project, is_service_principal
+from server.pty.access import deployment_admin
+from server.routes.project_authz import (
+    authorize_project,
+    guarded_by,
+    is_service_principal,
+    require_deployment_admin,
+)
 
 from ..services.audit_service import log_audit_event
 from .session import SessionState, get_registry
@@ -147,7 +159,8 @@ class AttachRequest(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-@router.post("/{spec_id}/agent-console/attach")
+@router.post("/{spec_id}/agent-console/attach", dependencies=[Depends(require_deployment_admin)])
+@guarded_by(authorize_project)
 async def attach(
     spec_id: str,
     body: AttachRequest,
@@ -211,6 +224,7 @@ async def attach(
 
 
 @router.post("/{spec_id}/agent-console/detach")
+@guarded_by(authorize_project)
 async def detach(
     spec_id: str,
     body: AttachRequest,
@@ -264,6 +278,7 @@ async def detach(
 
 
 @router.websocket("/{spec_id}/agent-console/ws")
+@guarded_by(authorize_project)
 async def agent_console_ws(websocket: WebSocket, spec_id: str) -> None:  # noqa: PLR0915
     """Stream pane bytes FIFO→browser; accept browser keys when attached.
 
@@ -327,6 +342,12 @@ async def agent_console_ws(websocket: WebSocket, spec_id: str) -> None:  # noqa:
                 exc_info=True,
             )
 
+    async def _typist() -> dict[str, Any] | None:
+        # a personal key can be revoked while the socket is open
+        if not (principal or {}).get("api_key_id"):
+            return principal
+        return await _ws_acw_principal(_ws_extract_token(websocket) or "")
+
     async def _writer_listener():
         try:
             while True:
@@ -337,7 +358,13 @@ async def agent_console_ws(websocket: WebSocket, spec_id: str) -> None:  # noqa:
                 if not data:
                     continue
                 # Drop silently when not in attach mode.
-                if state.attached_connection_id != cid:
+                # typing drives a host process: checked on every message, so a
+                # demotion takes effect on an open socket
+                typist = await _typist()
+                if typist is None:
+                    await websocket.close(code=4001)
+                    return
+                if state.attached_connection_id != cid or not await deployment_admin(typist):
                     logger.debug(
                         "dropping read-only WS input for %s (attached=%s, this=%s)",
                         state.spec_id,

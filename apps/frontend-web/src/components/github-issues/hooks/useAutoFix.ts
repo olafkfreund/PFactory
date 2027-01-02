@@ -179,16 +179,8 @@ export function useAutoFix(projectId: string | undefined) {
 
     autoFixIntervalRef.current = setInterval(async () => {
       try {
-        // Check for new issues (no labels required)
-        const newIssues = await window.API.github.checkNewIssues(projectId);
-        if (newIssues.length > 0) {
-          console.log(`[AutoFix] Found ${newIssues.length} new issues`);
-          // Start individual auto-fix for each new issue (not batching)
-          for (const issue of newIssues) {
-            console.log(`[AutoFix] Starting auto-fix for issue #${issue.number}`);
-            window.API.github.startAutoFix(projectId, issue.number);
-          }
-        }
+        // The server starts what it may (#1299); starting again here would run it twice.
+        await window.API.github.checkNewIssues(projectId);
       } catch (error) {
         console.error('[AutoFix] Error checking for new issues:', error);
       }
@@ -207,15 +199,7 @@ export function useAutoFix(projectId: string | undefined) {
     if (!projectId || !config?.enabled) return;
 
     try {
-      const newIssues = await window.API.github.checkNewIssues(projectId);
-      if (newIssues.length > 0) {
-        console.log(`[AutoFix] Found ${newIssues.length} new issues`);
-        // Start individual auto-fix for each new issue
-        for (const issue of newIssues) {
-          console.log(`[AutoFix] Starting auto-fix for issue #${issue.number}`);
-          window.API.github.startAutoFix(projectId, issue.number);
-        }
-      }
+      await window.API.github.checkNewIssues(projectId);
     } catch (error) {
       console.error('[AutoFix] Error checking for new issues:', error);
     }

@@ -18,6 +18,7 @@ from server.pty import access  # noqa: E402
 from server.pty.manager import DuplicateSessionError, PTYManager  # noqa: E402
 from server.pty.session import PTYSession  # noqa: E402
 from server.routes import terminal  # noqa: E402
+from server.routes.project_authz import require_deployment_admin  # noqa: E402
 from server.services import git_utils, project_paths  # noqa: E402
 from server.websockets import terminal as terminal_ws  # noqa: E402
 
@@ -74,6 +75,10 @@ def env(tmp_path, monkeypatch):
     app = FastAPI()
     app.include_router(terminal.router, prefix="/api/terminals")
     app.include_router(terminal_ws.router)
+    # Ownership rules only: the deployment administrator gate has its own tests
+    # (tests/test_private_settings_access.py).
+    app.dependency_overrides[require_deployment_admin] = lambda: None
+    monkeypatch.setattr(access, "is_deployment_admin", AsyncMock(return_value=True))
 
     @app.middleware("http")
     async def principal(request, call_next):
@@ -162,14 +167,19 @@ def test_create_requires_an_authorized_project_that_contains_the_directory(env):
     assert _create(env, "alice", projectId="b").status_code == 404
     # project A's id cannot authorize project B's directory
     assert _create(env, "alice", projectId="a", cwd=str(env.root / "b")).status_code == 404
-    # projectless (home directory) terminals stay service-only
-    assert _create(env, "alice", cwd=str(env.root)).status_code == 404
+    # outside every project: deployment administrators only (alice passes the gate here)
+    assert _create(env, "alice", cwd=str(env.root)).status_code == 201
     assert _create(env, "root", cwd=str(env.root / "a")).status_code == 404
     assert _create(env, "alice", projectId="a").status_code == 201
     assert _create(env, "alice", projectPath=str(env.root / "a")).status_code == 201
     assert _create(env, "svc", cwd=str(env.root)).status_code == 201
     env.state["error"] = True
     assert _create(env, "alice", projectId="a").status_code == 404
+
+
+def test_outside_a_project_a_non_admin_gets_no_shell(env, monkeypatch):
+    monkeypatch.setattr(access, "is_deployment_admin", AsyncMock(return_value=False))
+    assert _create(env, "alice", cwd=str(env.root)).status_code == 404
 
 
 def test_duplicate_id_never_spawns_and_only_the_owner_reconnects(env, monkeypatch):
@@ -261,14 +271,11 @@ def test_worktree_clear_and_cleanup_routes(env):
             {"json": {"terminalId": "t", "name": "x", "projectPath": str(env.root / "b")}},
         ),
         ("delete", "/api/terminals/sessions", {"params": {"project": str(env.root / "b")}}),
-        ("delete", "/api/terminals/sessions", {}),
-        ("post", "/api/terminals/cleanup", {}),
     ]:
-        assert _as(env, "alice", method, path, **kw).status_code == (
-            403
-            if path == "/api/terminals/cleanup" or (path == "/api/terminals/sessions" and not kw)
-            else 404
-        ), (method, path)
+        assert _as(env, "alice", method, path, **kw).status_code == 404, (method, path)
+    # host-wide cleanup: the router's deployment administrator gate, no narrower rule
+    assert _as(env, "alice", "delete", "/api/terminals/sessions").status_code == 200
+    assert _as(env, "alice", "post", "/api/terminals/cleanup").status_code == 200
     assert _as(env, "svc", "post", "/api/terminals/cleanup").status_code == 200
     assert (
         _as(

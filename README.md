@@ -2,17 +2,36 @@
   <img src="docs/assets/logo/pfactory-logo.svg" alt="PFactory — Plan Factory" width="440"/>
 </p>
 
-# PFactory — Plan Factory
+# PFactory
 
-**The planning and governance node that sits in *front* of the AI execution
-agents.** The first stage of the Factory line, alongside
-[AIFactory](https://github.com/olafkfreund/AIFactory) (builds) and
-TFactory (verifies): **PFactory plans and governs the work.**
+**Turns a brief into a plan a person can review before coding begins.**
 
-> **What's new (June 2026):** the signed Task Contract can now pin the build
-> model/provider via **`PFACTORY_EXECUTION_MODEL`** (e.g. `gemini-2.5-pro` →
-> antigravity) — so a governed plan drives AIFactory on Gemini (or any provider)
-> end-to-end through the trusted fast path (v0.6.16).
+[Docs](https://pfactory.freundcloud.com/) · [Service page](https://factory.freundcloud.com/pfactory/) · [Get started](https://factory.freundcloud.com/run-locally/)
+
+<img src="https://factory.freundcloud.com/assets/showcase/pfactory-plan.webp" alt="An approved plan in PFactory with its review score and seven review lenses" width="880">
+
+<sub>From the run of 30 December 2026: the approved plan with its own review.</sub>
+
+**In:** a card or a brief with acceptance criteria, as text, Markdown, PDF or Word, and the target repository if there is one.<br>
+**Out:** a reviewed plan and, after approval, a signed task contract for AIFactory or a set of GitHub issues.<br>
+**A person decides:** to approve the plan or to return it with feedback.
+
+## Part of Factory
+
+[Factory](https://factory.freundcloud.com/) is an open, self-hosted pipeline that takes a card on a board through a
+reviewed plan, code and independently run tests, with a person approving at the gates.
+[One run](https://factory.freundcloud.com/one-run/) follows a real card from start to end, with what worked and what did
+not.
+
+| Service | Its job |
+|---|---|
+| **PFactory** | Plans. Turns a brief into a plan with tasks, reviews it and waits for a person to approve. |
+| [AIFactory](https://github.com/olafkfreund/AIFactory) | Codes. Builds the approved plan on its own branch and can open a pull request. |
+| [TFactory](https://github.com/olafkfreund/TFactory) | Tests. Writes and runs its own tests against the build, apart from the coder. |
+| [CFactory](https://github.com/olafkfreund/CFactory) | The cockpit. A board of cards; each card shows its plan, code and test stage. |
+| [RFactory](https://github.com/olafkfreund/RFactory) | The voice way in. A bot that joins team calls and runs standups from the board. |
+
+## What happens to a brief
 
 Hand PFactory a request — uploaded as docx / pdf / markdown, or via the MCP
 control plane, a CLI, or a GitHub issue/discussion. PFactory:
@@ -40,13 +59,7 @@ Everything is pluggable: add MCP servers, skills, agents, and Backstage-compatib
 templates via a declarative registry. Templates stay current — PFactory watches
 the clouds and proposes updates via pull request.
 
-> Status: **v0.7.x — a governed node in the Factory line.** The planning pipeline
-> is live: ingest, code-aware reconnaissance of the target repo, live-infra
-> enrichment, decomposition, feasibility (cost / effort / access / local-cluster
-> probe), the review lenses, the hard readiness gate, human approval, and
-> signed-contract emission. See
-> [Market positioning](docs/market-positioning.md) and
-> [Planning and trust](docs/planning-and-trust.md).
+More: [Planning and trust](docs/planning-and-trust.md).
 
 ## The planning pipeline
 

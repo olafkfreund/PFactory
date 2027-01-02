@@ -9,6 +9,7 @@ from collections.abc import Callable
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
+from server.routes.project_authz import guarded_by
 from server.services.agent_service import TaskProgress, get_agent_service
 
 from .task_access import AllTaskSocketAccess, TaskSocketAccess
@@ -18,6 +19,7 @@ _REFRESH_SECONDS = 5.0
 
 
 @router.websocket("/ws/tasks/{task_id}/progress")
+@guarded_by(TaskSocketAccess)
 async def task_progress_websocket(websocket: WebSocket, task_id: str):
     """WebSocket endpoint for streaming task progress.
 
@@ -99,6 +101,7 @@ async def task_progress_websocket(websocket: WebSocket, task_id: str):
 
 
 @router.websocket("/ws/progress")
+@guarded_by(AllTaskSocketAccess)
 async def all_progress_websocket(websocket: WebSocket):
     """WebSocket endpoint for streaming progress from ALL running tasks.
 

@@ -67,7 +67,7 @@ jobs:
           # Checker from main, NOT from HUB_SHA: every service fetched it from
           # the pin, so Factory#397's fix was unreachable for weeks while the
           # gate stayed green on a credential-holding file (Factory#405).
-          curl -fsSL \
+          curl -fsSL --retry 5 --retry-delay 5 \
             "https://raw.githubusercontent.com/${HUB_REPO}/${HUB_CHECKER_REF}/scripts/check_factory_sandbox_drift.py" \
             -o /tmp/hub/check_factory_sandbox_drift.py
           # ...and its sibling module. Factory#526 added `from gate_evidence
@@ -77,14 +77,14 @@ jobs:
           # `ModuleNotFoundError: No module named 'gate_evidence'` in all four
           # services, i.e. the drift gate could not run at all. Fetch it from the
           # SAME ref as the checker, so the two never disagree about a version.
-          curl -fsSL \
+          curl -fsSL --retry 5 --retry-delay 5 \
             "https://raw.githubusercontent.com/${HUB_REPO}/${HUB_CHECKER_REF}/scripts/gate_evidence.py" \
             -o /tmp/hub/gate_evidence.py
           # Canonical as a TREE at the pinned SHA, not a hardcoded file list.
           # The old list could not contain a file nobody knew to add, so the
           # completeness guard globbed a directory that was complete BY
           # CONSTRUCTION and could never fire in CI (Factory#405).
-          curl -fsSL "https://codeload.github.com/${HUB_REPO}/tar.gz/${HUB_SHA}" -o /tmp/hub.tgz
+          curl -fsSL --retry 5 --retry-delay 5 "https://codeload.github.com/${HUB_REPO}/tar.gz/${HUB_SHA}" -o /tmp/hub.tgz
           tar -xzf /tmp/hub.tgz -C /tmp/hub/canonical --strip-components=4 \
             --wildcards "*/shared/factory-sandbox/agent_sandbox/*"
 

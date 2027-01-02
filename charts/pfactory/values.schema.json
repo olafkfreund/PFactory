@@ -16,6 +16,16 @@
     },
     "replicaCount": {"type": "integer", "minimum": 1, "maximum": 5},
     "resources": {"type": "object"},
+    "extraEnv": {
+      "type": ["array", "null"],
+      "items": {
+        "type": "object",
+        "required": ["name"],
+        "properties": {
+          "name": {"type": "string", "minLength": 1}
+        }
+      }
+    },
     "podSecurityContext": {"type": "object"},
     "containerSecurityContext": {"type": "object"},
     "drain": {

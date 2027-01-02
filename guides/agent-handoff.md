@@ -72,11 +72,19 @@ curl -s -X POST $PF/api/plan/sessions/001-my-plan/approve \
 
 `$PF` is the PFactory web-server base URL (e.g. `http://localhost:3114`).
 
+Approving an approved, unchanged plan again answers 409 ("this plan is already
+approved by ...") and keeps the first record. One exception: an authenticated user
+may approve a plan that only holds a shared-token or unknown approval.
+Rejecting an already rejected plan also answers 409.
+
 For a live MCP emit, the session must have a valid approval recorded through an
 authenticated user key. A shared token or an old approval with unknown provenance
 cannot authorize it. The `approver` text is a display label; the server records
 the authenticated user separately. REST calls without the MCP channel marker retain
 their current approval rules.
+
+An `emitted` or `discarded` session is final: `plan_process`, `plan_approve`, reject and edits
+are refused with the status in the message. An `emitted` session also cannot be discarded. A rejected session can be processed again.
 
 If AIFactory rejects `/api/tasks/from-plan`, PFactory returns its HTTP 4xx detail
 and does not start a different task. Set `PFACTORY_EMIT_FALLBACK=1` to opt in to

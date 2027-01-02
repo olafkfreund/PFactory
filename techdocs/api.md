@@ -33,7 +33,7 @@ The plan session lifecycle is the heart of PFactory (router prefix
 | Method & path | Purpose |
 |---|---|
 | `GET /api/plan/sessions` | List plan sessions (tenant-filtered when multi-tenant mode is on) |
-| `POST /api/plan/sessions/ingest-text` | Create a session from raw text / markdown |
+| `POST /api/plan/sessions/ingest-text` | Create a session from raw text / markdown; `process: true` also starts the planning in the background |
 | `POST /api/plan/sessions/ingest` | Create a session from an uploaded PDF / DOCX / MD |
 | `POST /api/plan/sessions/from-issue` | Create a session from an upstream GitHub issue (RFC-0011 hard tier) |
 | `GET /api/plan/sessions/{id}` | Get a session and its state |

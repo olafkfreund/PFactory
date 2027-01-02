@@ -224,6 +224,10 @@
     "gatesBlocking": "Os achados bloqueadores precisam ser resolvidos: {{titles}}.",
     "gatesNoDetail": "Nenhum resultado de análise foi registrado para este plano, portanto não há o que corrigir aqui. Reprocesse para gerar uma revisão."
   },
+  "finalSession": {
+    "emitted": "Este plano foi emitido. Não pode mais ser editado, processado, aprovado ou rejeitado.",
+    "discarded": "Este plano foi descartado. Não pode mais ser alterado."
+  },
   "pipelinePanel": {
     "kindFeature": "Funcionalidade",
     "kindTesting": "Testes",

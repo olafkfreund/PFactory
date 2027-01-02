@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
 from fastapi.responses import PlainTextResponse
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -32,6 +32,7 @@ from .project_authz import (
     authorize_plan_ingest,
     authorize_plan_session,
     canonical_repo_ref,
+    guarded_by,
     plan_session_filter,
     require_plan_access,
     require_project_role,
@@ -45,6 +46,7 @@ if str(_BACKEND_DIR) not in sys.path:
 
 from client_errors import client_error  # noqa: E402
 from plan.repo_ref import PROVIDER_GIT_HOST, parse_repo_ref, qualify_repo  # noqa: E402
+from plan.review.approval import ApprovalError  # noqa: E402
 from plan.review.readiness.waiver import WaiverError  # noqa: E402
 from plan.service import (  # noqa: E402
     SERVICE,
@@ -52,6 +54,7 @@ from plan.service import (  # noqa: E402
     ArtifactSessionError,
     EmitInProgressError,
     PlanInputError,
+    PlanMismatchError,
     PlanService,
     PlanServiceError,
     PlanSession,
@@ -59,6 +62,7 @@ from plan.service import (  # noqa: E402
     StaleSessionError,
     StatusMismatchError,
     UserApprovalRequiredError,
+    plan_version,
 )
 from plan.service_helpers import agent_identity_for  # noqa: E402
 from server.services import project_paths  # noqa: E402
@@ -88,6 +92,7 @@ class IngestTextBody(_StrictBody):
     # can read its existing code at process() time. Optional → greenfield.
     repo: str | None = None
     base_ref: str | None = None  # branch/tag; default repo branch when omitted
+    process: bool = False  # start planning in the background, as /process does (#1332)
 
 
 class FromIssueBody(_StrictBody):
@@ -148,6 +153,15 @@ class DiscardBody(_StrictBody):
     reason: str
     # Set: discard only a session still in this status, else 409 (#1271).
     expected_status: KnownStatus | None = None
+    # Also end the planning run that holds the session (CFactory #584).
+    stop_run: bool = False
+
+    @model_validator(mode="after")
+    def _one_precondition(self) -> DiscardBody:
+        # A 409 means nothing changed; a status read during a run cannot promise that.
+        if self.stop_run and self.expected_status is not None:
+            raise ValueError("send stop_run or expected_status, not both")
+        return self
 
 
 class DeleteBody(_StrictBody):
@@ -191,8 +205,10 @@ from plan.emit.http_transport import _UrllibHttp  # noqa: E402
 def _session_dict(session) -> dict:
     # board_state() is a derived method, not a serialised field — add it so the
     # board + detail views always have the kanban column (#5).
+    version = plan_version(session)  # first: an approval meanwhile makes it stale, not newer
     data = session.model_dump()
     data["board_state"] = session.board_state()
+    data["plan_version"] = version
     return data
 
 
@@ -285,6 +301,7 @@ async def _ingest_org(
 
 
 @router.get("")
+@guarded_by(visible_project_ids, plan_session_filter)
 async def list_sessions(
     request: Request,
     include_discarded: bool = False,
@@ -326,12 +343,18 @@ def _rejection_reason(exc: ValueError) -> str:
 
 
 @router.post("/ingest-text", dependencies=[Depends(require_plan_access("member"))])
+@guarded_by(require_repo_project_role, authorize_plan_ingest)
 async def ingest_text(
     body: IngestTextBody,
     request: Request,
     db: AsyncSession = Depends(get_db),  # noqa: B008
 ) -> dict:
     org_id = await _ingest_org(request, body.repo, db)
+    if body.process:  # a refusal in the background would only reach the log
+        try:
+            await asyncio.to_thread(cast(PlanService, SERVICE).refuse_unseen, "a new session")
+        except EmitInProgressError as exc:
+            raise HTTPException(status_code=409, detail=client_error(exc)) from exc
     try:
         session = await asyncio.to_thread(
             SERVICE.ingest_text,
@@ -356,10 +379,17 @@ async def ingest_text(
         from .projects import ensure_tracked_project
 
         ensure_tracked_project(body.repo, org_id)
-    return _session_dict(session)
+    answer = _session_dict(session)
+    if body.process:
+        spawn(
+            cast(PlanService, SERVICE).process_async(session.session_id),
+            name=f"process-ingested:{session.session_id}",
+        )
+    return answer
 
 
 @router.post("/from-issue", dependencies=[Depends(require_plan_access("member"))])
+@guarded_by(require_project_role, require_repo_project_role, authorize_plan_ingest)
 async def ingest_from_issue(  # noqa: PLR0912, PLR0915 - existing staged intake checks
     body: FromIssueBody,
     request: Request,
@@ -516,6 +546,7 @@ async def ingest_from_issue(  # noqa: PLR0912, PLR0915 - existing staged intake 
 
 
 @router.post("/ingest", dependencies=[Depends(require_plan_access("member"))])
+@guarded_by(require_repo_project_role, authorize_plan_ingest)
 async def ingest_upload(
     request: Request,
     file: UploadFile = File(...),
@@ -554,6 +585,7 @@ async def ingest_upload(
 
 
 @router.get("/{session_id}")
+@guarded_by(require_project_role, authorize_plan_session)
 async def get_session(
     session_id: str,
     request: Request,
@@ -580,6 +612,7 @@ async def get_session(
 
 
 @router.get("/{session_id}/audit-pack")
+@guarded_by(require_project_role, authorize_plan_session)
 async def audit_pack(
     session_id: str,
     request: Request,
@@ -624,6 +657,19 @@ class PlanUpdateBody(_StrictBody):
     title: str | None = None
     description: str | None = None
     criteria: list[dict[str, str]] | None = None
+    # #1316: the whole text, parsed like an intake, only over the version that was read.
+    text: str | None = None
+    expected_version: str | None = None
+
+    @model_validator(mode="after")
+    def _text_needs_its_version(self) -> PlanUpdateBody:
+        if (self.text is None) != (self.expected_version is None):
+            raise ValueError("text and expected_version go together")
+        if self.text is not None and (
+            self.title is not None or self.description is not None or self.criteria is not None
+        ):
+            raise ValueError("text replaces the whole plan; leave out the other fields")
+        return self
 
 
 async def _guard_session(session_id: str, request: Request, db: AsyncSession) -> PlanSession:
@@ -653,6 +699,7 @@ async def _guard_session(session_id: str, request: Request, db: AsyncSession) ->
 
 
 @router.post("/{session_id}/process", dependencies=[Depends(require_plan_access("member"))])
+@guarded_by(require_project_role, authorize_plan_session)
 async def process(
     session_id: str,
     request: Request,
@@ -689,7 +736,21 @@ async def process(
                 criteria=updates.criteria,
             )
             saved = "the edit was saved; "
+        if updates is not None and updates.text is not None:
+            return _session_dict(
+                await cast(PlanService, SERVICE).process_async(
+                    session_id, text=updates.text, expected_version=updates.expected_version
+                )
+            )
         return _session_dict(await SERVICE.process_async(session_id))
+    except PlanMismatchError as exc:
+        detail = {
+            "code": "plan_mismatch",
+            "message": client_error(exc),
+            "status": exc.status,
+            "plan_version": exc.plan_version,
+        }
+        raise HTTPException(status_code=409, detail=detail) from exc
     # Stale: another replica changed the session (#758). In progress: it is already running (#1209).
     except EmitInProgressError as exc:
         raise HTTPException(status_code=409, detail=saved + client_error(exc)) from exc
@@ -724,6 +785,7 @@ class ApplySuggestionsBody(_StrictBody):
 @router.post(
     "/{session_id}/suggestions/apply", dependencies=[Depends(require_plan_access("member"))]
 )
+@guarded_by(require_project_role, authorize_plan_session)
 async def apply_suggestions(
     session_id: str,
     body: ApplySuggestionsBody,
@@ -760,6 +822,7 @@ async def apply_suggestions(
 
 
 @router.post("/{session_id}/re-gate", dependencies=[Depends(require_plan_access("member"))])
+@guarded_by(require_project_role, authorize_plan_session)
 async def re_gate(
     session_id: str, request: Request, db: Annotated[AsyncSession, Depends(get_db)]
 ) -> dict[str, Any]:
@@ -786,6 +849,7 @@ async def re_gate(
 
 
 @router.post("/{session_id}/approve", dependencies=[Depends(require_plan_access("member"))])
+@guarded_by(require_project_role, authorize_plan_session)
 async def approve(
     session_id: str,
     body: ApproveBody,
@@ -838,6 +902,7 @@ async def approve(
 
 
 @router.post("/{session_id}/access/approve", dependencies=[Depends(require_plan_access("member"))])
+@guarded_by(require_project_role, authorize_plan_session)
 async def approve_access(
     session_id: str,
     body: ApproveAccessBody,
@@ -869,6 +934,7 @@ async def approve_access(
 
 
 @router.post("/{session_id}/waive", dependencies=[Depends(require_plan_access("member"))])
+@guarded_by(require_project_role, authorize_plan_session)
 async def waive(
     session_id: str,
     body: WaiveBody,
@@ -898,6 +964,7 @@ async def waive(
 
 
 @router.post("/{session_id}/reject", dependencies=[Depends(require_plan_access("member"))])
+@guarded_by(require_project_role, authorize_plan_session)
 async def reject(
     session_id: str,
     body: RejectBody,
@@ -916,11 +983,14 @@ async def reject(
         raise HTTPException(status_code=409, detail=client_error(exc)) from exc
     except StaleSessionError as exc:  # another replica changed the session (#758)
         raise HTTPException(status_code=409, detail=client_error(exc)) from exc
+    except ApprovalError as exc:  # already rejected (#1286)
+        raise HTTPException(status_code=409, detail=client_error(exc)) from exc
     except PlanServiceError as exc:
         raise HTTPException(status_code=400, detail=client_error(exc)) from exc
 
 
 @router.post("/{session_id}/discard", dependencies=[Depends(require_plan_access("member"))])
+@guarded_by(require_project_role, authorize_plan_session)
 async def discard(
     session_id: str,
     body: DiscardBody,
@@ -930,8 +1000,8 @@ async def discard(
     """Abandon a session outright (#360) — "this should not exist".
 
     Distinct from ``/reject``, which means "this plan is wrong, fix it" and
-    requires a processed session. ``/discard`` is valid from any status, so it
-    works on an ingested session that was never planned — the case that
+    requires a processed session. ``/discard`` is valid from any status except
+    ``emitted``, so it works on an ingested session that was never planned — the case that
     previously had no exit at all and left the cockpit's Active list
     accumulating cards no action could clear.
 
@@ -948,6 +1018,7 @@ async def discard(
                 actor=body.actor,
                 reason=body.reason,
                 expected_status=body.expected_status,
+                stop_run=body.stop_run,
             )
         )
     except StatusMismatchError as exc:
@@ -967,6 +1038,7 @@ async def discard(
 
 
 @router.delete("/{session_id}", dependencies=[Depends(require_plan_access("member"))])
+@guarded_by(require_project_role, authorize_plan_session)
 async def delete_session(
     session_id: str,
     body: DeleteBody,
@@ -1061,6 +1133,7 @@ async def _load_docs_connections(request: Request, db: AsyncSession) -> list[dic
 
 
 @router.post("/{session_id}/emit", dependencies=[Depends(require_plan_access("member"))])
+@guarded_by(require_project_role, require_repo_project_role, authorize_plan_session)
 async def emit(
     session_id: str,
     body: EmitBody,
@@ -1115,6 +1188,7 @@ async def emit(
 
 
 @router.post("/{session_id}/emit-contract", dependencies=[Depends(require_plan_access("member"))])
+@guarded_by(require_project_role, require_repo_project_role, authorize_plan_session)
 async def emit_contract(
     session_id: str,
     body: EmitContractBody,
@@ -1198,6 +1272,7 @@ async def emit_contract(
 
 
 @router.post("/{session_id}/poll-stage", dependencies=[Depends(require_plan_access("member"))])
+@guarded_by(require_project_role, authorize_plan_session)
 async def poll_stage(
     session_id: str,
     request: Request,

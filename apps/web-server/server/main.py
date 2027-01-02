@@ -33,6 +33,7 @@ from .config import get_settings
 from .crypto.kms import enforce_kms_safety
 from .database.engine import async_session_factory, init_db
 from .database.models import Organization
+from .fs_guard import RequestFsGuard
 from .logging_config import setup_logging
 from .routes import (
     api_keys,
@@ -328,7 +329,11 @@ async def lifespan(app: FastAPI):  # noqa: PLR0915 - startup and shutdown own th
             settings.STAGE_POLLER_INTERVAL_SECONDS,
         )
 
-    yield
+    from .background.delegation_follow import following  # noqa: PLC0415
+
+    async with following(settings.DELEGATION_FOLLOW_INTERVAL_MINUTES) as follow_task:
+        app.state.delegation_follow_task = follow_task
+        yield
 
     # Shutdown
     await relay.stop_listener()
@@ -470,6 +475,8 @@ def create_app() -> FastAPI:
     from .observability import CorrelationIdMiddleware, install_httpx_propagation
 
     app.add_middleware(CorrelationIdMiddleware)
+    # outermost: every request's file access stays inside its project
+    app.add_middleware(RequestFsGuard)
     # Patch httpx clients to forward the correlation ID on outbound
     # calls. Idempotent.
     install_httpx_propagation()

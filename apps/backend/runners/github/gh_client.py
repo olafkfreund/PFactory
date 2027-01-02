@@ -4,7 +4,8 @@ GitHub CLI Client with Timeout and Retry Logic
 
 Wrapper for gh CLI commands that prevents hung processes through:
 - Configurable timeouts (default 30s)
-- Exponential backoff retry (3 attempts: 1s, 2s, 4s)
+- Exponential backoff retry of reads (3 attempts, 1s then 2s apart); a write
+  is tried once
 - Structured logging for monitoring
 - Async subprocess execution for non-blocking operations
 
@@ -16,6 +17,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
+import re
+import signal
 from dataclasses import dataclass
 from datetime import UTC
 from pathlib import Path
@@ -31,7 +35,7 @@ logger = logging.getLogger(__name__)
 
 
 class GHTimeoutError(Exception):
-    """Raised when gh CLI command times out after all retry attempts."""
+    """Raised when a gh CLI command times out. A write may have been done."""
 
     pass
 
@@ -46,6 +50,63 @@ class PRTooLargeError(Exception):
     """Raised when PR diff exceeds GitHub's 20,000 line limit."""
 
     pass
+
+
+# How long to wait for a killed gh before giving up on it: a child that left the
+# process group can hold the pipes open, and wait() waits for the pipes too.
+_REAP_SECONDS = 5.0
+
+
+def _kill_group(proc: asyncio.subprocess.Process) -> None:
+    """SIGKILL gh and everything it started. gh leads its own session."""
+    try:
+        # A mocked pid converts to 1, and killpg(1) signals every process.
+        if os.name == "posix" and isinstance(proc.pid, int) and proc.pid > 1:
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.kill()
+    except (ProcessLookupError, PermissionError):
+        pass  # already gone, or nothing left that we may signal
+
+
+# Only these, and `gh api` reads, are safe to repeat. Anything else may write.
+_READ_COMMANDS = frozenset(
+    {
+        ("issue", "list"),
+        ("issue", "view"),
+        ("label", "list"),
+        ("pr", "checks"),
+        ("pr", "diff"),
+        ("pr", "list"),
+        ("pr", "view"),
+        ("repo", "view"),
+    }
+)
+
+
+def _safe_to_repeat(args: list[str]) -> bool:
+    """True if running ``gh *args`` a second time cannot change anything."""
+    if args[:1] != ["api"]:
+        return tuple(args[:2]) in _READ_COMMANDS
+    if "graphql" in args:  # always a POST, so the document says what it does
+        # A body file, or a mutation next to a query (operationName picks one).
+        if any(a.startswith("--input") or re.search(r"\bmutation\b", a) for a in args):
+            return False
+        query = next((a[6:] for a in args if a.startswith("query=")), "")
+        return query.lstrip().startswith(("query", "{"))
+    method = ""
+    has_fields = False
+    for i, arg in enumerate(args):
+        if arg in ("-X", "--method"):
+            method = "".join(args[i + 1 : i + 2])
+        elif arg.startswith(("-X", "--method=")):
+            method = arg.removeprefix("-X").removeprefix("--method=").lstrip("=")
+        elif arg.startswith(("-f", "-F", "--field", "--raw-field", "--input")):
+            has_fields = True
+        elif arg.startswith("-i") and arg != "-i":
+            return False  # flags bundled behind -i (--include): not parsed
+    # Without a method, gh switches to POST as soon as there is a field.
+    return (method or ("POST" if has_fields else "GET")).upper() == "GET"
 
 
 @dataclass
@@ -117,6 +178,8 @@ class GHClient:
         """
         Execute a gh CLI command with timeout and retry logic.
 
+        Only a read is tried again (see ``_safe_to_repeat``).
+
         Args:
             args: Command arguments (e.g., ["pr", "list"])
             timeout: Timeout in seconds (uses default if None)
@@ -126,7 +189,8 @@ class GHClient:
             GHCommandResult with command output and metadata
 
         Raises:
-            GHTimeoutError: If command times out after all retries
+            GHTimeoutError: If a read times out after all retries, or a write
+                times out once (it may have been done)
             GHCommandError: If command fails and raise_on_error is True
         """
         timeout = timeout or self.default_timeout
@@ -145,10 +209,14 @@ class GHClient:
                 # Consume a token for this request
                 await self._rate_limiter.acquire_github(timeout=1.0)
 
-        for attempt in range(1, self.max_retries + 1):
+        repeatable = _safe_to_repeat(args)
+        attempts = self.max_retries if repeatable else 1
+
+        for attempt in range(1, attempts + 1):
+            proc = None
             try:
                 logger.debug(
-                    f"Executing gh command (attempt {attempt}/{self.max_retries}): {' '.join(cmd)}"
+                    f"Executing gh command (attempt {attempt}/{attempts}): {' '.join(cmd)}"
                 )
 
                 # Create subprocess
@@ -157,6 +225,7 @@ class GHClient:
                     cwd=self.project_dir,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
+                    start_new_session=True,  # so _kill_group reaches gh's children
                 )
 
                 # Wait for completion with timeout
@@ -164,11 +233,19 @@ class GHClient:
                     stdout, stderr = await asyncio.wait_for(
                         proc.communicate(), timeout=timeout
                     )
+                except asyncio.CancelledError:
+                    _kill_group(proc)  # Ctrl-C no longer reaches gh by itself
+                    raise
                 except TimeoutError:
                     # Kill the hung process
                     try:
-                        proc.kill()
-                        await proc.wait()
+                        _kill_group(proc)
+                        await asyncio.wait_for(proc.wait(), _REAP_SECONDS)
+                    except TimeoutError:
+                        logger.warning(
+                            "gh was killed, but a child that was not killed still holds "
+                            f"its pipes; stopped waiting after {_REAP_SECONDS:g} s"
+                        )
                     except Exception as e:
                         logger.warning(f"Failed to kill hung process: {e}")
 
@@ -177,17 +254,34 @@ class GHClient:
 
                     logger.warning(
                         f"gh {args[0]} timed out after {timeout}s "
-                        f"(attempt {attempt}/{self.max_retries})"
+                        f"(attempt {attempt}/{attempts})"
                     )
 
                     # Retry if attempts remain
-                    if attempt < self.max_retries:
+                    if attempt < attempts:
                         logger.info(f"Retrying in {backoff_delay}s...")
                         await asyncio.sleep(backoff_delay)
                         continue
                     else:
                         # All retries exhausted
                         total_time = asyncio.get_event_loop().time() - start_time
+                        if not repeatable:
+                            what = " ".join(args[:2])
+                            if args[0] == "api":  # name the endpoint, never a field
+                                path = ("/", "repos/", "graphql")
+                                found = (
+                                    a
+                                    for prev, a in zip(args, args[1:])
+                                    if a.startswith(path) and prev != "--input"
+                                )
+                                what = f"api {next(found, '')}".rstrip()
+                            message = (
+                                f"gh {what} timed out after {timeout}s "
+                                "and was not tried again: it may have been done "
+                                "on GitHub"
+                            )
+                            logger.error(message)
+                            raise GHTimeoutError(message)
                         logger.error(
                             f"gh {args[0]} timed out after {self.max_retries} attempts "
                             f"({total_time:.1f}s total)"
@@ -247,8 +341,11 @@ class GHClient:
             except Exception as e:
                 # Unexpected error
                 logger.error(f"Unexpected error in gh command: {e}")
-                if attempt == self.max_retries:
-                    raise GHCommandError(f"gh {args[0]} failed: {e!s}")
+                if attempt == attempts:
+                    note = ""
+                    if proc and not repeatable:  # gh started, so it may have written
+                        note = "; it may have been done on GitHub"
+                    raise GHCommandError(f"gh {args[0]} failed: {e!s}{note}")
                 else:
                     # Retry on unexpected errors too
                     backoff_delay = 2 ** (attempt - 1)
@@ -257,7 +354,7 @@ class GHClient:
                     continue
 
         # Should never reach here, but for type safety
-        raise GHCommandError(f"gh {args[0]} failed after {self.max_retries} attempts")
+        raise GHCommandError(f"gh {args[0]} failed after {attempts} attempts")
 
     # =========================================================================
     # Helper methods

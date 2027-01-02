@@ -743,6 +743,34 @@ def test_scoped_ingest_text_invalid_body_is_422(monkeypatch):
     assert response.status_code == 422
 
 
+@pytest.mark.parametrize("process", [False, True])
+def test_an_ingest_that_starts_planning_is_audited_as_both(monkeypatch, process):
+    proxy = _proxy_module()
+    actions = []
+
+    async def no_guard(*_args):
+        pass
+
+    async def audit(**kwargs):
+        actions.append((kwargs["action"], kwargs["resource_id"]))
+
+    monkeypatch.setattr(config.get_settings(), "API_TOKEN", "legacy-secret-token-for-test")
+    monkeypatch.setattr(proxy.PlanAccessChecker, "check", no_guard)
+    monkeypatch.setattr(proxy, "plan_ingest_text", AsyncMock(return_value={"session_id": "PLAN-1"}))
+    monkeypatch.setattr(proxy, "log_audit_event_bg", audit)
+    app = FastAPI()
+    app.include_router(proxy.router)
+    app.dependency_overrides[get_db] = lambda: None
+    response = TestClient(app).post(
+        "/api/mcp-stdio/plan/sessions/ingest-text",
+        headers={"Authorization": "Bearer legacy-secret-token-for-test"},
+        json={"text": "# Plan", "process": process},
+    )
+    assert response.status_code == 200
+    started = [("mcp.plan.process", "PLAN-1")] if process else []
+    assert actions == [("mcp.plan.ingest", "PLAN-1"), *started]
+
+
 @pytest.mark.parametrize("route", ["ingest-text", "ingest-approved"])
 def test_plan_ingest_array_body_is_422(monkeypatch, route):
     proxy = _proxy_module()

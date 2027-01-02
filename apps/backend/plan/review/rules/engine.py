@@ -15,6 +15,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Protocol
 
 from plan.review.models import Finding
+from plan.review.secret_scan import find_secret
 
 if TYPE_CHECKING:
     from plan.decompose.models import EpicPlan
@@ -22,15 +23,6 @@ if TYPE_CHECKING:
 
 # A rule's check signature: inspect a plan + its epic, return any findings.
 RuleCheck = Callable[["NormalizedPlan", "EpicPlan"], list[Finding]]
-
-# Heuristic patterns for plaintext secrets in plan text / criteria.
-_SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"(?i)\b(?:password|passwd|pwd)\s*[:=]\s*\S+"),
-    re.compile(r"(?i)\b(?:api[_-]?key|secret|token)\s*[:=]\s*\S+"),
-    re.compile(r"(?i)\baws_secret_access_key\s*[:=]\s*\S+"),
-    re.compile(r"(?i)-----BEGIN [A-Z ]*PRIVATE KEY-----"),
-    re.compile(r"(?i)\bAKIA[0-9A-Z]{16}\b"),
-)
 
 # Phrasing that indicates a rollback / recovery strategy is documented. An
 # infra-change SOW rarely says "rollback" verbatim — it documents the same intent
@@ -94,7 +86,7 @@ def _plan_text(plan: NormalizedPlan) -> str:
     """Concatenate the plan's free text + criteria for scanning."""
     parts = [plan.title, plan.description, plan.raw_text or ""]
     parts.extend(c.text for c in plan.criteria)
-    return "\n".join(p for p in parts if p)
+    return "\n\n".join(p for p in parts if p)
 
 
 # ── built-in rules ─────────────────────────────────────────────────────
@@ -103,24 +95,22 @@ def _plan_text(plan: NormalizedPlan) -> str:
 @rule("no-plaintext-secrets")
 def _no_plaintext_secrets(plan: NormalizedPlan, epic: EpicPlan) -> list[Finding]:
     """A hardcoded secret in the plan text is a critical, blocking finding."""
-    text = _plan_text(plan)
-    for pat in _SECRET_PATTERNS:
-        match = pat.search(text)
-        if match:
-            return [
-                Finding(
-                    title="Hardcoded secret in plan text",
-                    detail=(
-                        "A credential/secret appears in plaintext "
-                        f"(matched: {match.group(0)[:40]!r}). Use a secrets "
-                        "manager instead of embedding it in the plan."
-                    ),
-                    severity="critical",
-                    source="no-plaintext-secrets",
-                    blocking=True,
-                )
-            ]
-    return []
+    secret = find_secret(_plan_text(plan))
+    if not secret:
+        return []
+    return [
+        Finding(
+            title="Hardcoded secret in plan text",
+            detail=(
+                "A credential/secret appears in plaintext "
+                f"(matched: {secret[:40]!r}). Use a secrets "
+                "manager instead of embedding it in the plan."
+            ),
+            severity="critical",
+            source="no-plaintext-secrets",
+            blocking=True,
+        )
+    ]
 
 
 @rule("infra-change-needs-rollback")

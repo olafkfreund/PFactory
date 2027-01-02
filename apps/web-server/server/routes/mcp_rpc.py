@@ -245,6 +245,7 @@ def _tool_get_task_contract(args: dict[str, Any]) -> dict[str, Any]:
     from plan.service import (
         SERVICE,
         EmitInProgressError,
+        SessionFinalError,
         SessionStoreError,
         StaleSessionError,
     )
@@ -253,11 +254,16 @@ def _tool_get_task_contract(args: dict[str, Any]) -> dict[str, Any]:
         # The returned session carries the contract: with the shared store,
         # `sess` is a copy from before the call and never gets one (#779).
         sess = SERVICE.emit_contract(sess.session_id, dry_run=True)
-    except (EmitInProgressError, SessionStoreError, StaleSessionError) as exc:
+    except (
+        EmitInProgressError,
+        SessionFinalError,
+        SessionStoreError,
+        StaleSessionError,
+    ) as exc:
         # A dry run takes no emit lease, but it holds the plan's row (#1230) and
         # saves the session: a run may hold it, another replica may have changed it
         # first (#758), or the store took no write (#1246). Say so, so the caller
-        # knows a retry will work.
+        # knows a retry will work. A discarded plan says so (#1274).
         raise _ToolError(str(exc)) from exc
     except Exception as exc:
         logger.exception(

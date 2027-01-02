@@ -11,6 +11,7 @@ Two routers, mounted at distinct prefixes by ``routes/projects.py``:
 
 import logging
 from pathlib import Path as FilePath
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request
 from pydantic import BaseModel
@@ -23,7 +24,7 @@ from server.services import run_leases
 from server.services.project_paths import resolve_project_path
 
 from ..services.insights_service import get_insights_service
-from .project_authz import require_camel_project_access
+from .project_authz import is_deployment_admin, require_camel_project_access
 
 logger = logging.getLogger(__name__)
 
@@ -74,15 +75,20 @@ class UpdateModelConfigRequest(BaseModel):
 
 
 @router.get("/providers", dependencies=[Depends(require_camel_project_access("viewer"))])
-async def detect_insights_providers(projectId: str = Path(...)):
+async def detect_insights_providers(
+    request: Request,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    projectId: str = Path(...),
+):
     """Detect all available LLM providers for insights chat."""
     from ..services.insights_providers import detect_all_providers
 
     providers = await detect_all_providers()
-    return {
-        "success": True,
-        "data": [p.to_dict() for p in providers],
-    }
+    data = [p.to_dict() for p in providers]
+    # authMethod names the host's login and profile: administrators only
+    if not await is_deployment_admin(getattr(request.state, "user", None), db):
+        data = [{**item, "authMethod": None} for item in data]
+    return {"success": True, "data": data}
 
 
 @router.get("", dependencies=[Depends(require_camel_project_access("viewer"))])

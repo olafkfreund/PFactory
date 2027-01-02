@@ -32,6 +32,7 @@ migration job mode, customCABundle for TLS-intercepting proxies.
 | `image` | Container image reference (override repo for mirror registries). |
 | `replicaCount` | Pinned to 1 for v1.0 (WebSocket fan-out limitation). |
 | `resources` | CPU/memory requests + limits. |
+| `extraEnv` | Extra environment variables for the app container (`value` or `valueFrom`). Agent sessions see only allowlisted names (`PFACTORY_AGENT_ENV_EXTRA`). |
 | `podSecurityContext` / `containerSecurityContext` | PSS-restricted defaults. |
 | `service` / `ingress` | Network exposure. |
 | `serviceAccount` / `rbac` | Pod identity. |

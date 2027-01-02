@@ -20,7 +20,10 @@ from server.database.engine import get_db
 from server.pty.access import project_id_for_path
 from server.routes.project_authz import (
     PlanAccessChecker,
+    guarded_by,
+    is_deployment_admin,
     require_camel_project_access,
+    require_deployment_admin,
     require_path_project_role,
     require_project_role,
 )
@@ -44,6 +47,7 @@ router = APIRouter()
 
 
 @router.get("/branches")
+@guarded_by(require_path_project_role)
 async def get_git_branches(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -59,6 +63,7 @@ async def get_git_branches(
 
 
 @router.get("/current-branch")
+@guarded_by(require_path_project_role)
 async def get_current_git_branch(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -73,6 +78,7 @@ async def get_current_git_branch(
 
 
 @router.get("/main-branch")
+@guarded_by(require_path_project_role)
 async def detect_main_branch(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -94,6 +100,7 @@ async def detect_main_branch(
 
 
 @router.get("/status")
+@guarded_by(require_path_project_role)
 async def check_git_status(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -133,6 +140,7 @@ class InitGitRequest(BaseModel):
 
 
 @router.post("/init")
+@guarded_by(require_project_role, PlanAccessChecker)
 async def initialize_git(
     request: InitGitRequest,
     http_request: Request,
@@ -155,6 +163,9 @@ async def initialize_git(
             for data in load_projects().values()
             if data.get("path")
         ):
+            raise HTTPException(status_code=404, detail="Project not found")
+        # a host folder outside every project; 404 as for any hidden path
+        if not await is_deployment_admin(principal, db):
             raise HTTPException(status_code=404, detail="Project not found")
     git_dir = Path(path) / ".git"
 
@@ -240,7 +251,7 @@ def check_ollama_running(base_url: str | None = None) -> bool:
         return False
 
 
-@ollama_router.get("/status")
+@ollama_router.get("/status", dependencies=[Depends(require_deployment_admin)])
 async def check_ollama_status(baseUrl: str | None = Query(None)):
     """Check Ollama server status."""
     running = check_ollama_running(baseUrl)
@@ -257,13 +268,13 @@ async def check_ollama_installed():
     return {"success": True, "data": {"installed": ollama_path is not None}}
 
 
-@ollama_router.post("/install")
+@ollama_router.post("/install", dependencies=[Depends(require_deployment_admin)])
 async def install_ollama():
     """Provide instructions to install Ollama."""
     return {"success": True, "data": {"message": "Install Ollama from https://ollama.ai"}}
 
 
-@ollama_router.get("/models")
+@ollama_router.get("/models", dependencies=[Depends(require_deployment_admin)])
 async def list_ollama_models(baseUrl: str | None = Query(None)):
     """List available Ollama models."""
     from ..services.ollama_utils import fetch_ollama_models
@@ -275,7 +286,7 @@ async def list_ollama_models(baseUrl: str | None = Query(None)):
         return {"success": True, "data": []}
 
 
-@ollama_router.get("/embedding-models")
+@ollama_router.get("/embedding-models", dependencies=[Depends(require_deployment_admin)])
 async def list_ollama_embedding_models(baseUrl: str | None = Query(None)):
     """List Ollama embedding models with installation status."""
     from ..services.ollama_utils import (
@@ -312,7 +323,7 @@ class PullModelRequest(BaseModel):
     baseUrl: str | None = None
 
 
-@ollama_router.post("/pull")
+@ollama_router.post("/pull", dependencies=[Depends(require_deployment_admin)])
 async def pull_ollama_model(request: PullModelRequest):
     """Pull an Ollama model."""
     import json
@@ -422,7 +433,7 @@ async def check_claude_code_version():
     }
 
 
-@claude_code_router.post("/install")
+@claude_code_router.post("/install", dependencies=[Depends(require_deployment_admin)])
 async def install_claude_code():
     """Install Claude Code CLI, including Node.js via fnm if needed.
 
@@ -805,7 +816,7 @@ def assert_safe_probe_url(url: str) -> str:
         raise UnsafeProbeURLError(str(exc)) from exc
 
 
-@mcp_router.post("/health")
+@mcp_router.post("/health", dependencies=[Depends(require_deployment_admin)])
 async def check_mcp_health(server: McpServerConfig):
     """Check health of an MCP server."""
     if server.type == "http" and server.url:
@@ -862,7 +873,7 @@ async def check_mcp_health(server: McpServerConfig):
     }
 
 
-@mcp_router.post("/test-connection")
+@mcp_router.post("/test-connection", dependencies=[Depends(require_deployment_admin)])
 async def test_mcp_connection(server: McpServerConfig):
     """Test full MCP connection."""
     # TODO: Actually test MCP protocol
@@ -877,7 +888,7 @@ async def test_mcp_connection(server: McpServerConfig):
     }
 
 
-@mcp_router.get("/detect")
+@mcp_router.get("/detect", dependencies=[Depends(require_deployment_admin)])
 async def detect_mcp_services():
     """Detect pre-installed services and CLIs that can be used as MCP servers."""
     import shutil
@@ -945,7 +956,7 @@ async def check_source_update():
     }
 
 
-@updates_router.post("/source/download")
+@updates_router.post("/source/download", dependencies=[Depends(require_deployment_admin)])
 async def download_source_update():
     """
     Download PFactory source update via git pull.

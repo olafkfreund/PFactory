@@ -21,7 +21,7 @@ import logging
 import sys
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
@@ -35,6 +35,7 @@ if str(_BACKEND) not in sys.path:
 
 from agents.cloud import portal_run, store  # noqa: E402  (after sys.path insert)
 from server.background.tasks import spawn  # noqa: E402  (after sys.path insert)
+from server.routes.project_authz import require_deployment_admin  # noqa: E402
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/cloud", tags=["Cloud"])
@@ -68,7 +69,11 @@ async def _run_assessment_bg(req: CloudRunRequest) -> None:
         logger.exception("cloud assessment run failed for provider=%s", sanitize_log(req.provider))
 
 
-@router.post("/assessments/run", summary="Launch a cloud check (gate → assessment)")
+@router.post(
+    "/assessments/run",
+    dependencies=[Depends(require_deployment_admin)],
+    summary="Launch a cloud check (gate → assessment)",
+)
 async def run_cloud_check(req: CloudRunRequest) -> dict:
     """Run the read-only access/discovery **gate**; if we get in, background the
     assessment and return immediately. The report appears under Cloud Reports."""

@@ -15,6 +15,7 @@ import json
 import sys
 import threading
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -147,7 +148,9 @@ def test_tracker_writes_only_an_unchanged_item(
 ) -> None:
     old = _item(1, delegatedAt="2000-01-01T00:00:00+00:00")
     auto_fix_service._upsert_queue_item("p1", old)
-    pr = SimpleNamespace(author="copilot", title="Fix #1", body="", number=7, url="u")
+    pr = SimpleNamespace(
+        author="copilot", title="Fix #1", body="", number=7, url="u", created_at=datetime.now(UTC)
+    )
 
     class Provider:
         provider_type = "github"

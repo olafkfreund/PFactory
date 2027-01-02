@@ -33,6 +33,8 @@ from __future__ import annotations
 from typing import Any
 
 from phase_config import infer_provider_from_model
+from plan.emit.language_profile import NODE_LANGUAGES, UNIT_ONLY_LANGUAGES
+from plan.language_descriptors import load_languages
 
 # Normative tier table. ``low`` carries ``ollama`` as the preferred local model
 # with a ``haiku`` fallback — AIFactory's fast path resolves ollama->haiku at
@@ -91,8 +93,17 @@ def _apply_tfactory(tfactory: dict[str, Any], tier: str) -> None:
     """Override the ``tfactory`` verify block in place per the tier table."""
     lanes = list(tfactory.get("lanes") or ["unit"])
 
+    # A lane TFactory does not have for the language could only end as "not run".
+    unit_only = tfactory.get("language") in (*NODE_LANGUAGES, *UNIT_ONLY_LANGUAGES)
+
+    # A described language (swift, kotlin) has only the lanes marked available.
+    descriptor = load_languages().get(str(tfactory.get("language") or ""))
+
     def _ensure(lane: str) -> None:
-        if lane not in lanes:
+        described = descriptor.lane(lane) if descriptor else None
+        if descriptor and not (described and described.available):
+            return
+        if lane not in lanes and not unit_only:
             lanes.append(lane)
 
     if tier == "low":
