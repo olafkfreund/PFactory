@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+## 0.11.5 - 2027-01-02
+
+### Bug Fixes
+
+- A release moves `latest` and `latest-rmux` only after its GitHub release exists, and a version older than a tagged one
+  is refused before any image is pushed (#1368).
+- The signature checks after signing wait up to a minute for the registry, and the Release workflow can be
+  rerun when the tag is on the same commit and has no release yet.
+- The words "next" and "rest" in a plan no longer add the browser or API test lane; framework names count as whole words (#1346).
+- Swift, Kotlin and Java plans no longer ask for pytest. Java plans run `mvn test`, or `gradle test` when they name Gradle,
+  and get TFactory's unit lane only: a Java app's web page gets no browser test, unless the plan names Jest or vitest (#1354).
+- A criterion with an example block keeps its line breaks in the testing strategy, the Spec Kit documents, staged
+  artifacts and the previews (#1359).
+- The web server starts on a clean copy without `PYTHONPATH` (#1350).
+- The rmux attach race test can no longer hang, and a hang in that CI job ends after a minute with stacks (#1342).
+- A terminal session that nobody watched no longer leaves a process behind when it ends. (#1366)
+
 ## 0.11.4 - 2026-12-31
 
 ### Bug Fixes

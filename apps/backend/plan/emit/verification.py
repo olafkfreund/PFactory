@@ -17,11 +17,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from plan.emit.language_profile import (
-    NODE_LANGUAGES,
-    UNIT_ONLY_LANGUAGES,
-    deliverable_language,
-)
+from plan.emit.language_profile import has_word, test_commands
 
 if TYPE_CHECKING:
     from plan.decompose.models import ChildIssue, EpicPlan
@@ -35,16 +31,8 @@ def _plan_text(plan: NormalizedPlan) -> str:
     )
 
 
-def _test_command(language: str | None) -> str | None:
-    """The test command of a language other than Python; None keeps the Python default."""
-    if language in UNIT_ONLY_LANGUAGES:
-        return str(UNIT_ONLY_LANGUAGES[language]["command"])
-    return "npm test" if language in NODE_LANGUAGES else None
-
-
-def build_verification(child: ChildIssue, language: str | None = None) -> dict[str, Any]:
+def build_verification(child: ChildIssue, command: str | None = None) -> dict[str, Any]:
     """Derive a subtask's verification spec from its kind + acceptance criteria."""
-    command = _test_command(language)
     if command and child.kind in ("testing", "cicd"):
         return {"type": "command", "run": command}
     if child.kind == "testing":
@@ -64,21 +52,18 @@ def derive_required_commands(plan: NormalizedPlan, epic: EpicPlan) -> list[str]:
     kinds = {c.kind for c in epic.children}
     cmds: set[str] = set()
 
-    language = deliverable_language(plan)
-    if language in UNIT_ONLY_LANGUAGES:
-        cmds.add(UNIT_ONLY_LANGUAGES[language]["tool"])
-    elif language in NODE_LANGUAGES:
-        cmds |= {"node", "npm"}
+    command, tools = test_commands(plan)
+    cmds.update(tools)
     python_ish = (
         "pytest" in text or "python" in text or "uv " in text or bool({"testing", "cicd"} & kinds)
     )
-    if _test_command(language):
+    if command:
         python_ish = False
     if python_ish:
         cmds |= {"uv", "pytest", "ruff"}
     if "mypy" in text:
         cmds.add("mypy")
-    if "jest" in text or "npm" in text or "node" in text or "vitest" in text:
+    if has_word(text, ("jest", "npm", "node", "nodejs", "vitest")):
         cmds |= {"npm", "jest"}
     if "playwright" in text:
         cmds.add("playwright")
@@ -93,12 +78,12 @@ def attach_verification(
     contract: dict[str, Any], plan: NormalizedPlan, epic: EpicPlan
 ) -> dict[str, Any]:
     """Attach (in place) per-subtask verification + global required_commands."""
-    language = deliverable_language(plan)
+    command, _ = test_commands(plan)
     for phase in contract.get("phases", []):
         for subtask in phase.get("subtasks", []):
             child = epic.child(subtask.get("id", ""))
             if child is not None:
-                subtask["verification"] = build_verification(child, language)
+                subtask["verification"] = build_verification(child, command)
     cmds = derive_required_commands(plan, epic)
     if cmds:
         contract["required_commands"] = cmds

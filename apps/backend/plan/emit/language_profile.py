@@ -24,6 +24,7 @@ UNIT_ONLY_LANGUAGES: dict[str, dict[str, Any]] = {
         "packages": ["gotestsum", "gocover-cobertura"],
         "proof": "go version",
         "tool": "go",
+        "language": "go",
     },
     "rust": {
         "framework": "cargo-test",
@@ -31,7 +32,23 @@ UNIT_ONLY_LANGUAGES: dict[str, dict[str, Any]] = {
         "packages": ["clippy"],
         "proof": "cargo --version",
         "tool": "cargo",
+        "language": "rust",
     },
+    # TFactory's planner pins (java, maven, unit), also for a Gradle build (#1354).
+    "java": {
+        "framework": "maven",
+        "command": "mvn test",
+        "packages": [],
+        "proof": "mvn --version",
+        "tool": "mvn",
+        "language": "java",
+    },
+}
+JAVA_GRADLE = {
+    "command": "gradle test",
+    "packages": ["gradle"],
+    "proof": "gradle --version",
+    "tool": "gradle",
 }
 
 # A brief that names another language keeps the callers' own search for stack words.
@@ -42,6 +59,7 @@ PROFILED_LANGUAGES = frozenset({"python", *NODE_LANGUAGES, *UNIT_ONLY_LANGUAGES}
 _TEST_TOOLS: dict[str, re.Pattern[str]] = {
     "python": re.compile(r"\bpytest\b", re.I),
     "go": re.compile(r"\bgo test\b"),
+    "java": re.compile(r"\bmvn test\b", re.I),
     "rust": re.compile(r"\bcargo test\b", re.I),
     "typescript": re.compile(r"\b(?:vitest|jest)\b", re.I),
 }
@@ -53,8 +71,9 @@ _DELIVERABLE_NAMES = {
     "rust": "rust",
     "typescript": "typescript",
     "javascript": "javascript",
+    "java": "java",
 }
-_NAME = r"(Python|Go|Golang|Rust|TypeScript|JavaScript)"
+_NAME = r"(Python|Go|Golang|Rust|TypeScript|JavaScript|Java)"
 # "A Rust CLI that audits Python wheels": the language in front of the thing to build.
 # Case matters: "go" is a verb.
 _DECLARED = re.compile(
@@ -62,6 +81,51 @@ _DECLARED = re.compile(
     r"(?:CLI|command-line|tool|app|application|library|package|service|server|program|backend)\b"
     rf"|(?:written|built|implemented|developed)\s+in\s+{_NAME}\b)"
 )
+
+
+def has_word(text: str, words: tuple[str, ...]) -> bool:
+    """True when one of ``words`` stands alone in ``text``: "expressed" is not express."""
+    return re.search(rf"\b(?:{'|'.join(map(re.escape, words))})\b", text) is not None
+
+
+def plan_words(plan: NormalizedPlan) -> str:
+    return " ".join(
+        [plan.title, plan.description, *(c.text for c in plan.criteria), plan.raw_text or ""]
+    )
+
+
+def unit_only_profile(language: str | None, plan: NormalizedPlan) -> dict[str, Any] | None:
+    """The unit-lane-only profile that applies to this plan, or None.
+
+    A Java plan that names a JavaScript test tool (for its frontend) is not one.
+    """
+    profile = UNIT_ONLY_LANGUAGES.get(language or "")
+    if language != "java" or profile is None:
+        return profile
+    text = plan_words(plan).lower()
+    if has_word(text, ("jest", "vitest")):
+        return None
+    return {**profile, **JAVA_GRADLE} if has_word(text, ("gradle",)) else profile
+
+
+def test_commands(plan: NormalizedPlan) -> tuple[str | None, tuple[str, ...]]:
+    """The test command and the tools it needs; (None, ()) keeps the Python default."""
+    from plan.language_descriptors import load_languages  # noqa: PLC0415
+
+    language = deliverable_language(plan)
+    profile = unit_only_profile(language, plan)
+    if profile:
+        return profile["command"], (profile["tool"],)
+    if language == "java":  # with Jest or vitest: both suites
+        build = "gradle" if has_word(plan_words(plan).lower(), ("gradle",)) else "mvn"
+        return f"{build} test && npm test", (build, "npm")
+    if language in NODE_LANGUAGES:
+        return "npm test", ("node", "npm")
+    descriptor = load_languages().get(language or "")
+    lane = descriptor.lane("unit") if descriptor else None
+    if lane is not None and lane.available:
+        return lane.command, (lane.command.split()[0],)
+    return None, ()
 
 
 def _declared_language(text: str) -> str | None:
@@ -81,9 +145,7 @@ def _brief_language(plan: NormalizedPlan) -> str | None:
         named_languages,
     )
 
-    text = " ".join(
-        [plan.title, plan.description, *(c.text for c in plan.criteria), plan.raw_text or ""]
-    )
+    text = plan_words(plan)
     if declared := _declared_language(text):
         return declared
     named = named_languages(plan)

@@ -109,7 +109,7 @@ jobs:
       # assertion Kyverno makes at admission, run at build time.
       - name: Verify signature (self-test)
         run: |
-          cosign verify \
+          ./.github/scripts/retry-signature-check.sh cosign verify \
             --certificate-identity-regexp "^https://github\.com/${{ github.repository_owner }}/PFactory/" \
             --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
             "${IMAGE}@${{ steps.build.outputs.digest }}"

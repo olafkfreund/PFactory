@@ -37,15 +37,22 @@ case "${digest}" in
   *) echo "::error::expected a sha256: digest, got '${digest}'"; exit 1 ;;
 esac
 
-tree="$(cosign tree "${image}@${digest}" 2>&1)"
-echo "${tree}"
-
 expected="${digest/:/-}.sig"
-if printf '%s' "${tree}" | grep -qF "${expected}"; then
-  echo "OK: signature present at the legacy tag ${expected}"
-  exit 0
-fi
 
+# The registry can show a new signature some seconds late: 7 attempts, 10 s apart.
+for attempt in 1 2 3 4 5 6 7; do
+  if tree="$(cosign tree "${image}@${digest}" 2>&1)" \
+    && printf '%s' "${tree}" | grep -qF "${expected}"; then
+    echo "${tree}"
+    echo "OK: signature present at the legacy tag ${expected}"
+    exit 0
+  fi
+  [ "${attempt}" -eq 7 ] && break
+  echo "::warning::${expected} not seen yet (attempt ${attempt} of 7); retrying in 10s"
+  sleep 10
+done
+
+echo "${tree}"
 echo "::error::Signature for ${image}@${digest} is NOT at the legacy tag ${expected}."
 echo "::error::Kyverno v1.18.2 reads that tag only and will reject this image at"
 echo "::error::admission, however green the cosign self-test above is. cosign has"

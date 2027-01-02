@@ -28,7 +28,7 @@ on:
         default: ""
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 
 permissions:
@@ -93,16 +93,12 @@ jobs:
           fi
           echo "CHANGELOG entry for $V found."
 
-      - name: Check tag doesn't already exist
+      - name: Check the tag is free, or ours without a release
+        id: tag
         if: steps.detect.outputs.should_release == 'true'
-        run: |
-          V="${{ steps.detect.outputs.new }}"
-          if git ls-remote --exit-code --tags origin "v$V" >/dev/null 2>&1; then
-            echo "::error::Tag v$V already exists on origin."
-            echo "::error::Bump the version again or delete the tag with: git push origin :refs/tags/v$V"
-            exit 1
-          fi
-          echo "Tag v$V is available."
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./.github/scripts/check-release-tag.sh "${{ steps.detect.outputs.new }}"
 
       - name: Extract changelog section
         if: steps.detect.outputs.should_release == 'true'
@@ -169,7 +165,6 @@ jobs:
           push: true
           tags: |
             ghcr.io/${{ github.repository_owner }}/pfactory:v${{ steps.detect.outputs.new }}
-            ghcr.io/${{ github.repository_owner }}/pfactory:latest
           # Default WITH_RMUX=false in the Dockerfile — bank-pilot image
           # contains no rmux binary and no rmux deps.  Trivy + SBOM
           # verify this in the post-build steps below.
@@ -194,7 +189,6 @@ jobs:
             WITH_RMUX=true
           tags: |
             ghcr.io/${{ github.repository_owner }}/pfactory:v${{ steps.detect.outputs.new }}-rmux
-            ghcr.io/${{ github.repository_owner }}/pfactory:latest-rmux
           provenance: mode=max
           sbom: true
 
@@ -245,7 +239,7 @@ jobs:
           COSIGN_EXPERIMENTAL: "1"
         run: |
           IMAGE="ghcr.io/${{ github.repository_owner }}/pfactory@${{ steps.build.outputs.digest }}"
-          cosign verify \
+          ./.github/scripts/retry-signature-check.sh cosign verify \
             --certificate-identity-regexp "^https://github\.com/${{ github.repository_owner }}/PFactory/" \
             --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
             "$IMAGE"
@@ -254,7 +248,7 @@ jobs:
       # safe to cut the tag + release. A failure in any prior step leaves no
       # `vX.Y.Z` tag or release, so workflow_dispatch re-runs are idempotent (#104).
       - name: Create + push tag
-        if: steps.detect.outputs.should_release == 'true'
+        if: steps.detect.outputs.should_release == 'true' && steps.tag.outputs.exists != 'true'
         run: |
           V="${{ steps.detect.outputs.new }}"
           git config user.name "github-actions[bot]"
@@ -268,6 +262,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           V="${{ steps.detect.outputs.new }}"
+          ./.github/scripts/check-release-tag.sh --commit-only "$V"
           gh release create "v$V" \
             --title "v$V" \
             --notes-file release-notes.md \
@@ -280,3 +275,11 @@ jobs:
         run: |
           V="${{ steps.detect.outputs.new }}"
           gh release upload "v$V" sbom.spdx.json sbom.cyclonedx.json --clobber
+
+      # Only now, for a release that exists, does `latest` move (#1368). Last, so
+      # a failed move leaves the release complete.
+      - name: Point latest at the released images
+        if: steps.detect.outputs.should_release == 'true'
+        run: |
+          ./.github/scripts/move-latest.sh "${{ steps.detect.outputs.new }}" \
+            "${{ steps.build.outputs.digest }}" "${{ steps.build_rmux.outputs.digest }}"
