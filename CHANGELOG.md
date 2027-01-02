@@ -4,6 +4,7 @@
 
 ### Bug Fixes
 
+- UI: the Settings header shows the project name, not the pod path; small badges use the caption size; toggles have names. (olafkfreund/Factory#3873)
 - A release moves `latest` and `latest-rmux` only after its GitHub release exists, and a version older than a tagged one
   is refused before any image is pushed (#1368).
 - The signature checks after signing wait up to a minute for the registry, and the Release workflow can be
