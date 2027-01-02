@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 1382
 tiers:
   1: "standard — reads a version from the brief into an existing contract field, with regression tests"
@@ -35,7 +35,7 @@ with the versions that the pinned nixpkgs has (the same list as AIFactory's and 
 
 - "3.12 or later", ">= 3.12", "3.12+": the default stays when it meets that, else the lowest version that does.
 - A Go version is a minimum by Go's own rule, so an older one than we have keeps the default.
-- Two different versions of one language: nothing is filled, as today.
+- Two different versions of one language, a list or a range: nothing is filled, as today.
 - Not available: nothing is filled and the feasibility review gets a finding with the version used instead and the ones
   that exist. It does not block: the person who approves decides.
 - Only for an empty repository; otherwise its own files say the version.
@@ -80,3 +80,11 @@ None yet.
 - O2: `python -m pytest tests/test_environment_block.py -k not_available` → passed
 
 ## Review triage
+- codex-diff r1: 7 findings
+- codex-diff r1 F1 [blocker] "a Go 1.25 CLI" was read as a Python app => fixed (apps/backend/plan/emit/language_profile.py)
+- codex-diff r1 F2 [blocker] an exact version below a stated minimum won => fixed (apps/backend/plan/emit/language_profile.py)
+- codex-diff r1 F3 only the first number of a list or range was read => fixed (apps/backend/plan/emit/language_profile.py)
+- codex-diff r1 F4 lowercase "python 3.12" was missed => fixed (apps/backend/plan/emit/language_profile.py)
+- codex-diff r1 F5 a repository with only build output counts as empty => rejected: the check is older than this change, and such a repository has no source that could name a version
+- codex-diff r1 F6 "Python 2" gave no finding => fixed (apps/backend/plan/emit/language_profile.py)
+- codex-diff r1 F7 "3.14rc1" became 3.14 => fixed (apps/backend/plan/emit/language_profile.py)
