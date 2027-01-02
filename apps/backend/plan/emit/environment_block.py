@@ -32,7 +32,9 @@ from plan.emit.language_profile import (
     JAVA_GRADLE,
     NODE_LANGUAGES,
     UNIT_ONLY_LANGUAGES,
+    deliverable_language,
 )
+from plan.models import NormalizedPlan
 
 logger = logging.getLogger(__name__)
 _EXACT_VERSION = re.compile(r"[0-9]{1,4}(\.[0-9]{1,4}){0,2}")
@@ -274,25 +276,6 @@ def derive_environment(contract: dict) -> dict | None:
     return env
 
 
-# The languages whose packages AIFactory can lock and TFactory can install from the lock.
-_LOCKED_LANGUAGES = ("python", "javascript", "typescript", "go", "rust")
-
-
-def _starts_empty(contract: dict[str, Any]) -> bool:
-    """True for a new app whose environment can go into its repository (Factory#4091).
-
-    ``greenfield`` alone is not enough: it is also the answer for a repository that could
-    not be read. A flake that is already there belongs to its owner.
-    """
-    baseline = contract.get("baseline") or {}
-    return (
-        contract.get("change_mode") == "greenfield"
-        and baseline.get("available") is True
-        and "flake.nix" not in ((baseline.get("layout") or {}).get("files") or [])
-        and not {"mvn", "gradle"} & set(contract.get("required_commands") or [])
-    )
-
-
 def attach_environment(contract: dict, *, enabled: bool = True) -> dict:
     """Set ``contract['environment']`` from the tfactory block (RFC-0005).
 
@@ -303,7 +286,47 @@ def attach_environment(contract: dict, *, enabled: bool = True) -> dict:
         return contract
     env = derive_environment(contract)
     if env is not None:
-        if env["language"] in _LOCKED_LANGUAGES and _starts_empty(contract):
-            env["provisioning"]["committed"] = True
         contract["environment"] = env
     return contract
+
+
+# The languages whose packages AIFactory can lock and TFactory can install from the
+# lock, each with the package managers its own plans may name.
+_LOCKED_LANGUAGES = {
+    "python": {"uv"},
+    "javascript": {"npm"},
+    "typescript": {"npm"},
+    "go": set[str](),
+    "rust": set[str](),
+}
+_PACKAGE_MANAGERS = {"uv", "npm", "mvn", "gradle"}
+# What a repository may hold and still be empty: the files a new one starts with.
+_STARTER_FILE = re.compile(
+    r"\.git(ignore|attributes|keep)|\.editorconfig|(readme|license|licence)(\.(md|txt|rst))?", re.I
+)
+
+
+def attach_committed_environment(contract: dict[str, Any], plan: NormalizedPlan) -> None:
+    """Ask for the environment in the app's own repository (Factory#4091).
+
+    Only for a new app. ``greenfield`` is not enough: it is also the answer when the
+    repository could not be read, or holds files that no detector knows. The language
+    comes from the plan: without one, the manifest falls back to Python.
+    """
+    env = contract.get("environment")
+    repo_map = plan.repo_map
+    if env is None or repo_map is None or not repo_map.available:
+        return
+    layout, language = repo_map.layout, deliverable_language(plan) or ""
+    own_tools = _LOCKED_LANGUAGES.get(language)
+    same = env["language"] == language or {env["language"], language} <= set(NODE_LANGUAGES)
+    other_tools = _PACKAGE_MANAGERS & set(contract.get("required_commands") or [])
+    if (
+        plan.change_mode == "greenfield"
+        and layout.get("dirs") == []
+        and all(_STARTER_FILE.fullmatch(name) for name in layout.get("files", ["?"]))
+        and own_tools is not None
+        and same
+        and other_tools <= own_tools
+    ):
+        env["provisioning"]["committed"] = True

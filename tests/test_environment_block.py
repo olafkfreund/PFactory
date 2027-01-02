@@ -15,6 +15,8 @@ _BACKEND = Path(__file__).parent.parent / "apps" / "backend"
 if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
+from plan.decompose.models import ChildIssue, EpicPlan  # noqa: E402
+from plan.emit.contract_emit import assemble_contract  # noqa: E402
 from plan.emit.environment_block import (  # noqa: E402
     _EXACT_VERSION,
     _NIX_CACHED_PYTHON,
@@ -22,6 +24,8 @@ from plan.emit.environment_block import (  # noqa: E402
     contract_toolchain,
     derive_environment,
 )
+from plan.models import Criterion, NormalizedPlan  # noqa: E402
+from plan.recon.models import RepoMap  # noqa: E402
 
 _SCHEMA = _BACKEND / "plan" / "emit" / "contracts" / "task-contract.schema.json"
 
@@ -75,60 +79,83 @@ def test_node_unit():
     assert env["proof"]["verify"] == ["node --version"]
 
 
-def _new_app(language="python", **changes):
-    """A contract for an empty repository, as the emit path hands it over (Factory#4091)."""
-    framework = {"python": "pytest", "go": "go_test", "rust": "cargo"}.get(language, "vitest")
-    contract = {
-        "change_mode": "greenfield",
-        "baseline": {"available": True, "layout": {"files": [".gitignore", "README.md"]}},
-        "tfactory": {"language": language, "lanes": ["unit"], "frameworks": {"unit": framework}},
-    }
-    return {**contract, **changes}
+_STARTER = {"dirs": [], "files": [".gitignore", "LICENSE", "README.md"]}
 
 
-@pytest.mark.parametrize("language", ["python", "javascript", "typescript", "go", "rust"])
-def test_a_new_app_gets_a_committed_environment(language):
-    provisioning = attach_environment(_new_app(language))["environment"]["provisioning"]
-    assert provisioning == {
+def _environment(brief: str, *, change_mode: str = "greenfield", **repo) -> dict:
+    """The environment of the whole contract for a brief and the repository it is for."""
+    found = RepoMap(**{"available": True, "layout": _STARTER, **repo})
+    plan = NormalizedPlan(
+        plan_id="001-app",
+        title="App",
+        source_format="markdown",
+        description=brief,
+        criteria=[Criterion(id="AC#1", text="prints the sum")],
+        repo_map=found,
+        change_mode=change_mode,
+    ).with_hash()
+    children = [
+        ChildIssue(key="C1", title="Sum", kind="feature", acceptance_criteria=["prints the sum"]),
+        ChildIssue(key="C2", title="Testing", kind="testing"),
+    ]
+    epic = EpicPlan(plan_id="001-app", epic_title="App", children=children)
+    return assemble_contract(plan, epic)["environment"]
+
+
+@pytest.mark.parametrize(
+    "brief",
+    [
+        "A Python service with FastAPI, tested with pytest.",
+        "A command-line tool written in TypeScript, tested with vitest.",
+        "A JavaScript library, tested with jest.",
+        "A command-line tool written in Go.",
+        "A Rust CLI.",
+    ],
+)
+def test_a_new_app_gets_a_committed_environment(brief):
+    environment = _environment(brief)
+    assert environment["provisioning"] == {
         "method": "nix",
         "ref": "flake.nix",
         "generated": True,
         "committed": True,
     }
-
-
-@pytest.mark.parametrize(
-    "changes",
-    [
-        {"change_mode": "modify"},
-        {"change_mode": "migration"},
-        {"change_mode": None},
-        {"baseline": {"available": False, "error": "could not clone"}},
-        {"baseline": {}},
-        {"baseline": {"available": True, "layout": {"files": ["README.md", "flake.nix"]}}},
-        {"required_commands": ["npm", "mvn"]},
-    ],
-    ids=["modify", "migration", "unknown", "unreadable", "no-baseline", "own-flake", "java-too"],
-)
-def test_other_plans_keep_their_environment(changes):
-    provisioning = attach_environment(_new_app("typescript", **changes))["environment"][
-        "provisioning"
-    ]
-    assert provisioning == {"method": "nix", "ref": "flake.nix", "generated": True}
-
-
-def test_a_language_without_lock_support_is_not_committed():
-    assert "committed" not in attach_environment(_new_app("java"))["environment"]["provisioning"]
-    assert "committed" not in attach_environment(_new_app("kotlin"))["environment"]["provisioning"]
-
-
-def test_the_schema_allows_committed_only_with_nix():
-    environment = attach_environment(_new_app())["environment"]
     schema = json.loads(_SCHEMA.read_text())
     check = Draft202012Validator({"$defs": schema["$defs"], "$ref": "#/$defs/environment"})
     assert list(check.iter_errors(environment)) == []
     environment["provisioning"]["method"] = "image"
-    assert list(check.iter_errors(environment))
+    assert list(check.iter_errors(environment))  # only Nix environments can be committed
+
+
+@pytest.mark.parametrize(
+    "repo",
+    [
+        {"change_mode": "modify", "languages": ["python"]},
+        {"available": False, "error": "could not clone", "layout": {}},
+        {"layout": {}},
+        {"layout": {"dirs": ["bin"], "files": ["README.md"]}},
+        {"layout": {"dirs": [], "files": ["README.md", "flake.lock"]}},
+        {"layout": {"dirs": [], "files": [".python-version"]}, "versions": {"python": "3.9"}},
+    ],
+    ids=["modify", "unreadable", "no-listing", "folder", "own-lock", "own-version"],
+)
+def test_a_repository_with_content_keeps_its_environment(repo):
+    environment = _environment("A Python service, tested with pytest.", **repo)
+    assert environment["provisioning"] == {"method": "nix", "ref": "flake.nix", "generated": True}
+
+
+@pytest.mark.parametrize(
+    "brief",
+    [
+        "A Ruby app.",
+        "A small service.",
+        "A Java service built with Maven.",
+        "A Python service with pytest and a React frontend built with npm.",
+    ],
+    ids=["ruby", "no-language", "java", "two-package-managers"],
+)
+def test_an_app_that_one_lock_cannot_cover_is_not_committed(brief):
+    assert "committed" not in _environment(brief)["provisioning"]
 
 
 def test_attached_block_is_schema_valid():
