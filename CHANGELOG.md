@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.12.0 - 2027-01-02
+
 ### Features
 
 - One package list for image, CI and developer shell: `requirements.lock` names every Python package with its hash, so a
