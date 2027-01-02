@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 1382
 tiers:
   1: "standard — reads a version from the brief into an existing contract field, with regression tests"
@@ -35,7 +35,8 @@ with the versions that the pinned nixpkgs has (the same list as AIFactory's and 
 
 - "3.12 or later", ">= 3.12", "3.12+": the default stays when it meets that, else the lowest version that does.
 - A Go version is a minimum by Go's own rule, so an older one than we have keeps the default.
-- Two different versions of one language, a list or a range: nothing is filled, as today.
+- Two different versions of one language, a list, a range, or a sentence that replaces, excludes or only bounds a
+  version: nothing is filled, as today.
 - Not available: nothing is filled and the feasibility review gets a finding with the version used instead and the ones
   that exist. It does not block: the person who approves decides.
 - Only for an empty repository; otherwise its own files say the version.
@@ -88,3 +89,9 @@ None yet.
 - codex-diff r1 F5 a repository with only build output counts as empty => rejected: the check is older than this change, and such a repository has no source that could name a version
 - codex-diff r1 F6 "Python 2" gave no finding => fixed (apps/backend/plan/emit/language_profile.py)
 - codex-diff r1 F7 "3.14rc1" became 3.14 => fixed (apps/backend/plan/emit/language_profile.py)
+- codex-diff r2: 5 findings
+- codex-diff r2 F1 [blocker] "Replace the Python 3.12 CLI with a Rust CLI" gave Python => fixed (apps/backend/plan/emit/language_profile.py)
+- codex-diff r2 F2 an excluded version was pinned => fixed (apps/backend/plan/emit/language_profile.py)
+- codex-diff r2 F3 "24 or 22 LTS" was not seen as a list => fixed (apps/backend/plan/emit/language_profile.py)
+- codex-diff r2 F4 "the minimum is Python 3.11" was pinned => fixed (apps/backend/plan/emit/language_profile.py)
+- codex-diff r2 F5 "24.0.0-rc.1" became 24 => fixed (apps/backend/plan/emit/language_profile.py)
