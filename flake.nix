@@ -116,20 +116,10 @@
                 uv pip install --python apps/backend/.venv/bin/python --no-deps "$dir"/real_ladybug-*.whl
             }
 
-            # pfactory-minimal-venv — only pytest+pytest-asyncio (no SDK).
-            # Sufficient to run the 120-case non-SDK suite that exists today.
-            pfactory-minimal-venv() {
-              set -e
-              cd "$PFACTORY_ROOT"
-              uv venv apps/backend/.venv --python python3.15
-              uv pip install --python apps/backend/.venv/bin/python pytest pytest-asyncio
-              echo "Minimal venv ready. Run \`pfactory-test\` for the non-SDK suite."
-            }
-
-            # pfactory-test — run the 8 non-SDK pytest files.
+            # pfactory-test — run the pytest files that need no SDK.
             pfactory-test() {
               if [ ! -x apps/backend/.venv/bin/pytest ]; then
-                echo "venv missing — run \`bootstrap-venv\` or \`pfactory-minimal-venv\`."
+                echo "venv missing — run \`bootstrap-venv\`."
                 return 1
               fi
               cd "$PFACTORY_ROOT"
@@ -140,7 +130,6 @@
                 tests/test_docker_runner.py \
                 tests/test_lang_registry.py \
                 tests/test_lane_dispatch.py \
-                tests/test_planner_stub.py \
                 tests/test_planner_prompts.py
             }
 
@@ -188,7 +177,7 @@
               python scripts/validate-catalog.py
             }
 
-            export -f bootstrap-venv ladybug-install pfactory-minimal-venv pfactory-test \
+            export -f bootstrap-venv ladybug-install pfactory-test \
               verify-fork techdocs-venv techdocs-build techdocs-serve \
               catalog-validate
 
@@ -199,7 +188,7 @@
             echo "    uv      : $(uv --version 2>&1 | head -1)"
             echo "    docker  : $(docker --version 2>/dev/null || echo 'daemon not running')"
             echo "  ───────────────────────────────────────────────────"
-            echo "  shell fns:  bootstrap-venv  ladybug-install  pfactory-minimal-venv"
+            echo "  shell fns:  bootstrap-venv  ladybug-install"
             echo "              pfactory-test   verify-fork"
             echo "  techdocs :  techdocs-build  techdocs-serve"
             echo "              catalog-validate"

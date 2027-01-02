@@ -55,3 +55,8 @@ def test_the_shell_has_the_python_and_node_of_the_image() -> None:
     assert set(re.findall(r"^FROM \S*node:(\d+)", _read("Dockerfile"), re.M)) == {
         _read(".nvmrc").strip()
     }
+
+
+def test_the_test_files_the_shell_names_exist() -> None:
+    named = re.findall(r"tests/test_\w+\.py", _read("flake.nix"))
+    assert named and [path for path in named if not (_ROOT / path).is_file()] == []
