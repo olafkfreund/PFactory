@@ -60,8 +60,6 @@ Thumbs.db
 # Nix
 result
 result-*
-.devenv/
-.devenv.flake.nix
 
 # Backstage TechDocs (mkdocs build output + toolchain venv)
 /site/

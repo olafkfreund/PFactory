@@ -2,7 +2,7 @@
   description = "PFactory — autonomous test generation + execution platform";
 
   inputs = {
-    # nixpkgs-unstable matches python313 + recent nodejs_22
+    # nixpkgs-unstable has the versions of the image: python315 and nodejs_26
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     systems.url = "github:nix-systems/default";
   };
@@ -18,10 +18,10 @@
       mkDevShell = system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
-          # Python 3.13 with pyyaml on the base interpreter so `catalog-validate`
+          # Python 3.15 with pyyaml on the base interpreter so `catalog-validate`
           # works straight from the devShell — no venv needed. The backend's own
           # deps still live in the isolated apps/backend/.venv (uv).
-          pythonWithDocs = pkgs.python313.withPackages (ps: with ps; [ pyyaml ]);
+          pythonWithDocs = pkgs.python315.withPackages (ps: with ps; [ pyyaml ]);
         in
         pkgs.mkShell {
           name = "pfactory-dev";
@@ -31,8 +31,8 @@
           # ────────────────────────────────────────────────────────────
           packages = with pkgs; [
             # Languages
-            pythonWithDocs # python3.13 + pyyaml (catalog-validate, scripts)
-            nodejs_22
+            pythonWithDocs # python3.15 + pyyaml (catalog-validate, scripts)
+            nodejs_26
 
             # Python tooling — uv backs `bootstrap-venv` + `techdocs-build`
             uv
@@ -88,18 +88,22 @@
               set -e
               cd "$PFACTORY_ROOT"
               if [ -d apps/backend/.venv ]; then
+                if ! apps/backend/.venv/bin/python -c 'import sys; sys.exit(sys.version_info[:2] != (3, 15))'; then
+                  echo "apps/backend/.venv is not Python 3.15: remove it, then run bootstrap-venv again."
+                  return 1
+                fi
                 echo "venv already exists at apps/backend/.venv — leaving it alone."
                 echo "  (rm -rf apps/backend/.venv if you want a fresh install)"
                 return 0
               fi
-              echo "Creating apps/backend/.venv with Python 3.13 via uv …"
-              uv venv apps/backend/.venv --python python3.13
+              echo "Creating apps/backend/.venv with Python 3.15 via uv …"
+              uv venv apps/backend/.venv --python python3.15
               echo "Installing backend dependencies …"
               uv pip install --python apps/backend/.venv/bin/python \
-                -r apps/backend/requirements.txt
+                --require-hashes -r requirements.lock
               if [ -f tests/requirements-test.txt ]; then
                 uv pip install --python apps/backend/.venv/bin/python \
-                  -r tests/requirements-test.txt
+                  -r tests/requirements-test.txt -c requirements.lock
               fi
               echo "Done. Run \`pfactory-test\` to exercise the suite."
             }
@@ -109,7 +113,7 @@
             pfactory-minimal-venv() {
               set -e
               cd "$PFACTORY_ROOT"
-              uv venv apps/backend/.venv --python python3.13
+              uv venv apps/backend/.venv --python python3.15
               uv pip install --python apps/backend/.venv/bin/python pytest pytest-asyncio
               echo "Minimal venv ready. Run \`pfactory-test\` for the non-SDK suite."
             }
@@ -146,7 +150,7 @@
               cd "$PFACTORY_ROOT"
               if [ ! -x .techdocs-venv/bin/mkdocs ]; then
                 echo "Creating .techdocs-venv (Backstage TechDocs toolchain) …"
-                uv venv .techdocs-venv --python python3.13
+                uv venv .techdocs-venv --python python3.15
                 uv pip install --python .techdocs-venv/bin/python \
                   -r techdocs/requirements.txt
               fi
