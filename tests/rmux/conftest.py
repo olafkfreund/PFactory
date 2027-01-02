@@ -11,6 +11,7 @@ from __future__ import annotations
 import shutil
 import sys
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -18,6 +19,12 @@ import pytest
 _WEB_SERVER = Path(__file__).resolve().parents[2] / "apps" / "web-server"
 if str(_WEB_SERVER) not in sys.path:
     sys.path.insert(0, str(_WEB_SERVER))
+
+
+@pytest.fixture(autouse=True)
+def _no_run_record(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The record of a running task is in the home's database and outlives the test."""
+    monkeypatch.setattr("server.services.run_leases.acquire", AsyncMock(return_value=True))
 
 
 def pytest_collection_modifyitems(config, items):

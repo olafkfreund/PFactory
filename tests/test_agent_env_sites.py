@@ -81,6 +81,13 @@ def test_create_client_sdk_env(tmp_path, monkeypatch):
     assert_clean(_sdk_env(_create_client(tmp_path, monkeypatch)), claude=True)
 
 
+def test_create_client_has_no_background_work(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "0")
+    options = _create_client(tmp_path, monkeypatch)
+    assert _sdk_env(options)["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] == "1"
+    assert "Monitor" in options.disallowed_tools
+
+
 def test_create_client_catalog_github_server_has_no_host_token(tmp_path, monkeypatch):
     monkeypatch.setattr("core.client.get_required_mcp_servers", lambda *a, **k: ["github"])
     options = _create_client(tmp_path, monkeypatch)

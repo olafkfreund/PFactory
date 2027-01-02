@@ -924,6 +924,8 @@ def create_client(
         "model": model,
         "system_prompt": base_prompt,
         "allowed_tools": allowed_tools_list,
+        # Runs in the background too, and the switch for that leaves it on (#1386).
+        "disallowed_tools": ["Monitor"],
         "mcp_servers": mcp_servers,
         "hooks": {
             "PreToolUse": [
@@ -943,7 +945,12 @@ def create_client(
         "max_turns": max_turns(),
         "cwd": str(project_dir.resolve()),
         "settings": str(settings_file.resolve()),
-        "env": {**get_agent_env_blanks(), **sdk_env},  # Pass ANTHROPIC_BASE_URL etc. to subprocess
+        "env": {
+            **get_agent_env_blanks(),
+            **sdk_env,
+            # #1386: a session is closed when its turn ends, and background work with it.
+            "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
+        },  # Pass ANTHROPIC_BASE_URL etc. to subprocess
         "permission_mode": "bypassPermissions",  # Bypass all permission prompts for headless execution
         "max_buffer_size": 10
         * 1024
