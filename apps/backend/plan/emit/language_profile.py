@@ -78,7 +78,7 @@ _NAME = r"(Python|Go|Golang|Rust|TypeScript|JavaScript|Java)"
 # "A Rust CLI that audits Python wheels": the language in front of the thing to build.
 # Case matters: "go" is a verb.
 _DECLARED = re.compile(
-    rf"\b(?:{_NAME}\s+(?:[\w-]+\s+){{0,2}}?"
+    rf"\b(?:{_NAME}\s+(?:[\w.-]+\s+){{0,2}}?"
     r"(?:CLI|command-line|tool|app|application|library|package|service|server|program|backend)\b"
     rf"|(?:written|built|implemented|developed)\s+in\s+{_NAME}\b)"
 )
@@ -90,10 +90,13 @@ _TOOL_VERSIONS = {
     "node": ("22", "24"),
     "go": ("1.26", "1.25"),
 }
-# "Python 3.12", "Node.js >= 22", "Go 1.25 or later". Case matters: "go" is a verb.
+# "Python 3.12", "Node.js >= 22", "Go 1.25 or later"; "go" is a verb, so its case matters.
+# The last group is the rest of a list or range: "3.12 and 3.13", ">=3.11,<3.13".
 _VERSION = re.compile(
-    r"\b(Python|Node(?:\.?js|JS)?|Go|Golang)\s*(>=|≥)?\s*(?:version\s+|v)?(\d+(?:\.\d+){0,2})"
+    r"\b((?i:python|node(?:\.?js)?|golang)|Go)\s*(>=|≥)?\s*(?:version\s+|v)?"
+    r"(\d+(?:\.\d+){0,2})(?!\w|\.\d)"
     r"(\+|,?\s+(?:or|and)\s+(?:later|newer|above|higher|up)\b)?"
+    r"(\s*(?:,|/|-|–|and|or|to)\s*(?:[<>=!~]+\s*\d|\d+\.\d|\d+\s*(?:[,.;)]|$)))?"
 )
 
 
@@ -136,14 +139,22 @@ def brief_version(plan: NormalizedPlan) -> BriefVersion | None:
     parts = len(_numbers(default))
     exact: set[str] = set()
     least: set[str] = set()
-    for name, at_least, version, or_later in _VERSION.findall(plan_words(plan)):
-        named = "node" if name.startswith("Node") else name.lower().removesuffix("lang")
-        if named == tool and len(_numbers(version)) >= parts:
-            minor = ".".join(version.split(".")[:parts])
+    for name, at_least, version, or_later, more in _VERSION.findall(plan_words(plan)):
+        named = "node" if name.lower().startswith("node") else name.lower().removesuffix("lang")
+        if named != tool:
+            continue
+        if more:
+            return None
+        minor = ".".join(version.split(".")[:parts])
+        # "Python 3" says nothing new, "Python 2" does.
+        if len(_numbers(version)) >= parts or _numbers(version)[0] != _numbers(default)[0]:
             (least if at_least or or_later else exact).add(minor)
     if len(exact) > 1 or not exact | least:
         return None
-    asked = min(exact or {max(least, key=_numbers)})
+    highest = max(least, key=_numbers, default="0")
+    asked = min(exact or {highest})
+    if _numbers(asked) < _numbers(highest):
+        return None
     if exact and asked in have:
         return BriefVersion(tool, asked, asked)
     if not exact or tool == "go":  # a Go version is a minimum by Go's own rule

@@ -151,6 +151,15 @@ def test_a_new_app_gets_a_committed_environment(brief):
         # the default does not
         ("Python >= 3.14, tested with pytest.", {"python": "3.14"}),
         ("Python 3, tested with pytest.", None),
+        ("Build a Go 1.25 CLI.", {"go": "1.25"}),
+        ("Use python 3.12 with pytest.", {"python": "3.12"}),
+        ("Python 3.12, 2 workers, tested with pytest.", {"python": "3.12"}),
+        # more than one version: left to the default
+        ("Python 3.12 and 3.13, tested with pytest.", None),
+        ("TypeScript on Node 22 and 24, tested with vitest.", None),
+        ("Python >=3.11,<3.13, tested with pytest.", None),
+        ("Replace Python 3.11 with Python >=3.14, tested with pytest.", None),
+        ("A Python 3.14rc1 tool, tested with pytest.", None),
         ("A Python tool that ports Python 3.11 to Python 3.12, tested with pytest.", None),
         ("A Python tool that starts Node 24, tested with pytest.", None),
         ("A command-line tool written in Go. Ready to go 1.25 times faster.", None),
@@ -166,6 +175,7 @@ def test_the_version_in_a_brief_reaches_a_new_app(brief, toolchain):
         ("Python 3.9, tested with pytest.", "python 3.9"),
         ("Python 3.15 or later, tested with pytest.", "python 3.15"),
         ("TypeScript on Node 20, tested with vitest.", "node 20"),
+        ("A Python 2 tool, tested with pytest.", "python 2"),
         ("Python 3.12, tested with pytest.", None),
         ("A Python tool, tested with pytest.", None),
     ],
