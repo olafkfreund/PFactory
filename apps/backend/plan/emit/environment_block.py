@@ -32,7 +32,9 @@ from plan.emit.language_profile import (
     JAVA_GRADLE,
     NODE_LANGUAGES,
     UNIT_ONLY_LANGUAGES,
+    deliverable_language,
 )
+from plan.models import NormalizedPlan
 
 logger = logging.getLogger(__name__)
 _EXACT_VERSION = re.compile(r"[0-9]{1,4}(\.[0-9]{1,4}){0,2}")
@@ -286,3 +288,45 @@ def attach_environment(contract: dict, *, enabled: bool = True) -> dict:
     if env is not None:
         contract["environment"] = env
     return contract
+
+
+# The languages whose packages AIFactory can lock and TFactory can install from the
+# lock, each with the package managers its own plans may name.
+_LOCKED_LANGUAGES = {
+    "python": {"uv"},
+    "javascript": {"npm"},
+    "typescript": {"npm"},
+    "go": set[str](),
+    "rust": set[str](),
+}
+_PACKAGE_MANAGERS = {"uv", "npm", "mvn", "gradle"}
+# What a repository may hold and still be empty: the files a new one starts with.
+_STARTER_FILE = re.compile(
+    r"\.git(ignore|attributes|keep)|\.editorconfig|(readme|license|licence)(\.(md|txt|rst))?", re.I
+)
+
+
+def attach_committed_environment(contract: dict[str, Any], plan: NormalizedPlan) -> None:
+    """Ask for the environment in the app's own repository (Factory#4091).
+
+    Only for a new app. ``greenfield`` is not enough: it is also the answer when the
+    repository could not be read, or holds files that no detector knows. The language
+    comes from the plan: without one, the manifest falls back to Python.
+    """
+    env = contract.get("environment")
+    repo_map = plan.repo_map
+    if env is None or repo_map is None or not repo_map.available:
+        return
+    layout, language = repo_map.layout, deliverable_language(plan) or ""
+    own_tools = _LOCKED_LANGUAGES.get(language)
+    same = env["language"] == language or {env["language"], language} <= set(NODE_LANGUAGES)
+    other_tools = _PACKAGE_MANAGERS & set(contract.get("required_commands") or [])
+    if (
+        plan.change_mode == "greenfield"
+        and layout.get("dirs") == []
+        and all(_STARTER_FILE.fullmatch(name) for name in layout.get("files", ["?"]))
+        and own_tools is not None
+        and same
+        and other_tools <= own_tools
+    ):
+        env["provisioning"]["committed"] = True

@@ -1115,6 +1115,27 @@
             "generated": {
               "type": "boolean",
               "description": "true when the planner generated `ref` (and committed it as a deliverable) rather than the repo already carrying it."
+            },
+            "committed": {
+              "type": "boolean",
+              "description": "true when the app's repository gets the environment and its lock files as part of the delivery: the flake holds the tools only, the packages come from the language's own lock file, and the verify stage uses the committed files unchanged. Only with method nix."
+            }
+          },
+          "if": {
+            "properties": {
+              "committed": {
+                "const": true
+              }
+            },
+            "required": [
+              "committed"
+            ]
+          },
+          "then": {
+            "properties": {
+              "method": {
+                "const": "nix"
+              }
             }
           }
         },

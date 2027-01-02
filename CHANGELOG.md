@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.12.0 - 2027-01-02
+
+### Features
+
+- One package list for image, CI and developer shell: `requirements.lock` names every Python package with its hash, so a
+  commit always gives the same packages. `nix develop` has Python 3.15 and Node 26 like the image; the second, outdated
+  `shell.nix` is gone. `scripts/lock-python.sh` renews the list (Factory#4091).
+- A plan for a new app in Python, JavaScript, TypeScript, Go or Rust asks for a committed environment: `flake.nix`,
+  `flake.lock` and the language's lock file become part of the app's repository (olafkfreund/Factory#4091).
+
 ## 0.11.6 - 2027-01-02
 
 ### Features

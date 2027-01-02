@@ -2,7 +2,7 @@
   description = "PFactory — autonomous test generation + execution platform";
 
   inputs = {
-    # nixpkgs-unstable matches python313 + recent nodejs_22
+    # nixpkgs-unstable has the versions of the image: python315 and nodejs_26
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     systems.url = "github:nix-systems/default";
   };
@@ -18,10 +18,10 @@
       mkDevShell = system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
-          # Python 3.13 with pyyaml on the base interpreter so `catalog-validate`
+          # Python 3.15 with pyyaml on the base interpreter so `catalog-validate`
           # works straight from the devShell — no venv needed. The backend's own
           # deps still live in the isolated apps/backend/.venv (uv).
-          pythonWithDocs = pkgs.python313.withPackages (ps: with ps; [ pyyaml ]);
+          pythonWithDocs = pkgs.python315.withPackages (ps: with ps; [ pyyaml ]);
         in
         pkgs.mkShell {
           name = "pfactory-dev";
@@ -31,8 +31,8 @@
           # ────────────────────────────────────────────────────────────
           packages = with pkgs; [
             # Languages
-            pythonWithDocs # python3.13 + pyyaml (catalog-validate, scripts)
-            nodejs_22
+            pythonWithDocs # python3.15 + pyyaml (catalog-validate, scripts)
+            nodejs_26
 
             # Python tooling — uv backs `bootstrap-venv` + `techdocs-build`
             uv
@@ -87,37 +87,39 @@
             bootstrap-venv() {
               set -e
               cd "$PFACTORY_ROOT"
-              if [ -d apps/backend/.venv ]; then
-                echo "venv already exists at apps/backend/.venv — leaving it alone."
-                echo "  (rm -rf apps/backend/.venv if you want a fresh install)"
-                return 0
+              if [ ! -d apps/backend/.venv ]; then
+                echo "Creating apps/backend/.venv with Python 3.15 via uv …"
+                uv venv apps/backend/.venv --python python3.15
+              elif ! apps/backend/.venv/bin/python -c 'import sys; sys.exit(sys.version_info[:2] != (3, 15))'; then
+                echo "apps/backend/.venv is not Python 3.15: remove it, then run bootstrap-venv again."
+                return 1
               fi
-              echo "Creating apps/backend/.venv with Python 3.13 via uv …"
-              uv venv apps/backend/.venv --python python3.13
               echo "Installing backend dependencies …"
               uv pip install --python apps/backend/.venv/bin/python \
-                -r apps/backend/requirements.txt
+                --require-hashes -r requirements.lock
               if [ -f tests/requirements-test.txt ]; then
                 uv pip install --python apps/backend/.venv/bin/python \
-                  -r tests/requirements-test.txt
+                  -r tests/requirements-test.txt -c requirements.lock
               fi
               echo "Done. Run \`pfactory-test\` to exercise the suite."
+              apps/backend/.venv/bin/python -c 'import real_ladybug' 2>/dev/null ||
+                echo "The graph memory needs one more package: run \`ladybug-install\`."
             }
 
-            # pfactory-minimal-venv — only pytest+pytest-asyncio (no SDK).
-            # Sufficient to run the 120-case non-SDK suite that exists today.
-            pfactory-minimal-venv() {
-              set -e
+            # ladybug-install — real_ladybug has no ready-made Python 3.15 package, and
+            # building it takes 20 minutes: take the one in the released image (x86-64 Linux).
+            ladybug-install() {
               cd "$PFACTORY_ROOT"
-              uv venv apps/backend/.venv --python python3.13
-              uv pip install --python apps/backend/.venv/bin/python pytest pytest-asyncio
-              echo "Minimal venv ready. Run \`pfactory-test\` for the non-SDK suite."
+              local id dir
+              id=$(docker create ghcr.io/olafkfreund/pfactory:latest) && dir=$(mktemp -d) &&
+                docker cp -q "$id:/opt/wheels/." "$dir" && docker rm "$id" >/dev/null &&
+                uv pip install --python apps/backend/.venv/bin/python --no-deps "$dir"/real_ladybug-*.whl
             }
 
-            # pfactory-test — run the 8 non-SDK pytest files.
+            # pfactory-test — run the pytest files that need no SDK.
             pfactory-test() {
               if [ ! -x apps/backend/.venv/bin/pytest ]; then
-                echo "venv missing — run \`bootstrap-venv\` or \`pfactory-minimal-venv\`."
+                echo "venv missing — run \`bootstrap-venv\`."
                 return 1
               fi
               cd "$PFACTORY_ROOT"
@@ -128,7 +130,6 @@
                 tests/test_docker_runner.py \
                 tests/test_lang_registry.py \
                 tests/test_lane_dispatch.py \
-                tests/test_planner_stub.py \
                 tests/test_planner_prompts.py
             }
 
@@ -146,7 +147,7 @@
               cd "$PFACTORY_ROOT"
               if [ ! -x .techdocs-venv/bin/mkdocs ]; then
                 echo "Creating .techdocs-venv (Backstage TechDocs toolchain) …"
-                uv venv .techdocs-venv --python python3.13
+                uv venv .techdocs-venv --python python3.15
                 uv pip install --python .techdocs-venv/bin/python \
                   -r techdocs/requirements.txt
               fi
@@ -176,7 +177,7 @@
               python scripts/validate-catalog.py
             }
 
-            export -f bootstrap-venv pfactory-minimal-venv pfactory-test \
+            export -f bootstrap-venv ladybug-install pfactory-test \
               verify-fork techdocs-venv techdocs-build techdocs-serve \
               catalog-validate
 
@@ -187,7 +188,7 @@
             echo "    uv      : $(uv --version 2>&1 | head -1)"
             echo "    docker  : $(docker --version 2>/dev/null || echo 'daemon not running')"
             echo "  ───────────────────────────────────────────────────"
-            echo "  shell fns:  bootstrap-venv  pfactory-minimal-venv"
+            echo "  shell fns:  bootstrap-venv  ladybug-install"
             echo "              pfactory-test   verify-fork"
             echo "  techdocs :  techdocs-build  techdocs-serve"
             echo "              catalog-validate"

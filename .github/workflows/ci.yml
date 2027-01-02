@@ -34,7 +34,7 @@ env:
   # (issue #302). Bump this deliberately AND re-vendor
   # apps/backend/plan/emit/contracts/task-contract.schema.json in the same PR.
   # Same convention as factory-github-drift.yml.
-  HUB_SHA: "e7c5ed85187704bbbc6a047a0f04e38539d8daa2"
+  HUB_SHA: "af34d64d61bcc5ef769401fa38b90001c47622e9"
 
 jobs:
   backend-lint-test:
@@ -67,14 +67,16 @@ jobs:
         working-directory: apps/backend
         run: |
           uv venv
-          uv pip install -r requirements.txt
-          uv pip install -r ../web-server/requirements.txt
-          uv pip install -r ../../tests/requirements-test.txt
+          uv pip install --require-hashes -r ../../requirements.lock
+          uv pip install -r ../../tests/requirements-test.txt -c ../../requirements.lock
           uv pip install "ruff==${RUFF_VERSION}" "mypy==${MYPY_VERSION}"
           # Stubs for the mypy half of the ratchet: without them mypy reports
           # import-untyped and then treats those libraries as Any, so the strict
           # bar stops applying at the boundary (PFactory#468).
           uv pip install -r requirements-typestubs.txt
+
+      - name: requirements.lock matches the requirements
+        run: scripts/lock-python.sh --check
 
       - name: Lint ratchet (diff-scoped ruff + mypy, blocks net-new violations)
         # The shared strict select set (root ruff.toml -> standards/ruff.toml) has
@@ -244,9 +246,8 @@ jobs:
         working-directory: apps/backend
         run: |
           uv venv
-          uv pip install -r requirements.txt
-          uv pip install -r ../web-server/requirements.txt
-          uv pip install -r ../../tests/requirements-test.txt
+          uv pip install --require-hashes -r ../../requirements.lock
+          uv pip install -r ../../tests/requirements-test.txt -c ../../requirements.lock
 
       - name: Pytest postgres acceptance (PG ${{ matrix.pg }})
         env:
@@ -329,9 +330,8 @@ jobs:
         working-directory: apps/backend
         run: |
           uv venv
-          uv pip install -r requirements.txt
-          uv pip install -r ../web-server/requirements.txt
-          uv pip install -r ../../tests/requirements-test.txt
+          uv pip install --require-hashes -r ../../requirements.lock
+          uv pip install -r ../../tests/requirements-test.txt -c ../../requirements.lock
 
       - name: Pytest secrets acceptance
         env:
@@ -386,9 +386,8 @@ jobs:
         working-directory: apps/backend
         run: |
           uv venv
-          uv pip install -r requirements.txt
-          uv pip install -r ../web-server/requirements.txt
-          uv pip install -r ../../tests/requirements-test.txt
+          uv pip install --require-hashes -r ../../requirements.lock
+          uv pip install -r ../../tests/requirements-test.txt -c ../../requirements.lock
 
       - name: Pytest oidc acceptance
         env:
@@ -480,9 +479,8 @@ jobs:
         working-directory: apps/backend
         run: |
           uv venv
-          uv pip install -r requirements.txt
-          uv pip install -r ../web-server/requirements.txt
-          uv pip install -r ../../tests/requirements-test.txt
+          uv pip install --require-hashes -r ../../requirements.lock
+          uv pip install -r ../../tests/requirements-test.txt -c ../../requirements.lock
 
       - name: Pytest audit acceptance
         env:
@@ -510,9 +508,8 @@ jobs:
         working-directory: apps/backend
         run: |
           uv venv
-          uv pip install -r requirements.txt
-          uv pip install -r ../web-server/requirements.txt
-          uv pip install -r ../../tests/requirements-test.txt
+          uv pip install --require-hashes -r ../../requirements.lock
+          uv pip install -r ../../tests/requirements-test.txt -c ../../requirements.lock
 
       - name: Pytest obs acceptance
         env:
@@ -566,9 +563,8 @@ jobs:
         working-directory: apps/backend
         run: |
           uv venv
-          uv pip install -r requirements.txt
-          uv pip install -r ../web-server/requirements.txt
-          uv pip install -r ../../tests/requirements-test.txt
+          uv pip install --require-hashes -r ../../requirements.lock
+          uv pip install -r ../../tests/requirements-test.txt -c ../../requirements.lock
 
       - name: Pytest rmux acceptance (unit + integration round-trip)
         env:
@@ -751,9 +747,8 @@ jobs:
         working-directory: apps/backend
         run: |
           uv venv
-          uv pip install -r requirements.txt
-          uv pip install -r ../web-server/requirements.txt
-          uv pip install -r ../../tests/requirements-test.txt
+          uv pip install --require-hashes -r ../../requirements.lock
+          uv pip install -r ../../tests/requirements-test.txt -c ../../requirements.lock
 
       - name: Docker version
         run: docker version
