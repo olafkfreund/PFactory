@@ -83,6 +83,12 @@ _DECLARED = re.compile(
     rf"|(?:written|built|implemented|developed)\s+in\s+{_NAME}\b)"
 )
 
+# Said before a name, in the same sentence: it is not the one to build with, or not exactly.
+_NOT_THIS = re.compile(
+    r"\b(?:not|never|no|without|replac\w+|port(?:s|ing|ed)?|migrat\w+|from|drop\w*|instead|legacy"
+    r"|old|minimum|least)\b(?:[^.\n]|\.(?=\S)|\n(?![\s*#-]))*$",
+    re.I,
+)
 # The versions of the pinned nixpkgs, the default first. Keep in sync with
 # _COMMITTED_TOOLS in Factory's scripts/nix_provisioner.py.
 _TOOL_VERSIONS = {
@@ -93,10 +99,10 @@ _TOOL_VERSIONS = {
 # "Python 3.12", "Node.js >= 22", "Go 1.25 or later"; "go" is a verb, so its case matters.
 # The last group is the rest of a list or range: "3.12 and 3.13", ">=3.11,<3.13".
 _VERSION = re.compile(
-    r"\b((?i:python|node(?:\.?js)?|golang)|Go)\s*(>=|≥)?\s*(?:version\s+|v)?"
-    r"(\d+(?:\.\d+){0,2})(?!\w|\.\d)"
+    r"\b((?i:python|node(?:\.?js)?|golang)|Go)\s*(>=|\u2265)?\s*(?:version\s+|v)?"
+    r"(\d+(?:\.\d+){0,2})(?!\w|\.\d|-\w)"
     r"(\+|,?\s+(?:or|and)\s+(?:later|newer|above|higher|up)\b)?"
-    r"(\s*(?:,|/|-|–|and|or|to)\s*(?:[<>=!~]+\s*\d|\d+\.\d|\d+\s*(?:[,.;)]|$)))?"
+    r"(\s*(?:,|/|-|\u2013|and|or|to)\s*(?:[<>=!~]+\s*\d|\d+\.\d|\d+\s*(?:LTS|[,.;)]|$)))?"
 )
 
 
@@ -129,6 +135,26 @@ def _numbers(version: str) -> tuple[int, ...]:
     return tuple(map(int, version.split(".")))
 
 
+def _named_versions(text: str, tool: str) -> tuple[set[str], set[str]]:
+    """The exact and the minimum versions ``text`` names; none when one is not plain."""
+    parts = len(_numbers(_TOOL_VERSIONS[tool][0]))
+    major = _numbers(_TOOL_VERSIONS[tool][0])[0]
+    exact: set[str] = set()
+    least: set[str] = set()
+    for match in _VERSION.finditer(text):
+        name, at_least, version, or_later, more = match.groups()
+        named = "node" if name.lower().startswith("node") else name.lower().removesuffix("lang")
+        if named != tool:
+            continue
+        if more or _NOT_THIS.search(text, 0, match.start()):
+            return set(), set()
+        # "Python 3" says nothing new, "Python 2" does.
+        if len(_numbers(version)) >= parts or _numbers(version)[0] != major:
+            minor = ".".join(version.split(".")[:parts])
+            (least if at_least or or_later else exact).add(minor)
+    return exact, least
+
+
 def brief_version(plan: NormalizedPlan) -> BriefVersion | None:
     """The one version the brief names for the app's language, or None."""
     language = deliverable_language(plan) or ""
@@ -136,34 +162,19 @@ def brief_version(plan: NormalizedPlan) -> BriefVersion | None:
     if tool not in _TOOL_VERSIONS:
         return None
     default, *_ = have = _TOOL_VERSIONS[tool]
-    parts = len(_numbers(default))
-    exact: set[str] = set()
-    least: set[str] = set()
-    for name, at_least, version, or_later, more in _VERSION.findall(plan_words(plan)):
-        named = "node" if name.lower().startswith("node") else name.lower().removesuffix("lang")
-        if named != tool:
-            continue
-        if more:
-            return None
-        minor = ".".join(version.split(".")[:parts])
-        # "Python 3" says nothing new, "Python 2" does.
-        if len(_numbers(version)) >= parts or _numbers(version)[0] != _numbers(default)[0]:
-            (least if at_least or or_later else exact).add(minor)
-    if len(exact) > 1 or not exact | least:
-        return None
-    highest = max(least, key=_numbers, default="0")
-    asked = min(exact or {highest})
-    if _numbers(asked) < _numbers(highest):
+    exact, least = _named_versions(plan_words(plan), tool)
+    floor = max(least, key=_numbers, default="0")
+    asked = min(exact or {floor})
+    if len(exact) > 1 or not exact | least or _numbers(asked) < _numbers(floor):
         return None
     if exact and asked in have:
         return BriefVersion(tool, asked, asked)
-    if not exact or tool == "go":  # a Go version is a minimum by Go's own rule
-        enough = [v for v in have if _numbers(v) >= _numbers(asked)]
-        if default in enough:
-            return BriefVersion(tool, asked, None)
-        if enough:
-            return BriefVersion(tool, asked, min(enough, key=_numbers))
-    return BriefVersion(tool, asked, None, available=False)
+    # A Go version is a minimum by Go's own rule.
+    enough = [v for v in have if _numbers(v) >= _numbers(asked)]
+    if (exact and tool != "go") or not enough:
+        return BriefVersion(tool, asked, None, available=False)
+    use = None if default in enough else min(enough, key=_numbers)
+    return BriefVersion(tool, asked, use)
 
 
 def unit_only_profile(language: str | None, plan: NormalizedPlan) -> dict[str, Any] | None:
@@ -201,8 +212,9 @@ def test_commands(plan: NormalizedPlan) -> tuple[str | None, tuple[str, ...]]:
 
 
 def _declared_language(text: str) -> str | None:
-    match = _DECLARED.search(text)
-    return _DELIVERABLE_NAMES[(match[1] or match[2]).lower()] if match else None
+    found = list(_DECLARED.finditer(text))
+    meant = [m for m in found if not _NOT_THIS.search(text, 0, m.start())] or found[-1:]
+    return _DELIVERABLE_NAMES[(meant[0][1] or meant[0][2]).lower()] if meant else None
 
 
 def _brief_language(plan: NormalizedPlan) -> str | None:

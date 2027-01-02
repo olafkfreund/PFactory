@@ -160,6 +160,12 @@ def test_a_new_app_gets_a_committed_environment(brief):
         ("Python >=3.11,<3.13, tested with pytest.", None),
         ("Replace Python 3.11 with Python >=3.14, tested with pytest.", None),
         ("A Python 3.14rc1 tool, tested with pytest.", None),
+        ("TypeScript on Node.js 24.0.0-rc.1, tested with vitest.", None),
+        ("TypeScript on Node 24 or 22 LTS, tested with vitest.", None),
+        ("A Python tool, tested with pytest. Do not use Python 3.11.", None),
+        ("A Python tool, tested with pytest. The minimum is Python 3.11.", None),
+        ("It does not need a page. Python 3.12, tested with pytest.", {"python": "3.12"}),
+        ("- There is no page\n- Python 3.12, tested with pytest", {"python": "3.12"}),
         ("A Python tool that ports Python 3.11 to Python 3.12, tested with pytest.", None),
         ("A Python tool that starts Node 24, tested with pytest.", None),
         ("A command-line tool written in Go. Ready to go 1.25 times faster.", None),
@@ -167,6 +173,12 @@ def test_a_new_app_gets_a_committed_environment(brief):
 )
 def test_the_version_in_a_brief_reaches_a_new_app(brief, toolchain):
     assert _environment(brief).get("toolchain") == toolchain
+
+
+def test_a_replaced_tool_does_not_give_the_language():
+    environment = _environment("Replace the Python 3.12 CLI with a Rust CLI.")
+    assert environment["language"] == "rust"
+    assert "toolchain" not in environment
 
 
 @pytest.mark.parametrize(
