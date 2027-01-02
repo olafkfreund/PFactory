@@ -294,6 +294,28 @@ def test_a_plan_approved_and_re_run_between_the_two_reads_is_left_alone(svc, sto
     assert later[0].end() is None  # the re-run kept its grant
 
 
+def test_an_unreadable_status_ends_no_run(svc, store, sessions, monkeypatch):
+    sid = _processed(svc)
+    stopping = PlanService(persist=False, job_store=store, session_store=sessions)
+    stopping.get(sid)  # this replica holds the plan as processed
+    _approve(svc, sid)
+    run = _Run(svc, sid)
+    grant = store.get(sid)["admission"]
+    real = sessions.get
+
+    def fail_once(_session_id):
+        monkeypatch.setattr(sessions, "get", real)
+        raise RuntimeError("store down")
+
+    monkeypatch.setattr(sessions, "get", fail_once)
+
+    with pytest.raises(EmitInProgressError, match="cannot confirm"):
+        _stop(stopping, sid)
+
+    assert store.get(sid)["admission"] == grant
+    assert run.end() is None
+
+
 def test_stopping_twice_changes_nothing(svc):
     sid = _new(svc)
     run = _Run(svc, sid)
@@ -330,7 +352,10 @@ def test_without_both_stores_a_stop_during_a_run_is_refused(store, monkeypatch, 
     assert _stop(svc, sid).status == "discarded"  # once idle, today's discard
 
 
-def test_the_disk_copy_of_a_stopped_plan_stays_discarded(store, sessions, monkeypatch, tmp_path):
+@pytest.mark.parametrize("delete", [False, True], ids=["kept", "deleted"])
+def test_a_late_save_leaves_the_disk_copy_as_the_stop_left_it(
+    store, sessions, monkeypatch, tmp_path, delete
+):
     monkeypatch.delenv("DATABASE_URL", raising=False)
     svc = PlanService(persist=True, store_dir=tmp_path, job_store=store, session_store=sessions)
     sid = _new(svc)
@@ -351,11 +376,16 @@ def test_the_disk_copy_of_a_stopped_plan_stays_discarded(store, sessions, monkey
     assert saved.wait(20)
 
     _stop(svc, sid)
+    if delete:
+        svc.delete_session(sid, actor="olaf")
     go_on.set()
     run.join(20)
 
-    on_disk = json.loads((tmp_path / f"{sid}.json").read_text())
-    assert on_disk["status"] == "discarded"
+    copy = tmp_path / f"{sid}.json"
+    if delete:
+        assert not copy.exists()
+    else:
+        assert json.loads(copy.read_text())["status"] == "discarded"
 
 
 def test_a_deleted_plans_id_can_be_persisted_again(monkeypatch, tmp_path):

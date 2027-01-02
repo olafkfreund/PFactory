@@ -1226,7 +1226,10 @@ class PlanService:
         # writing the same/neighbouring session files must not interleave. The
         # lock is held only for this one session's atomic temp-write + rename.
         with self._store_lock:
-            # A run that lost its grant may get here after the stop (#584).
+            # A run that lost its grant may get here after the stop (#584),
+            # or after a delete, which must not bring the file back.
+            if session.session_id not in self._sessions:
+                return
             version, status = session._store_version or 0, session.status
             written = self._on_disk.get(session.session_id)
             if written and (
@@ -3370,7 +3373,14 @@ class PlanService:
         # The grant first, the session second: an approval between the two shows in
         # the session, and a run started after it has another stamp (#584).
         stamp = self._run_stamp(session_id) if stop_run else None
-        session = self.get(session_id)
+        if stamp:
+            # Ending a run needs the stored status; a cached copy may be behind.
+            read = self._load_from_store(session_id)
+            if read is None:
+                raise self._unconfirmed_run(session_id, PlanServiceError("no stored status"))
+            session = read
+        else:
+            session = self.get(session_id)
         if stop_run:
             _refuse_accepted(session)
         if session.status == "discarded":
