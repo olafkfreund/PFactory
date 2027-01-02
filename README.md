@@ -150,13 +150,12 @@ ids) and reaches real infrastructure, so the trust boundaries are hardened:
 
 ```bash
 nix develop                 # one-command dev environment
-pfactory-minimal-venv       # apps/backend/.venv with pytest+pytest-asyncio
+bootstrap-venv              # apps/backend/.venv with the locked packages
 pfactory-test               # the non-SDK backend suite
-bootstrap-venv              # full backend SDK install (graphiti, claude-agent-sdk, …)
 ```
 
 The dev shell brings in Python 3.15, Node 26 (the versions of the image), uv, git, gh, just, ripgrep, jq and
-docker-client, plus `bootstrap-venv`, `ladybug-install` (the graph memory's database), `pfactory-minimal-venv`, `pfactory-test`,
+docker-client, plus `bootstrap-venv`, `ladybug-install` (the graph memory's database), `pfactory-test`,
 `verify-fork`. For `direnv`: `nix profile install nixpkgs#nix-direnv && direnv allow`.
 
 > **Non-Nix npm users:** the nix devShell sets `NODE_ENV=production`, so

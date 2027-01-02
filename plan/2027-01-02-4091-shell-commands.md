@@ -45,3 +45,7 @@ Revert the commit.
 ## Deviations
 
 ## Evidence
+
+- 1 red: `pytest tests/test_requirements_lock.py` → 1 failed, 4 passed
+- 1: `pytest tests/test_requirements_lock.py` → 5 passed
+- O1: `bootstrap-venv`, then `pfactory-test` in a fresh copy → 203 passed
