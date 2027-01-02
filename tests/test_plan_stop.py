@@ -12,6 +12,7 @@ import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
@@ -35,8 +36,10 @@ from tests.test_plan_row_writes_during_run import (  # noqa: F401 - fixtures
 )
 
 from server import tenancy
-from server.jobstore import PlanSessionStore
+from server.jobstore import JobStateStore, PlanSessionStore, SlotDenied
 from server.routes import plan_pipeline as pp
+from server.routes import project_authz
+from server.services import project_paths
 
 
 @pytest.fixture
@@ -194,13 +197,43 @@ def test_the_run_is_replaced_between_the_read_and_the_take_over(svc, store, monk
     assert svc.get(sid).status == "processed"
 
 
-def test_a_queued_run_never_starts(svc, store):
+def test_a_run_waiting_for_a_slot_never_starts(url, sessions, monkeypatch):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    one_slot = JobStateStore(database_url=url, max_concurrent=1)
+    svc = PlanService(persist=False, job_store=one_slot, session_store=sessions)
     sid = _new(svc)
-    _stop(svc, sid)
-    with pytest.raises(SessionFinalError):
-        asyncio.run(svc.process_async(sid, external_runner=lambda _p, _e: []))
+    one_slot.mirror_unless_running("other", service_status="ingested")
+    other = one_slot.try_start("other")["admission"]["started_at"]
+    waiting, calls, raised = threading.Event(), [], []
+    real = one_slot.try_start
+
+    def asked(job_id, **kwargs):
+        try:
+            return real(job_id, **kwargs)
+        except SlotDenied:
+            waiting.set()
+            raise
+
+    monkeypatch.setattr(one_slot, "try_start", asked)
+
+    def go() -> None:
+        try:
+            asyncio.run(svc.process_async(sid, external_runner=lambda *_a: calls.append(1) or []))
+        except SessionFinalError as exc:
+            raised.append(exc)
+
+    run = threading.Thread(target=go)
+    run.start()
+    assert waiting.wait(20)
+
+    assert _stop(svc, sid).status == "discarded"
+    one_slot.mirror_unless_running("other", service_status="processed", holder=other)
+    run.join(20)
+
+    assert raised and not calls
     assert svc.get(sid).status == "discarded"
-    assert store.in_flight_count() == 0
+    assert one_slot.in_flight_count() == 0
+    one_slot.close()
 
 
 @pytest.mark.parametrize("status", ["approved", "emitted"])
@@ -231,6 +264,34 @@ def test_an_approval_that_lands_before_the_hold_is_kept(svc, monkeypatch):
     with pytest.raises(StatusMismatchError):
         _stop(svc, sid)
     assert svc.get(sid).status == "approved"
+
+
+def test_a_plan_approved_and_re_run_between_the_two_reads_is_left_alone(svc, store, monkeypatch):
+    sid = _new(svc)
+    run = _Run(svc, sid)
+    later: list[_Run] = []
+    done = threading.Event()
+
+    def after_the_first_read(real):
+        def read(*args):
+            got = real(*args)
+            if not done.is_set():
+                done.set()
+                assert run.end() is None
+                _approve(svc, sid)
+                later.append(_Run(svc, sid))
+            return got
+
+        return read
+
+    # Whichever the stop reads first, the job row or the session.
+    monkeypatch.setattr(store, "get", after_the_first_read(store.get))
+    monkeypatch.setattr(svc, "get", after_the_first_read(svc.get))
+
+    with pytest.raises(StatusMismatchError):
+        _stop(svc, sid)
+
+    assert later[0].end() is None  # the re-run kept its grant
 
 
 def test_stopping_twice_changes_nothing(svc):
@@ -297,6 +358,40 @@ def test_the_disk_copy_of_a_stopped_plan_stays_discarded(store, sessions, monkey
     assert on_disk["status"] == "discarded"
 
 
+def test_a_deleted_plans_id_can_be_persisted_again(monkeypatch, tmp_path):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
+    def boot() -> PlanService:
+        return PlanService(persist=True, store_dir=tmp_path)
+
+    first = boot()
+    gone, sid = _new(first), _new(first)
+    first.discard(gone, actor="olaf", reason="probe")
+    first.delete_session(gone, actor="olaf")
+
+    again = boot()  # one file left, so its next id is the one just freed by this delete
+    again.discard(sid, actor="olaf", reason="probe")
+    again.delete_session(sid, actor="olaf")
+    assert _new(again) == sid
+
+    assert boot().get(sid).status == "ingested"
+
+
+def test_the_database_wins_over_a_stale_disk_copy(sessions, monkeypatch, tmp_path):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    first = PlanService(persist=True, store_dir=tmp_path, session_store=sessions)
+    sid = _new(first)
+    stale = (tmp_path / f"{sid}.json").read_text()
+    first.discard(sid, actor="olaf", reason="probe")
+    (tmp_path / f"{sid}.json").write_text(stale)  # another writer got there last
+
+    rebooted = PlanService(persist=True, store_dir=tmp_path, session_store=sessions)
+
+    assert rebooted.get(sid).status == "discarded"
+    listed, _complete = rebooted._list_sessions()
+    assert [s.status for s in listed if s.session_id == sid] == ["discarded"]
+
+
 # ── the route ────────────────────────────────────────────────────────────────
 
 
@@ -306,6 +401,38 @@ def test_the_route_stops_a_running_plan(svc, monkeypatch):
 
     assert _route_discard(monkeypatch, svc, sid, stop_run=True)["status"] == "discarded"
     run.end()
+
+
+def test_a_caller_outside_the_project_cannot_stop_its_plan(svc, store, monkeypatch):
+    sid = _new(svc)
+    session = svc.get(sid)
+    session.project_id = "p1"
+    svc._save(session)
+    run = _Run(svc, sid)
+    grant = store.get(sid)["admission"]
+    denied: list[str] = []
+
+    async def audit(*_args, **_kw):
+        denied.append("project")
+
+    monkeypatch.setattr(pp, "SERVICE", svc)
+    monkeypatch.setattr(project_paths, "load_projects", lambda: {"p1": {"org_id": "o1"}})
+    monkeypatch.setattr(project_authz, "_auth_disabled", lambda: False)
+    monkeypatch.setattr(project_authz, "_audit_denial", audit)
+    no_membership = SimpleNamespace(scalar_one_or_none=lambda: None)
+    db = SimpleNamespace(
+        execute=AsyncMock(return_value=no_membership), rollback=AsyncMock(), close=AsyncMock()
+    )
+    request = SimpleNamespace(headers={}, state=SimpleNamespace(user={"id": "outsider"}))
+    body = pp.DiscardBody(actor="cfactory", reason="stopped", stop_run=True)
+
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(pp.discard(sid, body, request, db))
+
+    assert caught.value.status_code == 404
+    assert denied == ["project"]
+    assert store.get(sid)["admission"] == grant
+    assert run.end() is None
 
 
 def test_the_route_refuses_both_preconditions(svc, monkeypatch):

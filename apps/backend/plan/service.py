@@ -2093,6 +2093,7 @@ class PlanService:
             # Creates a missing row; refused while a run holds it. A status left
             # over from a crashed run is not one a holderless write may carry.
             status = "ingested" if session.status in _TRANSIENT else session.status
+            grant: dict[str, Any] | None
             if taken:
                 grant = {"granted": True, "admission": {"started_at": taken}}
             else:
@@ -3333,22 +3334,30 @@ class PlanService:
         with held:
             return self._discard(session_id, actor, reason, expected_status, stop_run)
 
-    def _take_over_run(self, session_id: str) -> str | None:
-        """The grant taken from the run that holds the row, or None when none was taken."""
+    def _run_stamp(self, session_id: str) -> str | None:
+        """The stamp of the grant a run holds the row with, when a stop can end it."""
         if self._job_store is None or self._session_store is None:
             return None  # neither the slot nor the other replicas can be fenced
-        store = cast(Any, self._job_store)
         try:
-            row = store.get(session_id) or {}
-            started = (row.get("admission") or {}).get("started_at")
-            if row.get("lifecycle_state") != "running" or not started:
-                return None
-            return cast("str | None", store.take_over_run(session_id, started))
+            row = cast(Any, self._job_store).get(session_id) or {}
         except Exception as exc:  # noqa: BLE001 - fail closed
-            logger.warning("could not take over the run of %s: %s", session_id, exc)
-            raise EmitInProgressError(
-                f"cannot confirm session {session_id!r} is not running; retry"
-            ) from None
+            raise self._unconfirmed_run(session_id, exc) from None
+        if row.get("lifecycle_state") != "running":
+            return None
+        return cast("str | None", (row.get("admission") or {}).get("started_at"))
+
+    def _take_over_run(self, session_id: str, stamp: str) -> str | None:
+        """The grant taken from the run stamped ``stamp``, or None when none was taken."""
+        try:
+            taken: str | None = cast(Any, self._job_store).take_over_run(session_id, stamp)
+            return taken
+        except Exception as exc:  # noqa: BLE001 - fail closed
+            raise self._unconfirmed_run(session_id, exc) from None
+
+    @staticmethod
+    def _unconfirmed_run(session_id: str, exc: Exception) -> EmitInProgressError:
+        logger.warning("could not take over the run of %s: %s", session_id, exc)
+        return EmitInProgressError(f"cannot confirm session {session_id!r} is not running; retry")
 
     def _discard(
         self,
@@ -3358,6 +3367,9 @@ class PlanService:
         expected_status: str | None,
         stop_run: bool,
     ) -> PlanSession:
+        # The grant first, the session second: an approval between the two shows in
+        # the session, and a run started after it has another stamp (#584).
+        stamp = self._run_stamp(session_id) if stop_run else None
         session = self.get(session_id)
         if stop_run:
             _refuse_accepted(session)
@@ -3365,7 +3377,7 @@ class PlanService:
             # A re-run may hold a discarded plan.
             self._refuse_while_running(session_id, fail_closed=True)
             return session
-        taken = self._take_over_run(session_id) if stop_run else None
+        taken = self._take_over_run(session_id, stamp) if stamp else None
         if stop_run and not taken and session.status in _TRANSIENT:
             # A run this process shows but cannot end would write over the discard.
             raise EmitInProgressError(f"session {session_id!r} is being processed; retry")
@@ -3503,6 +3515,7 @@ class PlanService:
             raise PlanInputError(f"unknown session '{session_id}'")
         with self._store_lock:
             self._sessions.pop(session_id, None)
+            self._on_disk.pop(session_id, None)  # the id may be used again (#584)
             # The JSON mirror too, or the delete does not survive a restart:
             # _load_all() re-reads the file at boot and _import_sessions_into_store()
             # re-INSERTs it (a deleted id is not "already stored"), so the row and
