@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Bug Fixes
+
+- An agent no longer loses the result of a command it started in the background. PFactory closes a session when its turn ends,
+  so sessions now run their commands in the foreground. (#1386)
+
 ## 0.12.1 - 2027-01-02
 
 ### Bug Fixes
