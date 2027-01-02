@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Bug Fixes
+
+- A new app is built, tested and delivered with the Python, Node or Go version that its brief names; "Python 3.12" used
+  to give 3.13. A version that cannot be provided is shown in the plan review. (#1382)
+
 ## 0.12.0 - 2027-01-02
 
 ### Features

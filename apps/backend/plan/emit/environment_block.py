@@ -32,6 +32,7 @@ from plan.emit.language_profile import (
     JAVA_GRADLE,
     NODE_LANGUAGES,
     UNIT_ONLY_LANGUAGES,
+    brief_version,
     deliverable_language,
 )
 from plan.models import NormalizedPlan
@@ -306,6 +307,16 @@ _STARTER_FILE = re.compile(
 )
 
 
+def is_empty_repository(plan: NormalizedPlan) -> bool:
+    """Whether the plan is for a new app in a repository that was read and is empty."""
+    layout = plan.repo_map.layout if plan.repo_map and plan.repo_map.available else {}
+    return (
+        plan.change_mode == "greenfield"
+        and layout.get("dirs") == []
+        and all(_STARTER_FILE.fullmatch(name) for name in layout.get("files", ["?"]))
+    )
+
+
 def attach_committed_environment(contract: dict[str, Any], plan: NormalizedPlan) -> None:
     """Ask for the environment in the app's own repository (Factory#4091).
 
@@ -314,19 +325,13 @@ def attach_committed_environment(contract: dict[str, Any], plan: NormalizedPlan)
     comes from the plan: without one, the manifest falls back to Python.
     """
     env = contract.get("environment")
-    repo_map = plan.repo_map
-    if env is None or repo_map is None or not repo_map.available:
+    if env is None or not is_empty_repository(plan):
         return
-    layout, language = repo_map.layout, deliverable_language(plan) or ""
+    language = deliverable_language(plan) or ""
     own_tools = _LOCKED_LANGUAGES.get(language)
     same = env["language"] == language or {env["language"], language} <= set(NODE_LANGUAGES)
     other_tools = _PACKAGE_MANAGERS & set(contract.get("required_commands") or [])
-    if (
-        plan.change_mode == "greenfield"
-        and layout.get("dirs") == []
-        and all(_STARTER_FILE.fullmatch(name) for name in layout.get("files", ["?"]))
-        and own_tools is not None
-        and same
-        and other_tools <= own_tools
-    ):
+    if same and (version := brief_version(plan)) and version.use:
+        env.setdefault("toolchain", {}).setdefault(version.tool, version.use)
+    if own_tools is not None and same and other_tools <= own_tools:
         env["provisioning"]["committed"] = True
