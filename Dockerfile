@@ -256,11 +256,13 @@ RUN python3 -m venv /home/projects/MagesticAI/.venv
 # anyway). test_pip_absent_from_final_image pins the absence so a future base
 # image cannot silently reintroduce a vulnerable pip.
 # real_ladybug has no cp315 wheel: docker/base.Dockerfile builds one into
-# /opt/wheels, and --only-binary keeps the compile out of this image (Factory#4000).
-RUN /home/projects/MagesticAI/.venv/bin/pip install --no-cache-dir \
-        --find-links /opt/wheels --only-binary real-ladybug \
-        -r /home/projects/MagesticAI/apps/web-server/requirements.txt \
-        -r /home/projects/MagesticAI/apps/backend/requirements.txt \
+# /opt/wheels (Factory#4000). Everything else comes from the lock, so a commit always
+# gives the same packages, and ready-made, because building one would fetch unlocked
+# build tools (Factory#4091).
+RUN /home/projects/MagesticAI/.venv/bin/pip install --no-cache-dir --only-binary=:all: \
+        --require-hashes -r /home/projects/MagesticAI/requirements.lock \
+ && /home/projects/MagesticAI/.venv/bin/pip install --no-cache-dir --no-index --no-deps \
+        /opt/wheels/real_ladybug-*.whl \
  && /home/projects/MagesticAI/.venv/bin/pip uninstall -y pip
 
 # Git identity for in-container worktree operations

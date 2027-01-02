@@ -155,8 +155,8 @@ pfactory-test               # the non-SDK backend suite
 bootstrap-venv              # full backend SDK install (graphiti, claude-agent-sdk, …)
 ```
 
-The dev shell brings in Python 3.13, Node 22, uv, git, gh, just, ripgrep, jq and
-docker-client, plus `bootstrap-venv`, `pfactory-minimal-venv`, `pfactory-test`,
+The dev shell brings in Python 3.15, Node 26 (the versions of the image), uv, git, gh, just, ripgrep, jq and
+docker-client, plus `bootstrap-venv`, `ladybug-install` (the graph memory's database), `pfactory-minimal-venv`, `pfactory-test`,
 `verify-fork`. For `direnv`: `nix profile install nixpkgs#nix-direnv && direnv allow`.
 
 > **Non-Nix npm users:** the nix devShell sets `NODE_ENV=production`, so
