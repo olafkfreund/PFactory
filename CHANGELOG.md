@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Features
+
+- `POST /api/plan/sessions/{id}/discard` takes `stop_run` to stop a plan while it is being planned; nothing the stopped
+  run writes afterwards is kept (CFactory #584).
+
+### Bug Fixes
+
+- CI tests the service on Python 3.15, the version the image ships; one job stays on 3.12 (Factory#4000).
+
+## 0.11.5 - 2027-01-02
+
 ### Bug Fixes
 
 - UI: the Settings header shows the project name, not the pod path; small badges use the caption size; toggles have names. (olafkfreund/Factory#3873)

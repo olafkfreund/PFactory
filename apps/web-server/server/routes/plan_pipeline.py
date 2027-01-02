@@ -153,6 +153,15 @@ class DiscardBody(_StrictBody):
     reason: str
     # Set: discard only a session still in this status, else 409 (#1271).
     expected_status: KnownStatus | None = None
+    # Also end the planning run that holds the session (CFactory #584).
+    stop_run: bool = False
+
+    @model_validator(mode="after")
+    def _one_precondition(self) -> DiscardBody:
+        # A 409 means nothing changed; a status read during a run cannot promise that.
+        if self.stop_run and self.expected_status is not None:
+            raise ValueError("send stop_run or expected_status, not both")
+        return self
 
 
 class DeleteBody(_StrictBody):
@@ -1009,6 +1018,7 @@ async def discard(
                 actor=body.actor,
                 reason=body.reason,
                 expected_status=body.expected_status,
+                stop_run=body.stop_run,
             )
         )
     except StatusMismatchError as exc:
