@@ -274,6 +274,25 @@ def derive_environment(contract: dict) -> dict | None:
     return env
 
 
+# The languages whose packages AIFactory can lock and TFactory can install from the lock.
+_LOCKED_LANGUAGES = ("python", "javascript", "typescript", "go", "rust")
+
+
+def _starts_empty(contract: dict) -> bool:
+    """True for a new app whose environment can go into its repository (Factory#4091).
+
+    ``greenfield`` alone is not enough: it is also the answer for a repository that could
+    not be read. A flake that is already there belongs to its owner.
+    """
+    baseline = contract.get("baseline") or {}
+    return (
+        contract.get("change_mode") == "greenfield"
+        and baseline.get("available") is True
+        and "flake.nix" not in ((baseline.get("layout") or {}).get("files") or [])
+        and not {"mvn", "gradle"} & set(contract.get("required_commands") or [])
+    )
+
+
 def attach_environment(contract: dict, *, enabled: bool = True) -> dict:
     """Set ``contract['environment']`` from the tfactory block (RFC-0005).
 
@@ -284,5 +303,7 @@ def attach_environment(contract: dict, *, enabled: bool = True) -> dict:
         return contract
     env = derive_environment(contract)
     if env is not None:
+        if env["language"] in _LOCKED_LANGUAGES and _starts_empty(contract):
+            env["provisioning"]["committed"] = True
         contract["environment"] = env
     return contract

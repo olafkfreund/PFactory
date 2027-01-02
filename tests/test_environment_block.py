@@ -8,6 +8,9 @@ import sys
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+from jsonschema import Draft202012Validator
+
 _BACKEND = Path(__file__).parent.parent / "apps" / "backend"
 if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
@@ -24,8 +27,6 @@ _SCHEMA = _BACKEND / "plan" / "emit" / "contracts" / "task-contract.schema.json"
 
 
 def _validate(contract: dict) -> list[str]:
-    from jsonschema import Draft202012Validator  # noqa: PLC0415
-
     schema = json.loads(_SCHEMA.read_text())
     return [e.message for e in Draft202012Validator(schema).iter_errors(contract)]
 
@@ -72,6 +73,62 @@ def test_node_unit():
     assert env["language"] == "typescript"
     assert env["verify_commands"] == ["npm test"]
     assert env["proof"]["verify"] == ["node --version"]
+
+
+def _new_app(language="python", **changes):
+    """A contract for an empty repository, as the emit path hands it over (Factory#4091)."""
+    framework = {"python": "pytest", "go": "go_test", "rust": "cargo"}.get(language, "vitest")
+    contract = {
+        "change_mode": "greenfield",
+        "baseline": {"available": True, "layout": {"files": [".gitignore", "README.md"]}},
+        "tfactory": {"language": language, "lanes": ["unit"], "frameworks": {"unit": framework}},
+    }
+    return {**contract, **changes}
+
+
+@pytest.mark.parametrize("language", ["python", "javascript", "typescript", "go", "rust"])
+def test_a_new_app_gets_a_committed_environment(language):
+    provisioning = attach_environment(_new_app(language))["environment"]["provisioning"]
+    assert provisioning == {
+        "method": "nix",
+        "ref": "flake.nix",
+        "generated": True,
+        "committed": True,
+    }
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"change_mode": "modify"},
+        {"change_mode": "migration"},
+        {"change_mode": None},
+        {"baseline": {"available": False, "error": "could not clone"}},
+        {"baseline": {}},
+        {"baseline": {"available": True, "layout": {"files": ["README.md", "flake.nix"]}}},
+        {"required_commands": ["npm", "mvn"]},
+    ],
+    ids=["modify", "migration", "unknown", "unreadable", "no-baseline", "own-flake", "java-too"],
+)
+def test_other_plans_keep_their_environment(changes):
+    provisioning = attach_environment(_new_app("typescript", **changes))["environment"][
+        "provisioning"
+    ]
+    assert provisioning == {"method": "nix", "ref": "flake.nix", "generated": True}
+
+
+def test_a_language_without_lock_support_is_not_committed():
+    assert "committed" not in attach_environment(_new_app("java"))["environment"]["provisioning"]
+    assert "committed" not in attach_environment(_new_app("kotlin"))["environment"]["provisioning"]
+
+
+def test_the_schema_allows_committed_only_with_nix():
+    environment = attach_environment(_new_app())["environment"]
+    schema = json.loads(_SCHEMA.read_text())
+    check = Draft202012Validator({"$defs": schema["$defs"], "$ref": "#/$defs/environment"})
+    assert list(check.iter_errors(environment)) == []
+    environment["provisioning"]["method"] = "image"
+    assert list(check.iter_errors(environment))
 
 
 def test_attached_block_is_schema_valid():

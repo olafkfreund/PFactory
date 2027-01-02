@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Features
+
+- A plan for a new app in Python, JavaScript, TypeScript, Go or Rust asks for a committed environment: `flake.nix`,
+  `flake.lock` and the language's lock file become part of the app's repository (olafkfreund/Factory#4091).
+
 ## 0.11.6 - 2027-01-02
 
 ### Features
