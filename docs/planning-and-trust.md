@@ -45,6 +45,10 @@ flowchart TD
     SIGN --> HO[Hand over to AIFactory]
 ```
 
+For a new app (one in Python, JavaScript, TypeScript, Go or Rust, in a repository with no more than a README, a licence
+and git files) the environment manifest sets `provisioning.committed`. AIFactory then commits `flake.nix`, `flake.lock` and the language's lock file, and
+TFactory tests with exactly those files. A repository that already has code or a `flake.nix` keeps its own environment.
+
 What is deterministic vs model-driven (stated plainly):
 
 - Acceptance-criteria extraction and the **one-child-per-criterion** decomposition are

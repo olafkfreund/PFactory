@@ -27,7 +27,7 @@ from plan.emit.compliance_block import attach_compliance
 from plan.emit.constitution import attach_constitution
 from plan.emit.contract_builder import build_task_contract
 from plan.emit.cost_router import apply_cost_routing
-from plan.emit.environment_block import attach_environment
+from plan.emit.environment_block import attach_committed_environment, attach_environment
 from plan.emit.execution_profile import attach_execution
 from plan.emit.handoff_sanitize import attach_constraints
 from plan.emit.house_standards import attach_house_standards
@@ -195,6 +195,7 @@ def assemble_contract(
     # AFTER attach_tfactory). Declares the per-task toolchain (nix provisioning)
     # so build (AIFactory) and verify (TFactory) cannot drift.
     attach_environment(contract)
+    attach_committed_environment(contract, plan)
     # RFC-0010: for a migration, record both languages + the equivalence lane the
     # differential verifier consumes (must run after environment + tfactory).
     attach_migration(contract, plan)
