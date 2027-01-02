@@ -56,12 +56,9 @@ def agent_service(tmp_path, monkeypatch):
     spec_dir = project / ".pfactory" / "specs" / "001-test"
     spec_dir.mkdir(parents=True)
 
-    from server.services import run_leases
     from server.services.agent_service import AgentService
 
     monkeypatch.setattr(AgentService, "backend_path", backend, raising=False)
-    # The record of a running task is in the home's database and outlives the test.
-    monkeypatch.setattr(run_leases, "acquire", AsyncMock(return_value=True))
     return AgentService(), project, "001-test", spec_dir
 
 
