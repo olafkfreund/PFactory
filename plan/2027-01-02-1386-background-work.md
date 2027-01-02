@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1386
 tiers:
   1: "light — two session options, with a test"
