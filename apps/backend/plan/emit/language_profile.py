@@ -134,7 +134,8 @@ def brief_version(plan: NormalizedPlan) -> BriefVersion | None:
         return None
     default, *_ = have = _TOOL_VERSIONS[tool]
     parts = len(_numbers(default))
-    exact, least = set(), set()
+    exact: set[str] = set()
+    least: set[str] = set()
     for name, at_least, version, or_later in _VERSION.findall(plan_words(plan)):
         named = "node" if name.startswith("Node") else name.lower().removesuffix("lang")
         if named == tool and len(_numbers(version)) >= parts:
