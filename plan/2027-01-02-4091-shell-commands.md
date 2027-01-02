@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: olafkfreund/Factory#4091
 tiers:
   1: "light, two commands of the developer shell, with a check by hand in the shell"
