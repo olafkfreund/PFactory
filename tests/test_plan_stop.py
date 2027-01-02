@@ -68,7 +68,7 @@ class _Run:
 
     def __init__(self, svc: PlanService, sid: str) -> None:
         self.entered, self.finish = threading.Event(), threading.Event()
-        self.raised: BaseException | None = None
+        self.raised: Exception | None = None
 
         def runner(_plan, _epic):
             self.entered.set()
@@ -78,14 +78,14 @@ class _Run:
         def go() -> None:
             try:
                 asyncio.run(svc.process_async(sid, external_runner=runner))
-            except BaseException as exc:  # noqa: BLE001 - asserted by the test
+            except Exception as exc:  # noqa: BLE001 - asserted by the test
                 self.raised = exc
 
         self.thread = threading.Thread(target=go)
         self.thread.start()
         assert self.entered.wait(20)
 
-    def end(self) -> BaseException | None:
+    def end(self) -> Exception | None:
         self.finish.set()
         self.thread.join(20)
         assert not self.thread.is_alive()
