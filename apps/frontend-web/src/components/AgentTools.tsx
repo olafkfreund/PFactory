@@ -402,10 +402,10 @@ function AgentCard({ id, config, modelLabel, thinkingLabel, overrides, mcpServer
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
             <h3 className="font-medium text-sm text-foreground">{config.label}</h3>
-            <span className="px-2 py-0.5 rounded text-[10px] font-medium bg-secondary text-secondary-foreground">
+            <span className="px-2 py-0.5 rounded text-xs font-medium bg-secondary text-secondary-foreground">
               {modelLabel}
             </span>
-            <span className="px-2 py-0.5 rounded text-[10px] font-medium bg-secondary text-secondary-foreground">
+            <span className="px-2 py-0.5 rounded text-xs font-medium bg-secondary text-secondary-foreground">
               {thinkingLabel}
             </span>
           </div>
@@ -459,7 +459,7 @@ function AgentCard({ id, config, modelLabel, thinkingLabel, overrides, mcpServer
                         <ServerIcon className="h-3.5 w-3.5 text-muted-foreground" />
                         <span className="font-medium">{serverInfo?.name || server}</span>
                         {isAdded && (
-                          <span className="text-[10px] px-1.5 py-0.5 bg-primary/10 text-primary rounded">
+                          <span className="text-xs px-1.5 py-0.5 bg-primary/10 text-primary rounded">
                             {t('mcp.added')}
                           </span>
                         )}
@@ -489,7 +489,7 @@ function AgentCard({ id, config, modelLabel, thinkingLabel, overrides, mcpServer
                         <Circle className="h-3.5 w-3.5 text-muted-foreground" />
                         <ServerIcon className="h-3.5 w-3.5 text-muted-foreground" />
                         <span className="font-medium">{serverInfo?.name || server}</span>
-                        <span className="text-[10px] text-muted-foreground no-underline">
+                        <span className="text-xs text-muted-foreground no-underline">
                           ({t('mcp.removed')})
                         </span>
                       </div>
@@ -1070,6 +1070,7 @@ export function AgentTools() {
                     </div>
                   </div>
                   <Switch
+                    aria-label={t('settings:mcp.servers.context7.name')}
                     checked={mcpServers.context7Enabled !== false}
                     onCheckedChange={(checked) => updateMcpServer('context7Enabled', checked)}
                   />
@@ -1089,6 +1090,7 @@ export function AgentTools() {
                     </div>
                   </div>
                   <Switch
+                    aria-label={t('settings:mcp.servers.graphiti.name')}
                     checked={mcpServers.graphitiEnabled !== false && !!envConfig.graphitiProviderConfig}
                     onCheckedChange={(checked) => updateMcpServer('graphitiEnabled', checked)}
                     disabled={!envConfig.graphitiProviderConfig}
@@ -1114,6 +1116,7 @@ export function AgentTools() {
                       </div>
                     </div>
                     <Switch
+                      aria-label={t('settings:mcp.servers.playwright.name')}
                       checked={mcpServers.playwrightEnabled === true}
                       onCheckedChange={(checked) => updateMcpServer('playwrightEnabled', checked)}
                     />
@@ -1129,7 +1132,7 @@ export function AgentTools() {
                       <p className="text-xs text-muted-foreground">{t('settings:mcp.servers.autoClaude.description')} ({t('settings:mcp.alwaysEnabled')})</p>
                     </div>
                   </div>
-                  <Switch checked={true} disabled />
+                  <Switch aria-label={t('settings:mcp.servers.autoClaude.name')} checked={true} disabled />
                 </div>
 
                 {/* Custom MCP Servers Section */}
@@ -1192,7 +1195,7 @@ export function AgentTools() {
                                 <div className="flex items-center gap-2">
                                   <span className="text-sm font-medium">{server.name}</span>
                                   {health?.responseTime && (
-                                    <span className="text-[10px] text-muted-foreground">
+                                    <span className="text-xs text-muted-foreground">
                                       {health.responseTime}ms
                                     </span>
                                   )}
