@@ -173,9 +173,9 @@ def test_the_application_installs_the_wheel_the_base_builds() -> None:
     assert len(install) == 1, install
     steps = [" ".join(step.partition("pip install ")[2].split()) for step in install[0].split("&&")]
     # Everything else from the lock, by hash and ready-made (Factory#4091).
+    lock = "/home/projects/MagesticAI/requirements.lock"
     assert steps[:2] == [
-        "--no-cache-dir --only-binary=:all: --require-hashes "
-        "-r /home/projects/MagesticAI/requirements.lock",
+        f"--no-cache-dir --only-binary=:all: --require-hashes -r {lock}",
         "--no-cache-dir --no-index --no-deps /opt/wheels/real_ladybug-*.whl",
     ]
     # The source archive the base compiles is pinned by hash, not a version floor.
