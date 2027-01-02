@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.11.6 - 2027-01-02
+
 ### Features
 
 - `POST /api/plan/sessions/{id}/discard` takes `stop_run` to stop a plan while it is being planned; nothing the stopped
