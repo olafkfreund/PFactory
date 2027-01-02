@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.12.1 - 2027-01-02
+
 ### Bug Fixes
 
 - A new app is built, tested and delivered with the Python, Node or Go version that its brief names; "Python 3.12" used
