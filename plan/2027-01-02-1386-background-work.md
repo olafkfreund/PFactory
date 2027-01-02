@@ -1,10 +1,10 @@
 ---
-status: approved
+status: draft
 issue: 1386
 tiers:
   1: "light — two session options, with a test"
 files:
-  - tests/rmux/test_remote_control.py
+  - tests/rmux/conftest.py
   - apps/backend/core/client.py
   - tests/test_agent_env_sites.py
   - CHANGELOG.md
@@ -54,7 +54,7 @@ Revert the commit.
 
 ## Deviations
 
-`tests/rmux/test_remote_control.py`: three tests failed when the suite ran twice in a row in one home, also without this
+`tests/rmux/conftest.py`: six tests in that folder failed when the suite ran twice in a row in one home, also without this
 change, because the record of a running task outlived them. They no longer write it.
 
 ## Evidence
