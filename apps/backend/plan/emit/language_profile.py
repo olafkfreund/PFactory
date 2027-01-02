@@ -8,6 +8,7 @@ another (#1352).
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -82,6 +83,33 @@ _DECLARED = re.compile(
     rf"|(?:written|built|implemented|developed)\s+in\s+{_NAME}\b)"
 )
 
+# The versions of the pinned nixpkgs, the default first. Keep in sync with
+# _COMMITTED_TOOLS in Factory's scripts/nix_provisioner.py.
+_TOOL_VERSIONS = {
+    "python": ("3.13", "3.11", "3.12", "3.14"),
+    "node": ("22", "24"),
+    "go": ("1.26", "1.25"),
+}
+# "Python 3.12", "Node.js >= 22", "Go 1.25 or later". Case matters: "go" is a verb.
+_VERSION = re.compile(
+    r"\b(Python|Node(?:\.?js|JS)?|Go|Golang)\s*(>=|≥)?\s*(?:version\s+|v)?(\d+(?:\.\d+){0,2})"
+    r"(\+|,?\s+(?:or|and)\s+(?:later|newer|above|higher|up)\b)?"
+)
+
+
+@dataclass(frozen=True)
+class BriefVersion:
+    """The version a brief names for the app's language; ``use`` is None to keep the default."""
+
+    tool: str
+    asked: str
+    use: str | None
+    available: bool = True
+
+    @property
+    def have(self) -> tuple[str, ...]:
+        return _TOOL_VERSIONS[self.tool]
+
 
 def has_word(text: str, words: tuple[str, ...]) -> bool:
     """True when one of ``words`` stands alone in ``text``: "expressed" is not express."""
@@ -92,6 +120,38 @@ def plan_words(plan: NormalizedPlan) -> str:
     return " ".join(
         [plan.title, plan.description, *(c.text for c in plan.criteria), plan.raw_text or ""]
     )
+
+
+def _numbers(version: str) -> tuple[int, ...]:
+    return tuple(map(int, version.split(".")))
+
+
+def brief_version(plan: NormalizedPlan) -> BriefVersion | None:
+    """The one version the brief names for the app's language, or None."""
+    language = deliverable_language(plan) or ""
+    tool = "node" if language in NODE_LANGUAGES else language
+    if tool not in _TOOL_VERSIONS:
+        return None
+    default, *_ = have = _TOOL_VERSIONS[tool]
+    parts = len(_numbers(default))
+    exact, least = set(), set()
+    for name, at_least, version, or_later in _VERSION.findall(plan_words(plan)):
+        named = "node" if name.startswith("Node") else name.lower().removesuffix("lang")
+        if named == tool and len(_numbers(version)) >= parts:
+            minor = ".".join(version.split(".")[:parts])
+            (least if at_least or or_later else exact).add(minor)
+    if len(exact) > 1 or not exact | least:
+        return None
+    asked = min(exact or {max(least, key=_numbers)})
+    if exact and asked in have:
+        return BriefVersion(tool, asked, asked)
+    if not exact or tool == "go":  # a Go version is a minimum by Go's own rule
+        enough = [v for v in have if _numbers(v) >= _numbers(asked)]
+        if default in enough:
+            return BriefVersion(tool, asked, None)
+        if enough:
+            return BriefVersion(tool, asked, min(enough, key=_numbers))
+    return BriefVersion(tool, asked, None, available=False)
 
 
 def unit_only_profile(language: str | None, plan: NormalizedPlan) -> dict[str, Any] | None:

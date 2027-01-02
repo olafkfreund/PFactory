@@ -75,4 +75,8 @@ None yet.
 
 ## Evidence
 
+- 1: `python -m pytest tests/ -n 20 --ignore=tests/docker -m "not slow"` → all passed
+- O1: `python -m pytest tests/test_environment_block.py` → passed; the brief of the proof run gives `python: 3.12`
+- O2: `python -m pytest tests/test_environment_block.py -k not_available` → passed
+
 ## Review triage

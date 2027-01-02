@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from plan.emit.environment_block import is_empty_repository
+from plan.emit.language_profile import brief_version
 from plan.review.lenses.base import register_lens
 from plan.review.models import Finding, LensScore
 
@@ -68,6 +70,22 @@ class FeasibilityLens:
                         "'complex'; consider splitting them into smaller units."
                     ),
                     severity="low",
+                    source=self.name,
+                )
+            )
+
+        version = brief_version(plan) if is_empty_repository(plan) else None
+        if version and not version.available:
+            score -= 0.15
+            findings.append(
+                Finding(
+                    title="The language version in the brief is not available",
+                    detail=(
+                        f"The brief asks for {version.tool} {version.asked}. The app would be "
+                        f"built, tested and delivered with {version.have[0]}. "
+                        f"Available: {', '.join(sorted(version.have))}."
+                    ),
+                    severity="medium",
                     source=self.name,
                 )
             )

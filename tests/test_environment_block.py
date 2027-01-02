@@ -26,6 +26,7 @@ from plan.emit.environment_block import (  # noqa: E402
 )
 from plan.models import Criterion, NormalizedPlan  # noqa: E402
 from plan.recon.models import RepoMap  # noqa: E402
+from plan.review.lenses.feasibility import FeasibilityLens  # noqa: E402
 
 _SCHEMA = _BACKEND / "plan" / "emit" / "contracts" / "task-contract.schema.json"
 
@@ -82,10 +83,19 @@ def test_node_unit():
 _STARTER = {"dirs": [], "files": [".gitignore", "LICENSE", "README.md"]}
 
 
-def _environment(brief: str, *, change_mode: str = "greenfield", **repo) -> dict:
-    """The environment of the whole contract for a brief and the repository it is for."""
+_EPIC = EpicPlan(
+    plan_id="001-app",
+    epic_title="App",
+    children=[
+        ChildIssue(key="C1", title="Sum", kind="feature", acceptance_criteria=["prints the sum"]),
+        ChildIssue(key="C2", title="Testing", kind="testing"),
+    ],
+)
+
+
+def _plan(brief: str, *, change_mode: str = "greenfield", **repo) -> NormalizedPlan:
     found = RepoMap(**{"available": True, "layout": _STARTER, **repo})
-    plan = NormalizedPlan(
+    return NormalizedPlan(
         plan_id="001-app",
         title="App",
         source_format="markdown",
@@ -94,12 +104,11 @@ def _environment(brief: str, *, change_mode: str = "greenfield", **repo) -> dict
         repo_map=found,
         change_mode=change_mode,
     ).with_hash()
-    children = [
-        ChildIssue(key="C1", title="Sum", kind="feature", acceptance_criteria=["prints the sum"]),
-        ChildIssue(key="C2", title="Testing", kind="testing"),
-    ]
-    epic = EpicPlan(plan_id="001-app", epic_title="App", children=children)
-    return assemble_contract(plan, epic)["environment"]
+
+
+def _environment(brief: str, **repo) -> dict:
+    """The environment of the whole contract for a brief and the repository it is for."""
+    return assemble_contract(_plan(brief, **repo), _EPIC)["environment"]
 
 
 @pytest.mark.parametrize(
@@ -125,6 +134,53 @@ def test_a_new_app_gets_a_committed_environment(brief):
     assert list(check.iter_errors(environment)) == []
     environment["provisioning"]["method"] = "image"
     assert list(check.iter_errors(environment))  # only Nix environments can be committed
+
+
+@pytest.mark.parametrize(
+    ("brief", "toolchain"),
+    [
+        ("Python 3.12, FastAPI and uvicorn. Tests use pytest.", {"python": "3.12"}),
+        ("Python 3.12 with pytest; `requires-python` is Python >=3.12.", {"python": "3.12"}),
+        ("A Python 3.14.1 tool, tested with pytest.", {"python": "3.14"}),
+        ("TypeScript on Node.js 24, tested with vitest.", {"node": "24"}),
+        ("A tool written in Go 1.25.", {"go": "1.25"}),
+        # the default meets these
+        ("Python 3.12 or later, tested with pytest.", None),
+        ("TypeScript on Node 20+, tested with vitest.", None),
+        ("A tool written in Go 1.23, standard library only.", None),
+        # the default does not
+        ("Python >= 3.14, tested with pytest.", {"python": "3.14"}),
+        ("Python 3, tested with pytest.", None),
+        ("A Python tool that ports Python 3.11 to Python 3.12, tested with pytest.", None),
+        ("A Python tool that starts Node 24, tested with pytest.", None),
+        ("A command-line tool written in Go. Ready to go 1.25 times faster.", None),
+    ],
+)
+def test_the_version_in_a_brief_reaches_a_new_app(brief, toolchain):
+    assert _environment(brief).get("toolchain") == toolchain
+
+
+@pytest.mark.parametrize(
+    ("brief", "said"),
+    [
+        ("Python 3.9, tested with pytest.", "python 3.9"),
+        ("Python 3.15 or later, tested with pytest.", "python 3.15"),
+        ("TypeScript on Node 20, tested with vitest.", "node 20"),
+        ("Python 3.12, tested with pytest.", None),
+        ("A Python tool, tested with pytest.", None),
+    ],
+)
+def test_a_version_that_is_not_available_is_in_the_review(brief, said):
+    assert said is None or "toolchain" not in _environment(brief)
+    findings = FeasibilityLens().evaluate(_plan(brief), _EPIC).findings
+    texts = [f.detail for f in findings if "version" in f.title]
+    assert len(texts) == (said is not None)
+    assert said is None or (said in texts[0] and not findings[0].blocking)
+
+
+def test_an_existing_repository_says_its_own_version():
+    repo = {"layout": {"dirs": ["src"], "files": ["README.md"]}}
+    assert "toolchain" not in _environment("Python 3.12, tested with pytest.", **repo)
 
 
 @pytest.mark.parametrize(
