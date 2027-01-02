@@ -3,6 +3,8 @@
 import re
 from pathlib import Path
 
+from packaging.requirements import Requirement
+
 _ROOT = Path(__file__).resolve().parent.parent
 _INPUTS = ("apps/backend/requirements.txt", "apps/web-server/requirements.txt")
 # docker/base.Dockerfile builds the first (Factory#4000); the second is for Python < 3.11.
@@ -24,6 +26,15 @@ def test_every_declared_package_is_locked_with_hashes() -> None:
     assert declared - _names(lock) == _NOT_LOCKED
     for entry in re.split(r"^(?=[a-z0-9-]+==)", lock, flags=re.M)[1:]:
         assert "--hash=sha256:" in entry, entry
+
+
+def test_the_wheel_of_the_base_image_satisfies_the_requirement() -> None:
+    # The lock leaves it out, so only this compares the two.
+    built = re.search(r"real_ladybug==(\S+)", _read("docker/base.Dockerfile"))
+    lines = _read(_INPUTS[0]).splitlines()
+    wanted = [Requirement(line.split("#")[0]) for line in lines if line.startswith("real_ladybug")]
+    assert built and wanted
+    assert all(req.specifier.contains(built[1]) for req in wanted)
 
 
 def test_every_ci_job_on_the_shipped_python_installs_the_lock() -> None:

@@ -87,17 +87,13 @@
             bootstrap-venv() {
               set -e
               cd "$PFACTORY_ROOT"
-              if [ -d apps/backend/.venv ]; then
-                if ! apps/backend/.venv/bin/python -c 'import sys; sys.exit(sys.version_info[:2] != (3, 15))'; then
-                  echo "apps/backend/.venv is not Python 3.15: remove it, then run bootstrap-venv again."
-                  return 1
-                fi
-                echo "venv already exists at apps/backend/.venv — leaving it alone."
-                echo "  (rm -rf apps/backend/.venv if you want a fresh install)"
-                return 0
+              if [ ! -d apps/backend/.venv ]; then
+                echo "Creating apps/backend/.venv with Python 3.15 via uv …"
+                uv venv apps/backend/.venv --python python3.15
+              elif ! apps/backend/.venv/bin/python -c 'import sys; sys.exit(sys.version_info[:2] != (3, 15))'; then
+                echo "apps/backend/.venv is not Python 3.15: remove it, then run bootstrap-venv again."
+                return 1
               fi
-              echo "Creating apps/backend/.venv with Python 3.15 via uv …"
-              uv venv apps/backend/.venv --python python3.15
               echo "Installing backend dependencies …"
               uv pip install --python apps/backend/.venv/bin/python \
                 --require-hashes -r requirements.lock
@@ -106,6 +102,18 @@
                   -r tests/requirements-test.txt -c requirements.lock
               fi
               echo "Done. Run \`pfactory-test\` to exercise the suite."
+              apps/backend/.venv/bin/python -c 'import real_ladybug' 2>/dev/null ||
+                echo "The graph memory needs one more package: run \`ladybug-install\`."
+            }
+
+            # ladybug-install — real_ladybug has no ready-made Python 3.15 package, and
+            # building it takes 20 minutes: take the one in the released image (x86-64 Linux).
+            ladybug-install() {
+              cd "$PFACTORY_ROOT"
+              local id dir
+              id=$(docker create ghcr.io/olafkfreund/pfactory:latest) && dir=$(mktemp -d) &&
+                docker cp -q "$id:/opt/wheels/." "$dir" && docker rm "$id" >/dev/null &&
+                uv pip install --python apps/backend/.venv/bin/python --no-deps "$dir"/real_ladybug-*.whl
             }
 
             # pfactory-minimal-venv — only pytest+pytest-asyncio (no SDK).
@@ -180,7 +188,7 @@
               python scripts/validate-catalog.py
             }
 
-            export -f bootstrap-venv pfactory-minimal-venv pfactory-test \
+            export -f bootstrap-venv ladybug-install pfactory-minimal-venv pfactory-test \
               verify-fork techdocs-venv techdocs-build techdocs-serve \
               catalog-validate
 
@@ -191,7 +199,7 @@
             echo "    uv      : $(uv --version 2>&1 | head -1)"
             echo "    docker  : $(docker --version 2>/dev/null || echo 'daemon not running')"
             echo "  ───────────────────────────────────────────────────"
-            echo "  shell fns:  bootstrap-venv  pfactory-minimal-venv"
+            echo "  shell fns:  bootstrap-venv  ladybug-install  pfactory-minimal-venv"
             echo "              pfactory-test   verify-fork"
             echo "  techdocs :  techdocs-build  techdocs-serve"
             echo "              catalog-validate"

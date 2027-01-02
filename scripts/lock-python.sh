@@ -22,7 +22,8 @@ if [ "${1:-}" = --check ]; then
   trap 'rm -f "$fresh"' EXIT
   cp requirements.lock "$fresh"
   lock "$fresh"
-  diff requirements.lock "$fresh" || {
+  # Without the comments: another uv version may word them differently.
+  diff <(grep -v '^ *#' requirements.lock) <(grep -v '^ *#' "$fresh") || {
     echo "::error::requirements.lock does not match; run scripts/lock-python.sh and commit it" >&2
     exit 1
   }
