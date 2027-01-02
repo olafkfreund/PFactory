@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1382
 tiers:
   1: "standard — reads a version from the brief into an existing contract field, with regression tests"
