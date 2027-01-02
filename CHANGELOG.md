@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.11.5 - 2027-01-02
+
 ### Bug Fixes
 
 - CI tests the service on Python 3.15, the version the image ships; one job stays on 3.12 (Factory#4000).
