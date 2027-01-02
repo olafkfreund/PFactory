@@ -278,7 +278,7 @@ def derive_environment(contract: dict) -> dict | None:
 _LOCKED_LANGUAGES = ("python", "javascript", "typescript", "go", "rust")
 
 
-def _starts_empty(contract: dict) -> bool:
+def _starts_empty(contract: dict[str, Any]) -> bool:
     """True for a new app whose environment can go into its repository (Factory#4091).
 
     ``greenfield`` alone is not enough: it is also the answer for a repository that could
