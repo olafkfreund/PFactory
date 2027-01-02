@@ -105,7 +105,7 @@ export function GeneralSettings({
           <section className="space-y-4">
             <div className="flex items-center justify-between">
               <div className="space-y-0.5">
-                <Label className="font-normal text-foreground">
+                <Label htmlFor="project-useClaudeMd" className="font-normal text-foreground">
                   {t('projectSections.general.useClaudeMd')}
                 </Label>
                 <p className="text-xs text-muted-foreground">
@@ -113,6 +113,7 @@ export function GeneralSettings({
                 </p>
               </div>
               <Switch
+                id="project-useClaudeMd"
                 checked={settings.useClaudeMd ?? true}
                 onCheckedChange={(checked) =>
                   setSettings({ ...settings, useClaudeMd: checked })
@@ -128,7 +129,7 @@ export function GeneralSettings({
           <section className="space-y-4">
             <div className="flex items-center justify-between">
               <div className="space-y-0.5">
-                <Label className="font-normal text-foreground">
+                <Label htmlFor="project-remoteControlByDefault" className="font-normal text-foreground">
                   Enable Remote Control by default
                 </Label>
                 <p className="text-xs text-muted-foreground">
@@ -151,6 +152,7 @@ export function GeneralSettings({
                 </p>
               </div>
               <Switch
+                id="project-remoteControlByDefault"
                 checked={settings.remoteControlByDefault ?? false}
                 onCheckedChange={(checked) =>
                   setSettings({ ...settings, remoteControlByDefault: checked })
@@ -166,7 +168,7 @@ export function GeneralSettings({
           <section className="space-y-4">
             <div className="flex items-center justify-between">
               <div className="space-y-0.5">
-                <Label className="font-normal text-foreground">
+                <Label htmlFor="project-delegateByDefault" className="font-normal text-foreground">
                   Delegate coding to Copilot for new tasks by default
                 </Label>
                 <p className="text-xs text-muted-foreground">
@@ -180,6 +182,7 @@ export function GeneralSettings({
                 </p>
               </div>
               <Switch
+                id="project-delegateByDefault"
                 checked={settings.delegateByDefault ?? false}
                 onCheckedChange={(checked) =>
                   setSettings({ ...settings, delegateByDefault: checked })
@@ -195,8 +198,9 @@ export function GeneralSettings({
             <h3 className="text-sm font-semibold text-foreground">Notifications</h3>
             <div className="space-y-4">
               <div className="flex items-center justify-between">
-                <Label className="font-normal text-foreground">On Task Complete</Label>
+                <Label htmlFor="project-onTaskComplete" className="font-normal text-foreground">On Task Complete</Label>
                 <Switch
+                  id="project-onTaskComplete"
                   checked={settings.notifications.onTaskComplete}
                   onCheckedChange={(checked) =>
                     setSettings({
@@ -210,8 +214,9 @@ export function GeneralSettings({
                 />
               </div>
               <div className="flex items-center justify-between">
-                <Label className="font-normal text-foreground">On Task Failed</Label>
+                <Label htmlFor="project-onTaskFailed" className="font-normal text-foreground">On Task Failed</Label>
                 <Switch
+                  id="project-onTaskFailed"
                   checked={settings.notifications.onTaskFailed}
                   onCheckedChange={(checked) =>
                     setSettings({
@@ -225,8 +230,9 @@ export function GeneralSettings({
                 />
               </div>
               <div className="flex items-center justify-between">
-                <Label className="font-normal text-foreground">On Review Needed</Label>
+                <Label htmlFor="project-onReviewNeeded" className="font-normal text-foreground">On Review Needed</Label>
                 <Switch
+                  id="project-onReviewNeeded"
                   checked={settings.notifications.onReviewNeeded}
                   onCheckedChange={(checked) =>
                     setSettings({
@@ -240,8 +246,9 @@ export function GeneralSettings({
                 />
               </div>
               <div className="flex items-center justify-between">
-                <Label className="font-normal text-foreground">Sound</Label>
+                <Label htmlFor="project-sound" className="font-normal text-foreground">Sound</Label>
                 <Switch
+                  id="project-sound"
                   checked={settings.notifications.sound}
                   onCheckedChange={(checked) =>
                     setSettings({
