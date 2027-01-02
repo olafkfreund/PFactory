@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.11.5 - 2027-01-02
+
 ### Bug Fixes
 
 - A release moves `latest` and `latest-rmux` only after its GitHub release exists, and a version older than a tagged one
