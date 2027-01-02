@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Features
+
+- `POST /api/plan/sessions/{id}/discard` takes `stop_run` to stop a plan while it is being planned; nothing the stopped
+  run writes afterwards is kept (CFactory #584).
+
 ### Bug Fixes
 
 - A release moves `latest` and `latest-rmux` only after its GitHub release exists, and a version older than a tagged one

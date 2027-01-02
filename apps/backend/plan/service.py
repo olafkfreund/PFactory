@@ -1066,6 +1066,12 @@ def _refuse_final(
 _DISCARDED = frozenset({"discarded"})
 
 
+def _refuse_accepted(session: PlanSession) -> None:
+    """A stop never undoes a plan that was accepted (CFactory #584)."""
+    if session.status in ("approved", "emitted"):
+        raise StatusMismatchError(session.session_id, session.status, "not approved")
+
+
 def _one_action_at_a_time(
     action: Callable[Concatenate[PlanService, str, _P], _R],
 ) -> Callable[Concatenate[PlanService, str, _P], _R]:
@@ -1118,6 +1124,8 @@ class PlanService:
         # a plain re-usable mutex (held only for the brief dict/disk write, never
         # across the long pipeline body) — minimal and correct.
         self._store_lock = threading.Lock()
+        # (store version, status) of each file this process wrote (#584).
+        self._on_disk: dict[str, tuple[int, str]] = {}
         # One emit (issues or contract) per session at a time (#725). Emits run
         # in a worker thread, so without this a double-click would run two that
         # both see "no epic yet" and both create one. Per-process is enough:
@@ -1218,12 +1226,21 @@ class PlanService:
         # writing the same/neighbouring session files must not interleave. The
         # lock is held only for this one session's atomic temp-write + rename.
         with self._store_lock:
+            # A run that lost its grant may get here after the stop (#584).
+            version, status = session._store_version or 0, session.status
+            written = self._on_disk.get(session.session_id)
+            if written and (
+                version < written[0]
+                or (written[1] in _FINAL_STATUSES and status not in _FINAL_STATUSES)
+            ):
+                return
             try:
                 self._store_dir.mkdir(parents=True, exist_ok=True)
                 dest = self._store_dir / f"{session.session_id}.json"
                 tmp = dest.with_suffix(".json.tmp")
                 tmp.write_text(session.model_dump_json())
                 tmp.replace(dest)
+                self._on_disk[session.session_id] = (version, status)
             except Exception as exc:  # noqa: BLE001 — disk hiccup must not break a run
                 logger.warning("failed to persist plan session %s: %s", session.session_id, exc)
 
@@ -2047,13 +2064,14 @@ class PlanService:
         )
 
     @contextmanager
-    def _holding_row(self, session: PlanSession) -> Iterator[None]:
+    def _holding_row(self, session: PlanSession, *, taken: str | None = None) -> Iterator[None]:
         """Take the row's grant while a person's action is applied (#1223).
 
         Admission's own lock is the gate: while held, no run can be granted, and
         a row a run already holds refuses the action. Saves inside skip the row;
         leaving writes the stored session's status once, which frees it. Fails
         closed: nothing is changed when the row cannot be shown to be free.
+        ``taken`` is a grant already taken over from a run (#584).
         """
         sid = session.session_id
         if _HELD_ROW.get() == sid:  # already held further up
@@ -2075,10 +2093,13 @@ class PlanService:
             # Creates a missing row; refused while a run holds it. A status left
             # over from a crashed run is not one a holderless write may carry.
             status = "ingested" if session.status in _TRANSIENT else session.status
-            free = store.mirror_unless_running(
-                sid, service_status=status, tenant_id=session.tenant_id, **_own_lease()
-            )
-            grant = store.try_start(sid, capped=False, **_own_lease()) if free else None
+            if taken:
+                grant = {"granted": True, "admission": {"started_at": taken}}
+            else:
+                free = store.mirror_unless_running(
+                    sid, service_status=status, tenant_id=session.tenant_id, **_own_lease()
+                )
+                grant = store.try_start(sid, capped=False, **_own_lease()) if free else None
         except Exception as exc:  # noqa: BLE001 - fail closed
             logger.warning("could not hold the row of %s: %s", sid, exc)
             raise EmitInProgressError(
@@ -3264,7 +3285,13 @@ class PlanService:
 
     @_one_action_at_a_time
     def discard(
-        self, session_id: str, *, actor: str, reason: str, expected_status: str | None = None
+        self,
+        session_id: str,
+        *,
+        actor: str,
+        reason: str,
+        expected_status: str | None = None,
+        stop_run: bool = False,
     ) -> PlanSession:
         """Abandon a session outright — "this should not exist" (#360).
 
@@ -3297,26 +3324,61 @@ class PlanService:
         ``expected_status`` (#1271): discard only a session that still has this
         status, else :class:`StatusMismatchError`. Approve shares this method's
         action lock. Emit does not, so its lock is taken too.
+
+        ``stop_run`` (CFactory #584): end the planning run that holds the session,
+        if any. Refused for an approved or emitted plan. Without the shared job and
+        session stores no run can be ended, and the answer is 409 while planning.
         """
         held = nullcontext() if expected_status is None else self._emit_lock(session_id)
         with held:
-            return self._discard(session_id, actor, reason, expected_status)
+            return self._discard(session_id, actor, reason, expected_status, stop_run)
+
+    def _take_over_run(self, session_id: str) -> str | None:
+        """The grant taken from the run that holds the row, or None when none was taken."""
+        if self._job_store is None or self._session_store is None:
+            return None  # neither the slot nor the other replicas can be fenced
+        store = cast(Any, self._job_store)
+        try:
+            row = store.get(session_id) or {}
+            started = (row.get("admission") or {}).get("started_at")
+            if row.get("lifecycle_state") != "running" or not started:
+                return None
+            return cast("str | None", store.take_over_run(session_id, started))
+        except Exception as exc:  # noqa: BLE001 - fail closed
+            logger.warning("could not take over the run of %s: %s", session_id, exc)
+            raise EmitInProgressError(
+                f"cannot confirm session {session_id!r} is not running; retry"
+            ) from None
 
     def _discard(
-        self, session_id: str, actor: str, reason: str, expected_status: str | None
+        self,
+        session_id: str,
+        actor: str,
+        reason: str,
+        expected_status: str | None,
+        stop_run: bool,
     ) -> PlanSession:
         session = self.get(session_id)
+        if stop_run:
+            _refuse_accepted(session)
         if session.status == "discarded":
             # A re-run may hold a discarded plan.
             self._refuse_while_running(session_id, fail_closed=True)
             return session
-        with self._holding_row(session):
-            if expected_status is not None:
+        taken = self._take_over_run(session_id) if stop_run else None
+        if stop_run and not taken and session.status in _TRANSIENT:
+            # A run this process shows but cannot end would write over the discard.
+            raise EmitInProgressError(f"session {session_id!r} is being processed; retry")
+        kept = {"taken": taken} if taken else {}
+        with self._holding_row(session, **kept):
+            if expected_status is not None or stop_run:
                 session = self.get(session_id)  # what the last holder of the row left
                 if session.status == "discarded":  # another replica got there first
                     return session
-                if session.status != expected_status:
-                    raise StatusMismatchError(session_id, session.status, expected_status)
+                if stop_run:
+                    _refuse_accepted(session)
+                elif session.status != expected_status:
+                    raise StatusMismatchError(session_id, session.status, str(expected_status))
             _refuse_final(session, "discards", frozenset({"emitted"}))
             # Captured BEFORE the mutation below — board_state() is derived from
             # status, so reading it afterwards would report "done" for every discard

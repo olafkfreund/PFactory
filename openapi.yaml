@@ -243,6 +243,14 @@ paths:
                     Discard only a session that still has this status. An
                     already discarded session stays a 200 no-op.
                   enum: [ingested, processing, reviewing, processed, failed, needs_human, approved, rejected, discarded, emitted]
+                stop_run:
+                  type: boolean
+                  default: false
+                  description: >-
+                    Also end the planning run that holds the session (needs the
+                    shared job and session stores; without them, 409 while
+                    planning). Refused with status_mismatch for an approved or
+                    emitted plan. Not with expected_status (422).
       responses:
         '200':
           description: The session is discarded.

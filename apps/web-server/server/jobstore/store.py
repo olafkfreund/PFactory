@@ -535,6 +535,40 @@ class JobStateStore:
             )
             return _rowcount(res) > 0
 
+    def take_over_run(self, job_id: str, started_at: str) -> str | None:
+        """Turn the run granted at ``started_at`` into the caller's hold (CFactory #584).
+
+        The hold's stamp, or None with nothing written when the row is not running
+        under that stamp, or the stamp is a person's hold. The row is never free in
+        between, and every write of the old grant is refused from here on.
+        """
+        taken: str | None = self._run(self._take_over_run_async(job_id, started_at))
+        return taken
+
+    async def _take_over_run_async(self, job_id: str, started_at: str) -> str | None:
+        async with self._sessionmaker() as session, session.begin():
+            await self._acquire_admission_lock(session)
+            row = await session.get(JobState, job_id)
+            if row is None:
+                return None
+            stamp = _now().isoformat()
+            hold = JobState.admission["hold"].as_string()
+            res = await session.execute(
+                update(JobState)
+                .where(
+                    JobState.job_id == job_id,
+                    JobState.lifecycle_state == "running",
+                    JobState.admission["started_at"].as_string() == started_at,
+                    or_(hold.is_(None), hold != started_at),
+                )
+                .values(
+                    admission={**(row.admission or {}), "started_at": stamp, "hold": stamp},
+                    lease_expires_at=self._lease_deadline(),
+                )
+                .execution_options(synchronize_session=False)
+            )
+            return stamp if _rowcount(res) else None
+
     def heartbeat(
         self, job_id: str, *, ttl_seconds: int | None = None, holder: str | None = None
     ) -> bool:
