@@ -2,11 +2,19 @@
 
 ## Unreleased
 
-## 0.11.5 - 2027-01-02
+### Features
+
+- `POST /api/plan/sessions/{id}/discard` takes `stop_run` to stop a plan while it is being planned; nothing the stopped
+  run writes afterwards is kept (CFactory #584).
 
 ### Bug Fixes
 
 - CI tests the service on Python 3.15, the version the image ships; one job stays on 3.12 (Factory#4000).
+
+## 0.11.5 - 2027-01-02
+
+### Bug Fixes
+
 - A release moves `latest` and `latest-rmux` only after its GitHub release exists, and a version older than a tagged one
   is refused before any image is pushed (#1368).
 - The signature checks after signing wait up to a minute for the registry, and the Release workflow can be
