@@ -17,9 +17,8 @@ permissions:
   packages: read
 
 env:
-  # real_ladybug has no cp315 wheel, so uv builds it from source (the setup-uv cache
-  # keeps the wheel). Same flag as docker/base.Dockerfile (Factory#4000).
-  CXXFLAGS: "-include cstdint"
+  # Leaves real_ladybug out on Python 3.15 (reason in the file, Factory#4000).
+  UV_OVERRIDE: ${{ github.workspace }}/.github/uv-overrides.txt
   # Shared lint baseline pin (matches standards/ + the hub baseline SHA). The
   # whole-repo strict select set has ~6.5k legacy violations, so ruff is enforced
   # under a no-regression RATCHET (scripts/ratchet_lint.py), never as a whole-repo
